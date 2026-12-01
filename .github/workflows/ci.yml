@@ -1,0 +1,435 @@
+name: CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "可选：要发布的固定正式 Git Tag，例如 v1.13.1；留空仅验证所选 ref"
+        required: false
+        type: string
+      reuse_run_id:
+        description: "可选：同一固定源码已有成功检查的工作流编号；只复用明确成功的检查"
+        required: false
+        type: string
+      publish_docker:
+        description: "单独获得镜像发布授权后开启；须填写正式 Tag，将更新版本镜像和 latest"
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches: [main, master, dev]
+    tags: ["v*"]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE*'
+  pull_request:
+    branches: [main, master]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE*'
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    outputs:
+      source_sha: ${{ steps.source.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify fixed release source
+        id: source
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
+        run: |
+          set -euo pipefail
+          source_sha=$(git rev-parse HEAD)
+          if [[ -n "$RELEASE_TAG" ]]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "正式发布版本必须采用 v<主版本>.<次版本>.<修订号>，不能使用 fork 后缀" >&2
+              exit 1
+            fi
+            tag_sha=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")
+            if [[ "$source_sha" != "$tag_sha" ]]; then
+              echo "checked out commit does not match ${RELEASE_TAG}" >&2
+              exit 1
+            fi
+          fi
+          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Verify reusable full test result
+        id: reuse
+        uses: actions/github-script@v7
+        env:
+          REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+        with:
+          script: |
+            core.setOutput('full_tests', 'false');
+            core.setOutput('mihomo', 'false');
+            core.setOutput('installer_syntax', 'false');
+            const id = process.env.REUSE_RUN_ID;
+            if (!id) return;
+            if (!/^[1-9][0-9]*$/.test(id)) throw new Error('Invalid reuse run ID');
+            const args = {...context.repo, run_id: Number(id)};
+            const {data: run} = await github.rest.actions.getWorkflowRun(args);
+            if (run.head_sha !== process.env.SOURCE_SHA || run.path !== '.github/workflows/ci.yml' || run.status !== 'completed') {
+              throw new Error('Previous run does not match the fixed source or workflow');
+            }
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {...args, filter: 'latest', per_page: 100});
+            const test = jobs.find(job => job.name === 'Test');
+            const passed = name => test?.steps?.some(step => step.name === name && step.conclusion === 'success');
+            if (passed('Verify fixed release source') && passed('Run tests')) {
+              core.setOutput('full_tests', 'true');
+              core.info(`Reusing successful full tests from run ${id} for ${run.head_sha}`);
+            }
+            if (passed('Verify fixed release source') && passed('Verify Mihomo WG client')) {
+              core.setOutput('mihomo', 'true');
+            }
+            if (passed('Verify fixed release source') && passed('Validate installer syntax')) {
+              core.setOutput('installer_syntax', 'true');
+            }
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: true
+
+      - name: Prepare kernel modules
+        run: |
+          sudo modprobe tun
+          sudo modprobe tcp_bbr
+
+      - name: Run tests
+        if: steps.reuse.outputs.full_tests != 'true'
+        run: |
+          make test TEST_EXEC="sudo -E"
+
+      - name: Verify Mihomo WG client
+        if: steps.reuse.outputs.mihomo != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/mihomo.gz" https://github.com/MetaCubeX/mihomo/releases/download/v1.19.31/mihomo-linux-amd64-v1.19.31.gz
+          echo "d5e74bbddbdfff49a1aef7775bf5911da59f0d7196ed509a0ac914b3653dd5f1  $RUNNER_TEMP/mihomo.gz" | sha256sum -c -
+          gzip -dc "$RUNNER_TEMP/mihomo.gz" > "$RUNNER_TEMP/mihomo"
+          chmod 700 "$RUNNER_TEMP/mihomo"
+          go test -mod=readonly -v -race -count=1 -timeout 2m -exec "sudo env WG_MIHOMO_BIN=$RUNNER_TEMP/mihomo" -tags "with_quic with_utls with_wireguard with_gvisor with_acme with_clash_api with_mihomo_integration" -run '^TestWireGuardRealityClients$' ./internal/kernel/singbox
+          WG_MIHOMO_BIN="$RUNNER_TEMP/mihomo" go test -mod=readonly -v -race -count=1 -timeout 3m -tags "with_quic with_utls with_wireguard with_gvisor with_acme with_clash_api with_mihomo_integration" -run '^TestDirectWireGuardMihomo$' ./internal/directwg
+
+      - name: Validate installer syntax
+        if: steps.reuse.outputs.installer_syntax != 'true'
+        run: |
+          for script in install.sh tests/install_*_test.sh tests/singbox_isolated_install.sh; do
+            bash -n "$script"
+          done
+          bash tests/install_privacy_test.sh
+          python3 -c 'import ast, pathlib; [ast.parse(path.read_text(encoding="utf-8")) for path in pathlib.Path("tests").glob("*.py")]'
+
+  firewall-native:
+    name: Native firewall (${{ matrix.backend }}, ${{ matrix.redirect }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [ufw, firewalld]
+        redirect: [nftables, iptables]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          persist-credentials: false
+      - name: Read fixed firewall source
+        id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Verify reusable native firewall result
+        id: reuse
+        uses: actions/github-script@v7
+        env:
+          REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          EXPECTED_JOB: Native firewall (${{ matrix.backend }}, ${{ matrix.redirect }})
+        with:
+          script: |
+            core.setOutput('firewall', 'false');
+            const id = process.env.REUSE_RUN_ID;
+            if (!id) return;
+            if (!/^[1-9][0-9]*$/.test(id)) throw new Error('Invalid reuse run ID');
+            const args = {...context.repo, run_id: Number(id)};
+            const {data: run} = await github.rest.actions.getWorkflowRun(args);
+            if (run.head_sha !== process.env.SOURCE_SHA || run.path !== '.github/workflows/ci.yml' || run.status !== 'completed') {
+              throw new Error('Previous run does not match the fixed source or workflow');
+            }
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {...args, filter: 'latest', per_page: 100});
+            if (jobs.some(job => job.name === process.env.EXPECTED_JOB && job.conclusion === 'success')) {
+              core.setOutput('firewall', 'true');
+              core.info(`Reusing ${process.env.EXPECTED_JOB} from run ${id} for ${run.head_sha}`);
+            }
+      - uses: actions/setup-go@v5
+        if: steps.reuse.outputs.firewall != 'true'
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - name: Build isolated firewall tests
+        if: steps.reuse.outputs.firewall != 'true'
+        run: |
+          CGO_ENABLED=0 go test -mod=readonly -c -o "$RUNNER_TEMP/firewall-linux.test" ./internal/firewall
+          CGO_ENABLED=0 go test -mod=readonly -c -tags "with_quic with_utls with_wireguard with_gvisor with_acme with_clash_api" -o "$RUNNER_TEMP/service-linux.test" ./internal/service
+      - name: Prepare disposable rootfs
+        if: steps.reuse.outputs.firewall != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --tag yz-firewall-test-rootfs - <<'DOCKERFILE'
+          FROM ubuntu:24.04
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ufw firewalld nftables iptables ipset iproute2 dbus python3 util-linux kmod
+          DOCKERFILE
+          rootfs="$RUNNER_TEMP/yz-firewall-rootfs"
+          mkdir -p "$rootfs"
+          container=$(docker create yz-firewall-test-rootfs)
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker export "$container" | sudo tar -xpf - -C "$rootfs"
+          sudo chown root:root "$rootfs"
+          sudo mkdir -p "$rootfs/work" "$rootfs/dev" "$rootfs/proc" "$rootfs/sys" "$rootfs/run"
+          sudo touch "$rootfs/.yz-firewall-test-rootfs"
+          sudo install -m 0755 "$RUNNER_TEMP/firewall-linux.test" "$rootfs/work/firewall-linux.test"
+          sudo install -m 0755 "$RUNNER_TEMP/service-linux.test" "$rootfs/work/service-linux.test"
+          for spec in 'null 1 3' 'zero 1 5' 'random 1 8' 'urandom 1 9'; do
+            read -r name major minor <<< "$spec"
+            if [[ ! -e "$rootfs/dev/$name" ]]; then
+              sudo mknod -m 666 "$rootfs/dev/$name" c "$major" "$minor"
+            fi
+          done
+          for spec in 'fd /proc/self/fd' 'stdin /proc/self/fd/0' 'stdout /proc/self/fd/1' 'stderr /proc/self/fd/2'; do
+            read -r name target <<< "$spec"
+            if [[ ! -e "$rootfs/dev/$name" && ! -L "$rootfs/dev/$name" ]]; then
+              sudo ln -s "$target" "$rootfs/dev/$name"
+            fi
+          done
+      - name: Verify native rule lifecycle and source traffic
+        if: steps.reuse.outputs.firewall != 'true'
+        env:
+          FIREWALL_BACKEND: ${{ matrix.backend }}
+          REDIRECT_BACKEND: ${{ matrix.redirect }}
+        run: |
+          sudo sh scripts/test-firewall-linux.sh "$RUNNER_TEMP/yz-firewall-rootfs" "$FIREWALL_BACKEND" "$REDIRECT_BACKEND" backend
+          sudo sh scripts/test-firewall-linux.sh "$RUNNER_TEMP/yz-firewall-rootfs" "$FIREWALL_BACKEND" "$REDIRECT_BACKEND" source
+          sudo sh scripts/test-firewall-linux.sh "$RUNNER_TEMP/yz-firewall-rootfs" "$FIREWALL_BACKEND" "$REDIRECT_BACKEND" source-node
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: [test, firewall-native]
+    strategy:
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.test.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: true
+
+      - name: Build
+        env:
+          VERSION: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || needs.test.outputs.source_sha }}
+        run: |
+          if [ "${{ matrix.goarch }}" = "amd64" ]; then
+            make build-linux
+          else
+            make build-linux-arm64
+          fi
+
+      - name: Verify build source and target
+        env:
+          SOURCE_COMMIT: ${{ needs.test.outputs.source_sha }}
+          TARGET_ARCH: ${{ matrix.goarch }}
+          BUILD_VERSION: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || needs.test.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          cmp "yz-agent-linux-${TARGET_ARCH}" "xboard-node-linux-${TARGET_ARCH}"
+          for name in yz-agent xbctl; do
+            binary="${name}-linux-${TARGET_ARCH}"
+            go version -m "$binary" | tee "${binary}.buildinfo.txt"
+            grep -Fq "vcs.revision=${SOURCE_COMMIT}" "${binary}.buildinfo.txt"
+            grep -Fq 'vcs.modified=false' "${binary}.buildinfo.txt"
+            grep -Fq 'GOOS=linux' "${binary}.buildinfo.txt"
+            grep -Fq "GOARCH=${TARGET_ARCH}" "${binary}.buildinfo.txt"
+            grep -Fq 'CGO_ENABLED=0' "${binary}.buildinfo.txt"
+            grep -Eq "^[[:space:]]*path[[:space:]]+github.com/P0me1oo/YZ-Agent/cmd/${name}$" "${binary}.buildinfo.txt"
+            if [[ "$TARGET_ARCH" == amd64 ]]; then
+              version_output=$("./$binary" -v)
+              printf '%s\n' "$version_output"
+              grep -Fq "${name} ${BUILD_VERSION} (built " <<< "$version_output"
+              grep -Fq "commit ${SOURCE_COMMIT})" <<< "$version_output"
+            fi
+          done
+
+      - name: Upload build metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-metadata-${{ matrix.goarch }}
+          path: '*.buildinfo.txt'
+
+      - name: Upload xboard-node artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xboard-node-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: xboard-node-${{ matrix.goos }}-${{ matrix.goarch }}
+          if-no-files-found: error
+
+      - name: Upload xbctl artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xbctl-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: xbctl-${{ matrix.goos }}-${{ matrix.goarch }}
+          if-no-files-found: error
+
+      - name: Upload yz-agent artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yz-agent-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: yz-agent-${{ matrix.goos }}-${{ matrix.goarch }}
+          if-no-files-found: error
+
+  build-docker:
+    name: Build & Push Docker Image
+    runs-on: ubuntu-latest
+    needs: [test, build]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_docker && inputs.release_tag != ''
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.test.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push
+        id: image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            NODE_VERSION=${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || needs.test.outputs.source_sha }}
+            SOURCE_COMMIT=${{ needs.test.outputs.source_sha }}
+          tags: |
+            ghcr.io/p0me1oo/yz-agent:${{ needs.test.outputs.source_sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.test.outputs.source_sha }}
+            org.opencontainers.image.version=${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || needs.test.outputs.source_sha }}
+
+      - name: Verify image versions before publishing release aliases
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          SOURCE_COMMIT: ${{ needs.test.outputs.source_sha }}
+          BUILD_VERSION: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || needs.test.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          image_index=$(docker buildx imagetools inspect "ghcr.io/p0me1oo/yz-agent@$IMAGE_DIGEST" --raw)
+          for arch in amd64 arm64; do
+            platform_digest=$(jq -er --arg arch "$arch" \
+              '.manifests | map(select(.platform.os == "linux" and .platform.architecture == $arch)) | if length == 1 then .[0].digest else error("expected exactly one platform manifest") end' \
+              <<< "$image_index")
+            version_output=$(docker run --rm --platform "linux/$arch" "ghcr.io/p0me1oo/yz-agent@$platform_digest" -v)
+            printf '%s\n' "$version_output"
+            grep -Fq "yz-agent ${BUILD_VERSION} (built " <<< "$version_output"
+            grep -Fq "commit ${SOURCE_COMMIT})" <<< "$version_output"
+          done
+          echo "Image digest: $IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish verified release aliases
+        if: inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/')
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          RELEASE_VERSION: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          docker buildx imagetools create \
+            --tag "ghcr.io/p0me1oo/yz-agent:$RELEASE_VERSION" \
+            --tag ghcr.io/p0me1oo/yz-agent:latest \
+            "ghcr.io/p0me1oo/yz-agent@$IMAGE_DIGEST"
+
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    needs: [test, build, build-docker]
+    if: >-
+      always() &&
+      needs.test.result == 'success' &&
+      needs.build.result == 'success' &&
+      (needs.build-docker.result == 'success' || needs.build-docker.result == 'skipped') &&
+      (inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/'))
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.test.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Add installer to release
+        run: install -m 0755 install.sh dist/install.sh
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum yz-agent-linux-amd64 yz-agent-linux-arm64 xboard-node-linux-amd64 xboard-node-linux-arm64 xbctl-linux-amd64 xbctl-linux-arm64 install.sh *.buildinfo.txt > SHA256SUMS
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || 'dev' }}
+          make_latest: ${{ inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/') }}
+          files: |
+            dist/yz-agent-linux-amd64
+            dist/yz-agent-linux-arm64
+            dist/xboard-node-linux-amd64
+            dist/xboard-node-linux-arm64
+            dist/xbctl-linux-amd64
+            dist/xbctl-linux-arm64
+            dist/install.sh
+            dist/SHA256SUMS
+            dist/*.buildinfo.txt
