@@ -261,8 +261,8 @@ func runRemoteWith(args []string, ops remoteExecution) error {
 	return finish("")
 }
 
-func queryLatestRelease(ctx context.Context, client *http.Client) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadBase+"/latest", nil)
+func queryLatestRelease(ctx context.Context, client *http.Client, requestURL string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -273,7 +273,7 @@ func queryLatestRelease(ctx context.Context, client *http.Client) (string, error
 	defer resp.Body.Close()
 	target := filepath.Base(resp.Request.URL.Path)
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("正式版查询返回 HTTP %d", resp.StatusCode)
+		return "", releaseHTTPError(resp.StatusCode)
 	}
 	if !strings.Contains(resp.Request.URL.Path, "/tag/") || !releaseVersionPattern.MatchString(target) {
 		return "", upgradeCheckFailure("latest_version_invalid", fmt.Errorf("无法识别最新正式版 %q，已停止升级", target))

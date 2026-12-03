@@ -234,7 +234,7 @@ func printUsage() {
   yz-agent bind add-machine --panel-url URL --token TOKEN --machine-id ID [--kernel singbox|xray]
   yz-agent bind remove <instance-id>
   yz-agent bind remove-machine --panel URL --machine-id ID
-  yz-agent upgrade [--version VERSION]
+  yz-agent upgrade [--version VERSION] [--github-proxy URL]
   yz-agent uninstall [--purge] [--yes]
   yz-agent version
 
@@ -518,15 +518,27 @@ func runUpgrade(args []string) error {
 }
 
 func runUpgradeWithResult(args []string, result func(string)) error {
-	release := "latest"
+	release, proxy := "latest", ""
 	for i := 0; i < len(args); i++ {
-		if args[i] != "--version" || i+1 >= len(args) || args[i+1] == "" {
-			return errors.New("usage: yz-agent upgrade [--version VERSION]; change the binary directory with install.sh upgrade --bin-dir PATH")
+		if i+1 >= len(args) || args[i+1] == "" {
+			return errors.New("用法：yz-agent upgrade [--version VERSION] [--github-proxy URL]")
 		}
+		option, value := args[i], args[i+1]
 		i++
-		release = args[i]
-		if err := validateUpgradeTarget(release); err != nil {
-			return err
+		switch option {
+		case "--version":
+			if err := validateUpgradeTarget(value); err != nil {
+				return err
+			}
+			release = value
+		case "--github-proxy":
+			var err error
+			proxy, err = normalizeGitHubProxy(value)
+			if err != nil {
+				return err
+			}
+		default:
+			return errors.New("用法：yz-agent upgrade [--version VERSION] [--github-proxy URL]")
 		}
 	}
 	if err := ensureRoot("upgrade"); err != nil {
@@ -547,7 +559,8 @@ func runUpgradeWithResult(args []string, result func(string)) error {
 	if err != nil {
 		return err
 	}
-	downloader := newReleaseDownloader()
+	downloader := newReleaseDownloader(proxy)
+	fmt.Printf("下载来源：%s\n", downloader.source())
 	if release == "latest" {
 		report, err := exec.Command(paths.installedBinary(), "-v").Output()
 		if err != nil {
@@ -739,7 +752,7 @@ func downloadFileWithClient(client *http.Client, url, dest string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
+		return fmt.Errorf("%w from %s", releaseHTTPError(resp.StatusCode), url)
 	}
 	f, err := os.Create(dest + ".part")
 	if err != nil {

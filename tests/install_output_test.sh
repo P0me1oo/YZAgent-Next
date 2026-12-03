@@ -52,7 +52,7 @@ grep -Fq '版本：v1.13-yz.24' "$TEST_ROOT/disabled-health"
 if grep -Fq '（已通过）' "$TEST_ROOT/disabled-health"; then exit 1; fi
 
 # 缺少参数值或出现拼错的参数时，不能进入系统写操作。
-for option in --mode --panel -a --api --token -t --machine-id --kernel -k --version --binary --xbctl-binary --bin-dir --health-port --gomemlimit --gogc; do
+for option in --mode --panel -a --api --token -t --machine-id --kernel -k --version --github-proxy --binary --xbctl-binary --bin-dir --health-port --gomemlimit --gogc; do
     if bash "$REPO_ROOT/install.sh" "$option" >"$TEST_ROOT/error" 2>&1; then exit 1; fi
     grep -Fq "参数 $option 缺少值" "$TEST_ROOT/error"
     if bash "$REPO_ROOT/install.sh" "$option" --help >"$TEST_ROOT/error" 2>&1; then exit 1; fi

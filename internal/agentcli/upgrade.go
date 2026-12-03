@@ -54,7 +54,7 @@ func upgradeBinaries(paths installPaths, release string, ops upgradeOperations) 
 	var checksums []byte
 	nodeArtifact := "yz-agent-linux-" + runtime.GOARCH
 	if skipChecksums {
-		fmt.Println("警告：所有来源均无法获取校验清单，跳过 SHA-256 校验并继续升级。")
+		fmt.Printf("警告：%v；跳过 SHA-256 校验并继续升级。\n", checksumErr)
 	} else {
 		if checksumErr != nil {
 			return "", fmt.Errorf("download release checksums: %w", checksumErr)

@@ -2,131 +2,105 @@ package agentcli
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
-	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
-const releaseMetadataURL = "https://api.github.com/repos/P0me1oo/YZAgent-Next/releases/latest"
-
-var releaseMirrors = []string{
-	"https://gh-proxy.org/",
-	"https://ghfast.top/",
-	"https://github.chenc.dev/",
-}
-
 var checksumLinePattern = regexp.MustCompile(`(?m)^[a-fA-F0-9]{64}[ \t]+\*?[^\r\n]+\r?$`)
-var errReleaseChecksumsUnavailable = errors.New("所有来源均无法提供校验清单")
+var githubProxyCharacters = regexp.MustCompile(`^https?://(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9._~-]+)(:[0-9]{1,5})?(/[A-Za-z0-9/._~-]*)?$`)
+var errReleaseChecksumsUnavailable = errors.New("当前下载来源无法提供校验清单")
 
-// 一次升级共用网络状态，直连超时后不再为后续附件重复等待。
 type releaseDownloader struct {
-	client       *http.Client
-	mirrors      []string
-	probeTimeout time.Duration
-	mirrorOnly   bool
+	client *http.Client
+	proxy  string
 }
 
-type mirrorProbe struct {
-	base    string
-	elapsed time.Duration
-	data    []byte
-	err     error
+type releaseHTTPError int
+
+func (e releaseHTTPError) Error() string { return fmt.Sprintf("HTTP %d", e) }
+
+func normalizeGitHubProxy(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	raw = strings.TrimRight(raw, "/")
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 2048 || !githubProxyCharacters.MatchString(raw) {
+		return "", errors.New("GitHub 代理地址无效，请填写 HTTP 或 HTTPS 地址，可包含路径前缀")
+	}
+	validScheme := u.Scheme == "https" || u.Scheme == "http"
+	if !validScheme || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
+		return "", errors.New("GitHub 代理地址必须包含 HTTP 或 HTTPS 协议和主机")
+	}
+	if u.Port() != "" {
+		port, err := strconv.Atoi(u.Port())
+		if err != nil || len(u.Port()) > 5 || port < 1 || port > 65535 {
+			return "", errors.New("GitHub 代理地址端口无效")
+		}
+	}
+	return raw, nil
 }
 
-func newReleaseDownloader() *releaseDownloader {
+func newReleaseDownloader(proxy string) *releaseDownloader {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	transport.TLSHandshakeTimeout = 10 * time.Second
 	transport.ResponseHeaderTimeout = 30 * time.Second
-	return &releaseDownloader{
-		client:       &http.Client{Transport: transport, Timeout: 120 * time.Second},
-		mirrors:      releaseMirrors,
-		probeTimeout: 5 * time.Second,
-	}
+	return &releaseDownloader{client: &http.Client{Transport: transport, Timeout: 120 * time.Second}, proxy: proxy}
 }
 
-func downloadTimedOut(err error) bool {
-	return errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err)
+func (d *releaseDownloader) source() string {
+	if d.proxy != "" {
+		return "GitHub 代理：" + d.proxy
+	}
+	return "GitHub 直连"
 }
 
-// 使用实际版本接口、校验清单或程序文件的前 4 KiB，避免主页可达却无法下载的误判。
-// 部分镜像不支持 HEAD；GET 探测时间包含 TLS 和响应内容读取。
-func (d *releaseDownloader) probeMirrors(ctx context.Context, url string, validate func([]byte) error) ([]mirrorProbe, error) {
-	results := make(chan mirrorProbe, len(d.mirrors))
-	for _, base := range d.mirrors {
-		go func(base string) {
-			start := time.Now()
-			probeCtx, cancel := context.WithTimeout(ctx, d.probeTimeout)
-			defer cancel()
-			data, err := readReleaseResponse(probeCtx, d.client, base+url)
-			if err == nil && validate != nil {
-				err = validate(data)
-			}
-			results <- mirrorProbe{base: base, elapsed: time.Since(start), data: data, err: err}
-		}(base)
+func (d *releaseDownloader) url(raw string) string {
+	if d.proxy != "" {
+		return d.proxy + "/" + raw
 	}
-	var available []mirrorProbe
-	var failures []error
-	for range d.mirrors {
-		result := <-results
-		if result.err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", result.base, result.err))
-		} else {
-			available = append(available, result)
-		}
-	}
-	sort.SliceStable(available, func(i, j int) bool {
-		if available[i].elapsed == available[j].elapsed {
-			return available[i].base < available[j].base
-		}
-		return available[i].elapsed < available[j].elapsed
-	})
-	if len(available) == 0 {
-		return nil, fmt.Errorf("没有可用的 GitHub 镜像源：%w", errors.Join(failures...))
-	}
-	return available, nil
+	return raw
 }
 
-func readReleaseResponse(ctx context.Context, client *http.Client, url string) ([]byte, error) {
-	sample := strings.Contains(url, "/releases/download/") && !strings.HasSuffix(url, "/SHA256SUMS")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
+func (d *releaseDownloader) failure(stage string, err error) error {
+	var localError *os.PathError
+	if errors.As(err, &localError) {
+		return fmt.Errorf("%s失败：本地文件操作失败，请检查目录权限和剩余空间：%w", stage, err)
 	}
-	if sample {
-		req.Header.Set("Range", "bytes=0-4095")
+	reason := "请求失败或连接中断"
+	var dnsError *net.DNSError
+	var certificateError *tls.CertificateVerificationError
+	var httpError releaseHTTPError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), os.IsTimeout(err):
+		reason = "连接或下载超时"
+	case errors.As(err, &dnsError):
+		reason = "域名解析失败"
+	case errors.As(err, &certificateError):
+		reason = "TLS 证书校验失败"
+	case errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+		reason = "无法建立连接"
+	case errors.As(err, &httpError):
+		reason = "服务器返回 HTTP 错误"
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
+	hint := "请检查服务器到 GitHub 的连接，或通过 --github-proxy 指定代理后重试"
+	if d.proxy != "" {
+		hint = "请检查指定的 GitHub 代理地址及服务器网络后重试"
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK && !(sample && resp.StatusCode == http.StatusPartialContent) {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	limit := int64(1 << 20)
-	if sample {
-		limit = 4096
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if !sample && int64(len(data)) > limit {
-		return nil, errors.New("版本信息或校验清单超过大小限制")
-	}
-	if sample && (len(data) == 0 || strings.HasPrefix(strings.TrimSpace(string(data)), "<") || strings.Contains(resp.Header.Get("Content-Type"), "text/html")) {
-		return nil, errors.New("镜像未返回程序文件")
-	}
-	return data, nil
+	return fmt.Errorf("%s失败（%s）：%s；%s：%w", stage, d.source(), reason, hint, err)
 }
 
 func writeReleaseData(dest string, data []byte) error {
@@ -137,98 +111,46 @@ func writeReleaseData(dest string, data []byte) error {
 	return os.Rename(dest+".part", dest)
 }
 
-func (d *releaseDownloader) downloadChecksums(url, dest string) error {
-	validate := func(data []byte) error {
-		if !checksumLinePattern.Match(data) {
-			return errors.New("未返回有效的校验清单")
-		}
-		return nil
-	}
-	if !d.mirrorOnly {
-		data, err := readReleaseResponse(context.Background(), d.client, url)
-		if err == nil && validate(data) == nil {
-			return writeReleaseData(dest, data)
-		}
-		if downloadTimedOut(err) {
-			d.mirrorOnly = true
-		}
-		fmt.Println("GitHub 校验清单不可用，正在探测备用下载源...")
-	}
-	available, err := d.probeMirrors(context.Background(), url, validate)
+func (d *releaseDownloader) downloadChecksums(rawURL, dest string) error {
+	resp, err := d.client.Get(d.url(rawURL))
 	if err != nil {
-		return fmt.Errorf("%w：%w", errReleaseChecksumsUnavailable, err)
+		return fmt.Errorf("%w：%w", errReleaseChecksumsUnavailable, d.failure("下载校验清单", err))
 	}
-	selected := available[0]
-	fmt.Printf("使用镜像源 %s（HTTPS 响应 %d 毫秒）\n", selected.base, selected.elapsed.Milliseconds())
-	return writeReleaseData(dest, selected.data)
-}
-
-func parseLatestReleaseMetadata(data []byte) (string, error) {
-	var release struct {
-		Tag        string `json:"tag_name"`
-		Draft      *bool  `json:"draft"`
-		Prerelease *bool  `json:"prerelease"`
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w：%w", errReleaseChecksumsUnavailable,
+			d.failure("下载校验清单", releaseHTTPError(resp.StatusCode)))
 	}
-	if err := json.Unmarshal(data, &release); err != nil {
-		return "", fmt.Errorf("版本接口返回无效内容：%w", err)
+	const maxChecksums = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxChecksums+1))
+	if err != nil {
+		return fmt.Errorf("%w：%w", errReleaseChecksumsUnavailable, d.failure("读取校验清单", err))
 	}
-	if release.Draft == nil || release.Prerelease == nil || *release.Draft || *release.Prerelease || !releaseVersionPattern.MatchString(release.Tag) {
-		return "", errors.New("版本接口未返回有效的正式 Release")
+	if len(data) > maxChecksums || !checksumLinePattern.Match(data) {
+		return fmt.Errorf("%w：%s未返回有效清单", errReleaseChecksumsUnavailable, d.source())
 	}
-	return release.Tag, nil
+	if err := writeReleaseData(dest, data); err != nil {
+		return d.failure("保存校验清单", err)
+	}
+	return nil
 }
 
 func (d *releaseDownloader) latestStableRelease(ctx context.Context) (string, error) {
-	if !d.mirrorOnly {
-		queryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		target, err := queryLatestRelease(queryCtx, d.client)
-		cancel()
-		if err == nil || !downloadTimedOut(err) || ctx.Err() != nil {
-			return target, err
-		}
-		d.mirrorOnly = true
-		fmt.Println("GitHub 查询超时，正在探测备用下载源...")
-	}
-	available, err := d.probeMirrors(ctx, releaseMetadataURL, func(data []byte) error {
-		_, err := parseLatestReleaseMetadata(data)
-		return err
-	})
+	queryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	target, err := queryLatestRelease(queryCtx, d.client, d.url(downloadBase+"/latest"))
 	if err != nil {
-		return "", err
+		return "", d.failure("查询最新正式版", err)
 	}
-	selected := available[0]
-	fmt.Printf("使用镜像源 %s（HTTPS 响应 %d 毫秒）\n", selected.base, selected.elapsed.Milliseconds())
-	return parseLatestReleaseMetadata(selected.data)
+	return target, nil
 }
 
-func (d *releaseDownloader) download(url, dest string) error {
-	if strings.HasSuffix(url, "/SHA256SUMS") {
-		return d.downloadChecksums(url, dest)
+func (d *releaseDownloader) download(rawURL, dest string) error {
+	if strings.HasSuffix(rawURL, "/SHA256SUMS") {
+		return d.downloadChecksums(rawURL, dest)
 	}
-	if !d.mirrorOnly {
-		err := downloadFileWithClient(d.client, url, dest)
-		if err == nil || !downloadTimedOut(err) {
-			return err
-		}
-		d.mirrorOnly = true
-		fmt.Println("GitHub 下载超时，正在探测备用下载源...")
+	if err := downloadFileWithClient(d.client, d.url(rawURL), dest); err != nil {
+		return d.failure("下载程序", err)
 	}
-	available, err := d.probeMirrors(context.Background(), url, nil)
-	if err != nil {
-		return err
-	}
-	var failures []error
-	for _, source := range available {
-		fmt.Printf("使用镜像源 %s（HTTPS 响应 %d 毫秒）\n", source.base, source.elapsed.Milliseconds())
-		if err := downloadFileWithClient(d.client, source.base+url, dest); err != nil {
-			var localError *os.PathError
-			if errors.As(err, &localError) {
-				return err
-			}
-			failures = append(failures, fmt.Errorf("%s: %w", source.base, err))
-			continue
-		}
-		return nil
-	}
-	return fmt.Errorf("所有可用镜像下载均失败：%w", errors.Join(failures...))
+	return nil
 }
