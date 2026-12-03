@@ -243,7 +243,7 @@ func TestVisionAccountingTLS13Runtime(t *testing.T) {
 					"private_key": base64.RawURLEncoding.EncodeToString(fixture.Config.PrivateKey.Bytes()),
 					"short_id":    hex.EncodeToString(fixture.ShortID[:]), "dest": fixture.Config.Dest}
 				landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless",
-					VLESS: &model.RelayVLESSConfig{ID: secret.String()}}
+					Proxy: &model.RelayProxyConfig{ID: secret.String()}}
 				landingCfg := cfg
 				landingCfg.ConfigDir = t.TempDir()
 				landingCore := New(landingCfg)
@@ -253,7 +253,7 @@ func TestVisionAccountingTLS13Runtime(t *testing.T) {
 				t.Cleanup(landingCore.Stop)
 				node.Relay = &model.RelayConfig{Mode: "entry", RouteID: 2, Children: []model.RelayChild{{
 					NodeID: 11, RouteID: 3, Tag: "relay-line", Protocol: "vless", Address: "127.0.0.1", Port: landing.ServerPort,
-					VLESS: &model.RelayVLESSConfig{ID: secret.String(), Network: "tcp", TLS: 2, Flow: vless.FlowVision, Encryption: "none",
+					Proxy: &model.RelayProxyConfig{ID: secret.String(), Network: "tcp", TLS: 2, Flow: vless.FlowVision, Encryption: "none",
 						RealitySettings: map[string]any{"server_name": "reality.test",
 							"public_key": base64.RawURLEncoding.EncodeToString(fixture.PublicKey), "short_id": hex.EncodeToString(fixture.ShortID[:])}},
 				}}}

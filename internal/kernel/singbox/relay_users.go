@@ -21,7 +21,7 @@ func (s *SingBox) validateRelay(nc *model.NodeSpec, users []model.UserSpec) erro
 	if err := model.ValidateNodeSpec(nc, cfg); err != nil {
 		return err
 	}
-	return validateRelayUsers(nc, users)
+	return model.ValidateRelayUsers(nc, users)
 }
 
 // 先准备新旧身份都能正确选路的规则，再切换认证，最后清理旧规则。

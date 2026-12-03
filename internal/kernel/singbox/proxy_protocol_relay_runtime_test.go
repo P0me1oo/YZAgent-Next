@@ -33,8 +33,8 @@ func TestNodeProxyProtocolWithPanelRelay(t *testing.T) {
 						landing.Relay.Password = base64.StdEncoding.EncodeToString([]byte(runtimeUser(t, 2602).UUID)[:16])
 						child.Cipher, child.Password = landing.Relay.Cipher, landing.Relay.Password
 					} else {
-						landing.Relay.VLESS = &model.RelayVLESSConfig{ID: runtimeUser(t, 2603).UUID}
-						child.VLESS = &model.RelayVLESSConfig{ID: landing.Relay.VLESS.ID, Network: "tcp", Encryption: "none"}
+						landing.Relay.Proxy = &model.RelayProxyConfig{ID: runtimeUser(t, 2603).UUID}
+						child.Proxy = &model.RelayProxyConfig{ID: landing.Relay.Proxy.ID, Network: "tcp", Encryption: "none"}
 					}
 					landingCore := relayStartCore(t, landingKind, landing, nil, kernel.TLSCert{}, target.String())
 					entry := runtimeNode(t, "vless")

@@ -188,7 +188,7 @@ func validateXHTTPNode(n *NodeSpec) error {
 	}
 	if n.Relay != nil {
 		for _, child := range n.Relay.Children {
-			v := child.VLESS
+			v := child.Proxy
 			if v != nil && xhttp.Is(v.Network) {
 				if err := xhttp.Validate(v.NetworkSettings); err != nil {
 					return fmt.Errorf("relay xhttp: %w", err)

@@ -199,7 +199,7 @@ func runLandings(file string, cfg testConfig) error {
 			node.Relay.Password = item.Credential
 		} else {
 			node.TLS = 1
-			node.Relay.VLESS = &model.RelayVLESSConfig{ID: item.Credential}
+			node.Relay.Proxy = &model.RelayProxyConfig{ID: item.Credential}
 		}
 		_, portText, _ := net.SplitHostPort(target)
 		port, _ := strconv.Atoi(portText)
@@ -292,7 +292,7 @@ func probeProtocol(file string, cfg testConfig, kind, protocol string) error {
 			child.Cipher = "2022-blake3-aes-128-gcm"
 			child.Password = item.Credential
 		} else {
-			child.VLESS = &model.RelayVLESSConfig{ID: item.Credential, Network: "tcp", TLS: 1, Encryption: "none", TLSSettings: map[string]any{"server_name": "relay-test.invalid"}}
+			child.Proxy = &model.RelayProxyConfig{ID: item.Credential, Network: "tcp", TLS: 1, Encryption: "none", TLSSettings: map[string]any{"server_name": "relay-test.invalid"}}
 		}
 		node.Relay.Children = append(node.Relay.Children, child)
 	}

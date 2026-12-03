@@ -251,7 +251,7 @@ func TestDHTRuntimeRelay(t *testing.T) {
 					entryLog.Enable(true)
 					landingLog.Enable(true)
 					landing := runtimeNode(t, "vless")
-					landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", VLESS: &model.RelayVLESSConfig{ID: runtimeUser(t, 2300).UUID}}
+					landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", Proxy: &model.RelayProxyConfig{ID: runtimeUser(t, 2300).UUID}}
 					if blockedAt == "landing" {
 						landing.Routes = []model.RouteRule{{ID: 921, Action: "block", Protocols: []string{"bittorrent"}}}
 					}
@@ -259,7 +259,7 @@ func TestDHTRuntimeRelay(t *testing.T) {
 					entry := runtimeNode(t, "vless")
 					entry.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{{
 						NodeID: 7, Tag: "relay-7", RouteID: 12, Protocol: "vless", Address: "127.0.0.1", Port: landing.ServerPort,
-						VLESS: &model.RelayVLESSConfig{ID: landing.Relay.VLESS.ID, Network: "tcp", Encryption: "none"},
+						Proxy: &model.RelayProxyConfig{ID: landing.Relay.Proxy.ID, Network: "tcp", Encryption: "none"},
 					}}}
 					if blockedAt == "entry" {
 						entry.Routes = []model.RouteRule{{ID: 920, Action: "block", Protocols: []string{"bittorrent"}}}

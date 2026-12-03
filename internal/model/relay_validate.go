@@ -58,6 +58,9 @@ func validateRelayEntry(n *NodeSpec, kernelType string, availableTags map[string
 	}
 	switch strings.ToLower(strings.TrimSpace(n.Protocol)) {
 	case "vless":
+		if kernelType == "xray" && (n.Network == "http" || n.Network == "h2") {
+			return fmt.Errorf("relay entry: unsupported vless transport %q", n.Network)
+		}
 		if err := validateRelayEntryVLESS(n); err != nil {
 			return err
 		}
@@ -65,6 +68,10 @@ func validateRelayEntry(n *NodeSpec, kernelType string, availableTags map[string
 			if err := validateSingBoxRelayVLESS(n.Network, n.Flow, n.Decryption, n.TLS, n.NetworkSettings); err != nil {
 				return err
 			}
+		}
+	case "vmess", "trojan", "shadowsocks", "socks", "http", "tuic", "anytls", "naive", "mieru":
+		if !RelayInboundSupported(kernelType, n.Protocol) {
+			return fmt.Errorf("relay entry: protocol %s is unavailable on %s", n.Protocol, kernelType)
 		}
 	case "hysteria":
 		if n.Version != 2 {
@@ -82,7 +89,7 @@ func validateRelayEntry(n *NodeSpec, kernelType string, availableTags map[string
 			}
 		}
 	default:
-		return fmt.Errorf("relay entry requires a vless or hysteria2 inbound, got %q", n.Protocol)
+		return fmt.Errorf("unsupported relay entry protocol %q", n.Protocol)
 	}
 	if err := validateRouteID(n.Relay.RouteID, "relay entry route_id"); err != nil {
 		return err
@@ -148,12 +155,27 @@ func validateRelayEntry(n *NodeSpec, kernelType string, availableTags map[string
 			if strings.TrimSpace(child.Password) == "" {
 				return fmt.Errorf("relay child %d: password must not be empty", child.NodeID)
 			}
+		case "vmess", "trojan", "hysteria", "tuic", "anytls", "socks", "http", "mieru":
+			if !RelayInboundSupported(kernelType, child.Protocol) {
+				return fmt.Errorf("relay child %d: %s outbound is unavailable on %s", child.NodeID, child.Protocol, kernelType)
+			}
+			if child.Proxy == nil || !validRelayUUID(child.Proxy.ID) {
+				return fmt.Errorf("relay child %d: missing internal identity", child.NodeID)
+			}
+			if err := validateRelayProxyTransport(child.Protocol, child.Proxy, kernelType); err != nil {
+				return err
+			}
 		case "vless":
-			if err := validateRelayVLESS(child.VLESS, fmt.Sprintf("relay child %d", child.NodeID)); err != nil {
+			if child.Proxy != nil {
+				if err := validateRelayProxyTransport(child.Protocol, child.Proxy, kernelType); err != nil {
+					return err
+				}
+			}
+			if err := validateRelayVLESS(child.Proxy, fmt.Sprintf("relay child %d", child.NodeID)); err != nil {
 				return err
 			}
 			if kernelType == "singbox" {
-				v := child.VLESS
+				v := child.Proxy
 				if err := validateSingBoxRelayVLESS(v.Network, v.Flow, v.Encryption, v.TLS, v.NetworkSettings); err != nil {
 					return err
 				}
@@ -212,8 +234,15 @@ func validateRelayLanding(n *NodeSpec, kernelType string) error {
 		if strings.TrimSpace(n.Relay.Password) == "" {
 			return fmt.Errorf("relay landing: password must not be empty")
 		}
+	case "vmess", "trojan", "hysteria", "tuic", "anytls", "socks", "http", "mieru":
+		if !RelayInboundSupported(kernelType, n.Relay.Protocol) {
+			return fmt.Errorf("relay landing: protocol %s is unavailable on %s", n.Relay.Protocol, kernelType)
+		}
+		if n.Relay.Proxy == nil || !validRelayUUID(n.Relay.Proxy.ID) {
+			return fmt.Errorf("relay landing: missing internal identity")
+		}
 	case "vless":
-		landingVLESS := &RelayVLESSConfig{
+		landingVLESS := &RelayProxyConfig{
 			ID:              "",
 			Network:         n.Network,
 			NetworkSettings: n.NetworkSettings,
@@ -222,9 +251,9 @@ func validateRelayLanding(n *NodeSpec, kernelType string) error {
 			Encryption:      "none",
 			TLSSettings:     n.TLSSettings,
 		}
-		if n.Relay.VLESS != nil {
-			landingVLESS.ID = n.Relay.VLESS.ID
-			landingVLESS.TransportAuth = n.Relay.VLESS.TransportAuth
+		if n.Relay.Proxy != nil {
+			landingVLESS.ID = n.Relay.Proxy.ID
+			landingVLESS.TransportAuth = n.Relay.Proxy.TransportAuth
 		}
 		if n.TLS == 2 {
 			// 服务端 Reality 参数位于 NodeSpec.TLSSettings；这里只验证组合，
@@ -262,7 +291,7 @@ func validateSingBoxRelayVLESS(network, flow, encryption string, tlsMode int, se
 	}
 	canonical, _ := NormalizeRelayVLESSNetwork(network)
 	switch canonical {
-	case "tcp", "ws", "grpc", "httpupgrade":
+	case "tcp", "ws", "grpc", "httpupgrade", "http":
 	default:
 		return fmt.Errorf("sing-box relay does not support vless transport %q", network)
 	}
@@ -286,18 +315,19 @@ var relayVLESSNetworks = map[string]string{
 	"grpc":  "grpc",
 	"xhttp": "xhttp", "splithttp": "xhttp",
 	"httpupgrade": "httpupgrade",
-	"kcp":         "kcp", "mkcp": "kcp",
+	"http":        "http", "h2": "http",
+	"kcp": "kcp", "mkcp": "kcp",
 	"hysteria": "hysteria",
 }
 
 // NormalizeRelayVLESSNetwork 返回中转构建器使用的标准传输名称。
-// 当前固定版本的 Xray Core 已移除 H2/HTTP，因此这里不提供兼容别名。
+// HTTP/2 由 sing-box 支持；调用处按实际内核校验。
 func NormalizeRelayVLESSNetwork(network string) (string, bool) {
 	canonical, ok := relayVLESSNetworks[strings.ToLower(strings.TrimSpace(network))]
 	return canonical, ok
 }
 
-func validateRelayVLESS(v *RelayVLESSConfig, field string) error {
+func validateRelayVLESS(v *RelayProxyConfig, field string) error {
 	if v == nil {
 		return fmt.Errorf("%s: vless settings must not be empty", field)
 	}
@@ -511,6 +541,31 @@ func validateRelayWireGuard(w *RelayWireGuardConfig) error {
 		if _, err := netip.ParsePrefix(value); err != nil {
 			return fmt.Errorf("invalid wireguard address prefix")
 		}
+	}
+	return nil
+}
+
+// RelayInboundSupported follows the protocols registered by the pinned Agent build.
+func RelayInboundSupported(core, protocol string) bool {
+	switch protocol {
+	case "vless", "vmess", "trojan", "shadowsocks", "hysteria", "socks", "http", "wireguard":
+		return core == "xray" || core == "singbox"
+	case "tuic", "anytls", "mieru", "naive":
+		return core == "singbox"
+	}
+	return false
+}
+
+func validateRelayProxyTransport(protocol string, p *RelayProxyConfig, core string) error {
+	network, _ := NormalizeRelayVLESSNetwork(p.Network)
+	if core == "xray" && network == "http" {
+		return fmt.Errorf("Xray has no HTTP/2 transport outbound")
+	}
+	if core == "singbox" && (network == "xhttp" || protocol == "socks" && p.TLS != 0) {
+		return fmt.Errorf("sing-box does not support this relay outbound transport")
+	}
+	if p.TLS == 1 && strings.TrimSpace(anyString(p.TLSSettings["server_name"])) == "" {
+		return fmt.Errorf("relay TLS requires a server name")
 	}
 	return nil
 }

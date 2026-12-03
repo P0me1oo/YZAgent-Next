@@ -993,7 +993,9 @@ func applyTransport(base M, nc *model.NodeSpec) {
 				transport["path"] = v
 			}
 			if v, ok := nc.NetworkSettings["host"]; ok {
-				transport["host"] = v
+				if text, stringValue := v.(string); !stringValue || text != "" {
+					transport["host"] = v
+				}
 			}
 		}
 	}

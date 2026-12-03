@@ -103,7 +103,7 @@ func TestHysteria2RelayRuntime(t *testing.T) {
 				Network: "tcp", Decryption: "none",
 				Relay: &model.RelayConfig{
 					Mode: panel.RelayModeLanding, Protocol: "vless",
-					VLESS: &model.RelayVLESSConfig{ID: internalID.String()},
+					Proxy: &model.RelayProxyConfig{ID: internalID.String()},
 				},
 			}
 			ssKernel := hy2StartKernel(t, ss, nil, kernel.TLSCert{}, hy2TestEcho(t, "ss"))
@@ -117,7 +117,7 @@ func TestHysteria2RelayRuntime(t *testing.T) {
 						{NodeID: 7, Tag: "relay-7", RouteID: 12, Protocol: ss.Protocol, Address: ss.ListenIP,
 							Port: ss.ServerPort, Cipher: ss.Cipher, Password: ss.Relay.Password},
 						{NodeID: 9, Tag: "relay-9", RouteID: 13, Protocol: vless.Protocol, Address: vless.ListenIP,
-							Port: vless.ServerPort, VLESS: &model.RelayVLESSConfig{
+							Port: vless.ServerPort, Proxy: &model.RelayProxyConfig{
 								ID: internalID.String(), Network: "tcp", Encryption: "none",
 							}},
 					},

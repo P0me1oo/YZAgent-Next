@@ -4,10 +4,41 @@ import (
 	"testing"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
+	"github.com/P0me1oo/YZ-Agent/internal/devicegate/gatetest"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
+	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/protocol"
+	"github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
 )
+
+func TestRelayLandingInternalIdentityDoesNotAcquireUserDevice(t *testing.T) {
+	d := newTestDispatcher()
+	d.deviceGate.Store(gatetest.Manager(t, &gatetest.Remote{}))
+	d.SetRelayAccess(&model.NodeSpec{Relay: &model.RelayConfig{Mode: "landing"}}, nil)
+	ctx := session.ContextWithInbound(t.Context(), &session.Inbound{
+		Tag:    relayLandingInboundTag,
+		Source: xnet.TCPDestination(xnet.ParseAddress("192.0.2.1"), 40000),
+		User:   &protocol.MemoryUser{Email: "internal-identity"},
+	})
+	email, source, _, _, err := d.identifyAndCheck(ctx, xnet.TCPDestination(xnet.ParseAddress("192.0.2.2"), 443))
+	if err != nil {
+		t.Fatal(err)
+	}
+	permit, err := d.acquireDevice(ctx, email, source)
+	if err != nil || permit != nil {
+		t.Fatalf("internal transit acquired a user device: %v", err)
+	}
+	d.SetRelayAccess(&model.NodeSpec{}, nil)
+	email, source, _, _, err = d.identifyAndCheck(ctx, xnet.TCPDestination(xnet.ParseAddress("192.0.2.2"), 443))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.acquireDevice(ctx, email, source); err == nil {
+		t.Fatal("ordinary inbound bypassed device identity check")
+	}
+}
 
 func TestRelayPermissionUpdateKeepsInstanceAndRevokesRetiredConnections(t *testing.T) {
 	node := &model.NodeSpec{Relay: &model.RelayConfig{Mode: "entry", RouteID: 11,

@@ -51,16 +51,16 @@ func TestRelayRoutingPreservesDomainUntilLanding(t *testing.T) {
 func TestRelayIdentityMappingAndCollision(t *testing.T) {
 	node := testRelayNode()
 	user := runtimeUser(t, 1001)
-	if err := validateRelayUsers(node, []model.UserSpec{user}); err != nil {
+	if err := model.ValidateRelayUsers(node, []model.UserSpec{user}); err != nil {
 		t.Fatal(err)
 	}
 	other := user
 	other.ID++
 	other.UUID = relayCredential(user, 99)
-	if validateRelayUsers(node, []model.UserSpec{user, other}) == nil {
+	if model.ValidateRelayUsers(node, []model.UserSpec{user, other}) == nil {
 		t.Fatal("路由字节覆盖后的身份碰撞必须拒绝")
 	}
-	if validateRelayUsers(node, []model.UserSpec{user, user}) == nil {
+	if model.ValidateRelayUsers(node, []model.UserSpec{user, user}) == nil {
 		t.Fatal("重复用户 ID 必须拒绝")
 	}
 	other = runtimeUser(t, user.ID)

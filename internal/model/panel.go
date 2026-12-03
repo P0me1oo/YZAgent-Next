@@ -106,7 +106,7 @@ func NodeSpecFromPanel(nc *panel.NodeConfig) *NodeSpec {
 			Password:        nc.Relay.Password,
 			EntryNodeID:     nc.Relay.EntryNodeID,
 			Firewall:        cloneRelayFirewall(nc.Relay.Firewall),
-			VLESS:           relayVLESSFromPanel(nc.Relay.VLESS),
+			Proxy:           relayProxyFromPanel(nc.Relay.Proxy),
 			WireGuard:       cloneRelayWireGuard(nc.Relay.WireGuard),
 		}
 		if len(nc.Relay.Children) > 0 {
@@ -122,7 +122,7 @@ func NodeSpecFromPanel(nc *panel.NodeConfig) *NodeSpec {
 					Port:           child.Port,
 					Cipher:         child.Cipher,
 					Password:       child.Password,
-					VLESS:          relayVLESSFromPanel(child.VLESS),
+					Proxy:          relayProxyFromPanel(child.Proxy),
 					WireGuard:      cloneRelayWireGuard(child.WireGuard),
 				})
 			}
@@ -203,11 +203,20 @@ func UserSpecsFromPanel(users []panel.User) []UserSpec {
 	return out
 }
 
-func relayVLESSFromPanel(v *panel.RelayVLESSConfig) *RelayVLESSConfig {
+func relayProxyFromPanel(v *panel.RelayProxyConfig) *RelayProxyConfig {
 	if v == nil {
 		return nil
 	}
-	return &RelayVLESSConfig{
+	return &RelayProxyConfig{
+		UpMbps:            v.UpMbps,
+		DownMbps:          v.DownMbps,
+		ObfsPassword:      v.ObfsPassword,
+		CongestionControl: v.CongestionControl,
+		UDPRelayMode:      v.UDPRelayMode,
+		Transport:         v.Transport,
+		TrafficPattern:    v.TrafficPattern,
+		Plugin:            v.Plugin,
+
 		ID:              v.ID,
 		Network:         v.Network,
 		NetworkSettings: cloneAnyMap(v.NetworkSettings),

@@ -322,7 +322,7 @@ func frontNode(c perfConfig, mode string) (*model.NodeSpec, []model.UserSpec) {
 		child.Protocol, child.Port, child.Cipher, child.Password = "shadowsocks", ssPort, "2022-blake3-aes-128-gcm", c.SSKey
 	} else {
 		child.Protocol, child.Port = "vless", internalPort
-		child.VLESS = &model.RelayVLESSConfig{ID: c.InternalUUID, Network: "tcp", TLS: 2, Flow: "xtls-rprx-vision", Encryption: "none", RealitySettings: map[string]any{"server_name": serverName, "public_key": c.PublicKey, "short_id": c.ShortID, "fingerprint": "chrome"}}
+		child.Proxy = &model.RelayProxyConfig{ID: c.InternalUUID, Network: "tcp", TLS: 2, Flow: "xtls-rprx-vision", Encryption: "none", RealitySettings: map[string]any{"server_name": serverName, "public_key": c.PublicKey, "short_id": c.ShortID, "fingerprint": "chrome"}}
 	}
 	n.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{child}}
 	return n, []model.UserSpec{{ID: 1, UUID: c.BaseUUID, RelayRoutes: []int{12}}}
@@ -413,7 +413,7 @@ func landingNode(c perfConfig, mode string) (*model.NodeSpec, []model.UserSpec) 
 	}
 	if mode == "old-vless" {
 		n := node(internalPort, c)
-		n.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", ListenPort: internalPort, VLESS: &model.RelayVLESSConfig{ID: c.InternalUUID}}
+		n.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", ListenPort: internalPort, Proxy: &model.RelayProxyConfig{ID: c.InternalUUID}}
 		return n, nil
 	}
 	return node(landingPort, c), []model.UserSpec{{ID: 1, UUID: c.ClientUUID}}

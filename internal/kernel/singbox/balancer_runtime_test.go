@@ -30,7 +30,7 @@ func TestBalancedRealityFixedLandingRuntime(t *testing.T) {
 					landing := runtimeNode(t, transit)
 					landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: transit, Cipher: "aes-128-gcm", Password: runtimeUser(t, 9102).UUID}
 					if transit == "vless" {
-						landing.Relay.VLESS = &model.RelayVLESSConfig{ID: runtimeUser(t, 9103).UUID}
+						landing.Relay.Proxy = &model.RelayProxyConfig{ID: runtimeUser(t, 9103).UUID}
 					}
 					frontWG, landingWG := balancedWGConfigs(t)
 					if transit == "wireguard" {
@@ -48,7 +48,7 @@ func TestBalancedRealityFixedLandingRuntime(t *testing.T) {
 						entry.TLSSettings = map[string]any{"server_name": "reality.test", "private_key": base64.RawURLEncoding.EncodeToString(fixture.Config.PrivateKey.Bytes()), "short_id": hex.EncodeToString(fixture.ShortID[:]), "dest": fixture.Config.Dest}
 						entry.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11 + index, Children: []model.RelayChild{{NodeID: 7, Tag: "relay-7", RouteID: 20, Protocol: transit, Address: "127.0.0.1", Port: landing.ServerPort, Cipher: landing.Relay.Cipher, Password: landing.Relay.Password}}}
 						if transit == "vless" {
-							entry.Relay.Children[0].VLESS = &model.RelayVLESSConfig{ID: landing.Relay.VLESS.ID, Network: "tcp", Encryption: "none"}
+							entry.Relay.Children[0].Proxy = &model.RelayProxyConfig{ID: landing.Relay.Proxy.ID, Network: "tcp", Encryption: "none"}
 						}
 						if transit == "wireguard" {
 							entry.Relay.Children[0].WireGuard = frontWG[index]

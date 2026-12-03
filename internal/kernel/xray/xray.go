@@ -154,6 +154,11 @@ func (x *Xray) startLockedContext(prepareCtx context.Context, nodeConfig *model.
 	if err := prepareCtx.Err(); err != nil {
 		return err
 	}
+	if relayAliasEntry(nodeConfig) {
+		if err := model.ValidateRelayUsers(nodeConfig, users); err != nil {
+			return err
+		}
+	}
 	if _, err := config.ResolveKernelLogLevel(x.cfg.LogLevel, nodeConfig.KernelLogLevel); err != nil {
 		return err
 	}
@@ -524,7 +529,21 @@ func (x *Xray) updateUsersLocked(users []model.UserSpec) (added, removed int, er
 		x.mu.Unlock()
 		return 0, 0, fmt.Errorf("not running")
 	}
+	if relayAliasEntry(x.nodeConfig) {
+		if err := model.ValidateRelayUsers(x.nodeConfig, users); err != nil {
+			x.mu.Unlock()
+			return 0, 0, err
+		}
+	}
 	toAdd, toRemove := kernel.UserDiff(x.users, users)
+	if relayAliasEntry(x.nodeConfig) && (len(toAdd) > 0 || len(toRemove) > 0 || relayPermissionsChanged(x.users, users)) {
+		nc, cert := x.nodeConfig, x.tls
+		x.mu.Unlock()
+		if err := x.startLocked(nc, users, cert); err != nil {
+			return 0, 0, err
+		}
+		return len(toAdd), len(toRemove), nil
+	}
 
 	if len(toAdd) == 0 && len(toRemove) == 0 {
 		// 仅限制或线路权限变化时热更新，并记录摘要，避免重复快照重启内核。

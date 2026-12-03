@@ -59,6 +59,8 @@ github.com/P0me1oo/YZ-sing-box v1.15.1 h1:XLEYW5ubPzpqTosNERtPOs+hAQA52IaRaEh6aS
 github.com/P0me1oo/YZ-sing-box v1.15.1/go.mod h1:vpgy+TJBJ8svrr8l8s3W/KSukMRCKTZtnIuG0BGrorI=
 github.com/P0me1oo/YZ-sing-box v1.16.0 h1:Yi9H0sUYMKJIGxfT08DhpgffyhWp5dKM9LSpHISsn/Q=
 github.com/P0me1oo/YZ-sing-box v1.16.0/go.mod h1:vpgy+TJBJ8svrr8l8s3W/KSukMRCKTZtnIuG0BGrorI=
+github.com/P0me1oo/YZ-sing-box v1.16.1 h1:XUAinU3rF5Id/ijO5x5igaJZx/0zdO2oVnwgQVUdZ+Q=
+github.com/P0me1oo/YZ-sing-box v1.16.1/go.mod h1:vpgy+TJBJ8svrr8l8s3W/KSukMRCKTZtnIuG0BGrorI=
 github.com/PuerkitoBio/purell v1.1.0/go.mod h1:c11w/QuzBsJSee3cPx9rAFu61PvFxuPbtSwDGJws/X0=
 github.com/PuerkitoBio/purell v1.1.1 h1:WEQqlqaGbrPkxLJWfBwQmfEAE1Z7ONdDLqrN38tNFfI=
 github.com/PuerkitoBio/purell v1.1.1/go.mod h1:c11w/QuzBsJSee3cPx9rAFu61PvFxuPbtSwDGJws/X0=

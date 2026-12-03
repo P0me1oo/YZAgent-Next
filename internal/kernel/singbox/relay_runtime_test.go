@@ -36,7 +36,7 @@ func TestSingBoxRelayRuntime(t *testing.T) {
 					Password: base64.StdEncoding.EncodeToString([]byte(runtimeUser(t, 803).UUID)[:16])}
 				vless := runtimeNode(t, "vless")
 				vless.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless",
-					VLESS: &model.RelayVLESSConfig{ID: relayCredential(runtimeUser(t, 804), 0)}}
+					Proxy: &model.RelayProxyConfig{ID: relayCredential(runtimeUser(t, 804), 0)}}
 				ssCore := relayStartCore(t, landingKernel, ss, nil, kernel.TLSCert{}, relayMarkerEcho(t, "ss"))
 				vlessCore := relayStartCore(t, landingKernel, vless, nil, kernel.TLSCert{}, relayMarkerEcho(t, "vless"))
 				node := runtimeNode(t, protocol)
@@ -44,7 +44,7 @@ func TestSingBoxRelayRuntime(t *testing.T) {
 					{NodeID: 7, Tag: "relay-7", RouteID: 12, Protocol: "shadowsocks", Address: "127.0.0.1", Port: ss.ServerPort,
 						Cipher: ss.Relay.Cipher, Password: ss.Relay.Password},
 					{NodeID: 9, Tag: "relay-9", RouteID: 13, Protocol: "vless", Address: "127.0.0.1", Port: vless.ServerPort,
-						VLESS: &model.RelayVLESSConfig{ID: vless.Relay.VLESS.ID, Network: "tcp", Encryption: "none"}},
+						Proxy: &model.RelayProxyConfig{ID: vless.Relay.Proxy.ID, Network: "tcp", Encryption: "none"}},
 				}}
 				entry := relayStartCore(t, "singbox", node, []model.UserSpec{first}, cert, relayMarkerEcho(t, "direct")).(*SingBox)
 				want := map[int][2]int64{}
@@ -182,11 +182,11 @@ func TestRelayInternalTLSCertificate(t *testing.T) {
 				landing := runtimeNode(t, "vless")
 				landing.TLS = 1
 				landing.TLSSettings = map[string]any{"server_name": "localhost"}
-				landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", VLESS: &model.RelayVLESSConfig{ID: runtimeUser(t, 2701).UUID}}
+				landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", Proxy: &model.RelayProxyConfig{ID: runtimeUser(t, 2701).UUID}}
 				relayStartCore(t, landingKind, landing, nil, cert, relayMarkerEcho(t, "tls"))
 				node := runtimeNode(t, "vless")
 				node.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{{NodeID: 7, RouteID: 12, Tag: "relay-7", Protocol: "vless", Address: "127.0.0.1", Port: landing.ServerPort,
-					VLESS: &model.RelayVLESSConfig{ID: landing.Relay.VLESS.ID, Network: "tcp", Encryption: "none", TLS: 1, TLSSettings: map[string]any{"server_name": "localhost", "certificate": string(cert.CertPEM)}}}}}
+					Proxy: &model.RelayProxyConfig{ID: landing.Relay.Proxy.ID, Network: "tcp", Encryption: "none", TLS: 1, TLSSettings: map[string]any{"server_name": "localhost", "certificate": string(cert.CertPEM)}}}}}
 				user := runtimeUser(t, 2702)
 				user.RelayRoutes = []int{12}
 				relayStartCore(t, entryKind, node, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
@@ -208,12 +208,12 @@ func TestSingBoxRelayVLESSTransports(t *testing.T) {
 				landing := runtimeNode(t, "vless")
 				landing.Network, landing.NetworkSettings = network, settings
 				landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless",
-					VLESS: &model.RelayVLESSConfig{ID: relayCredential(runtimeUser(t, 805), 0)}}
+					Proxy: &model.RelayProxyConfig{ID: relayCredential(runtimeUser(t, 805), 0)}}
 				relayStartCore(t, landingKernel, landing, nil, kernel.TLSCert{}, relayMarkerEcho(t, "transport"))
 				node := runtimeNode(t, "vless")
 				node.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{{
 					NodeID: 9, RouteID: 12, Tag: "relay-9", Protocol: "vless", Address: "127.0.0.1", Port: landing.ServerPort,
-					VLESS: &model.RelayVLESSConfig{ID: landing.Relay.VLESS.ID, Network: network, NetworkSettings: settings, Encryption: "none"},
+					Proxy: &model.RelayProxyConfig{ID: landing.Relay.Proxy.ID, Network: network, NetworkSettings: settings, Encryption: "none"},
 				}}}
 				user := runtimeUser(t, 806)
 				relayStartCore(t, "singbox", node, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))

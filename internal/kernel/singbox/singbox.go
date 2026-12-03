@@ -475,7 +475,7 @@ func (s *SingBox) UpdateUsers(users []model.UserSpec) (added, removed int, err e
 	if s.box == nil {
 		return 0, 0, fmt.Errorf("not running")
 	}
-	if err := validateRelayUsers(s.nodeConfig, users); err != nil {
+	if err := model.ValidateRelayUsers(s.nodeConfig, users); err != nil {
 		return 0, 0, err
 	}
 
@@ -501,7 +501,7 @@ func (s *SingBox) UpdateUsers(users []model.UserSpec) (added, removed int, err e
 // reloadInboundsLocked hot-swaps inbound users using UpdatableInbound.
 // Must be called with s.mu held.
 func (s *SingBox) reloadInboundsLocked(users []model.UserSpec) error {
-	if err := validateRelayUsers(s.nodeConfig, users); err != nil {
+	if err := model.ValidateRelayUsers(s.nodeConfig, users); err != nil {
 		return err
 	}
 	cfgMap, err := buildConfig(s.cfg, s.nodeConfig, users, s.tls)

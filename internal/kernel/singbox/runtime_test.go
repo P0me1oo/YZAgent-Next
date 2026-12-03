@@ -331,6 +331,9 @@ func runtimeClientWithTLS(t *testing.T, node *model.NodeSpec, user model.UserSpe
 			opts["password"] = node.ServerKey
 			if user.UUID != "" {
 				opts["password"] = node.ServerKey + ":" + base64.StdEncoding.EncodeToString([]byte(user.UUID)[:size])
+				if node.IsRelayEntry() {
+					opts["password"] = node.ServerKey + ":" + model.RelayShadowsocksKey(user.UUID, node.Cipher)
+				}
 			}
 		}
 	case "tuic":

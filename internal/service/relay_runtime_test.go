@@ -38,7 +38,7 @@ func TestLandingRuntimeSurvivesUserSync(t *testing.T) {
 				nc.Relay.Protocol, nc.Relay.ListenPort = protocol, port
 				nc.Relay.Password = base64.StdEncoding.EncodeToString(key)
 				if protocol == "vless" {
-					nc.Relay.VLESS = &model.RelayVLESSConfig{ID: randomRelayTestID(), Network: "tcp", Encryption: "none"}
+					nc.Relay.Proxy = &model.RelayProxyConfig{ID: randomRelayTestID(), Network: "tcp", Encryption: "none"}
 				}
 				cfg := config.KernelConfig{Type: kind, LogLevel: "fatal", ConfigDir: t.TempDir()}
 				var core kernel.Kernel

@@ -107,7 +107,7 @@ type RelayConfig struct {
 	Password    string
 	EntryNodeID int
 	Firewall    *panel.RelayFirewallConfig
-	VLESS       *RelayVLESSConfig
+	Proxy       *RelayProxyConfig
 	WireGuard   *RelayWireGuardConfig
 }
 
@@ -121,7 +121,7 @@ type RelayChild struct {
 	Port           int
 	Cipher         string
 	Password       string
-	VLESS          *RelayVLESSConfig
+	Proxy          *RelayProxyConfig
 	WireGuard      *RelayWireGuardConfig
 }
 
@@ -150,7 +150,16 @@ func cloneRelayWireGuard(v *RelayWireGuardConfig) *RelayWireGuardConfig {
 	return &c
 }
 
-type RelayVLESSConfig struct {
+type RelayProxyConfig struct {
+	UpMbps            int
+	DownMbps          int
+	ObfsPassword      string
+	CongestionControl string
+	UDPRelayMode      string
+	Transport         string
+	TrafficPattern    string
+	Plugin            string
+
 	ID              string
 	Network         string
 	NetworkSettings map[string]any

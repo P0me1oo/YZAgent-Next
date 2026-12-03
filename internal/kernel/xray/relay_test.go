@@ -84,7 +84,7 @@ func relayVLESSChild(network string, tlsMode int) panel.RelayChild {
 		Protocol: "vless",
 		Address:  "10.0.0.17",
 		Port:     29388,
-		VLESS: &panel.RelayVLESSConfig{
+		Proxy: &panel.RelayProxyConfig{
 			ID:              "11111111-2222-0000-8444-555555555555",
 			Network:         network,
 			NetworkSettings: settings,
@@ -110,7 +110,7 @@ func relayVLESSLandingNode(network string, tlsMode int) *panel.NodeConfig {
 		Protocol:        "vless",
 		ServerPort:      29388,
 		Network:         network,
-		NetworkSettings: relayVLESSChild(network, tlsMode).VLESS.NetworkSettings,
+		NetworkSettings: relayVLESSChild(network, tlsMode).Proxy.NetworkSettings,
 		TLS:             tlsMode,
 		Decryption:      "none",
 		TLSSettings: map[string]interface{}{
@@ -123,7 +123,7 @@ func relayVLESSLandingNode(network string, tlsMode int) *panel.NodeConfig {
 			Protocol:    "vless",
 			ListenPort:  29388,
 			EntryNodeID: 3,
-			VLESS: &panel.RelayVLESSConfig{
+			Proxy: &panel.RelayProxyConfig{
 				ID:            "11111111-2222-0000-8444-555555555555",
 				TransportAuth: "relay-hysteria-test-auth",
 			},
@@ -351,7 +351,7 @@ func TestBuildConfig_RelayEntryTransportMatrixParses(t *testing.T) {
 		t.Run(tc.network+"-tls-"+string(rune('0'+tc.tls)), func(t *testing.T) {
 			entry := relayEntryNode()
 			entry.Network = tc.network
-			entry.NetworkSettings = relayVLESSChild(tc.network, tc.tls).VLESS.NetworkSettings
+			entry.NetworkSettings = relayVLESSChild(tc.network, tc.tls).Proxy.NetworkSettings
 			entry.TLS = tc.tls
 			entry.Flow = "none"
 
@@ -372,7 +372,7 @@ func TestBuildConfig_RelayVLESSSupportsEncryption(t *testing.T) {
 
 	entry := relayEntryNode()
 	child := relayVLESSChild("tcp", 0)
-	child.VLESS.Encryption = encryption
+	child.Proxy.Encryption = encryption
 	entry.Relay.Children = []panel.RelayChild{child}
 	entryRaw, err := marshalConfig(testKernelCfg, testNodeSpec(entry), testUsers, kernel.TLSCert{})
 	if err != nil {

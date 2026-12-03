@@ -83,7 +83,7 @@ func TestRealCoreRolePaths(t *testing.T) {
 			if users[0].UUID != c.BaseUUID || !users[0].AllowsRelayRoute(12) || child.Address != c.Landing || child.Protocol != n.Protocol || child.Port != n.ServerPort {
 				t.Fatal("旧中转入口的路径或身份不匹配")
 			}
-			if mode == "old-vless" && (child.VLESS.Flow != n.Flow || child.VLESS.ID != n.Relay.VLESS.ID || child.VLESS.RealitySettings["short_id"] != n.TLSSettings["short_id"]) {
+			if mode == "old-vless" && (child.Proxy.Flow != n.Flow || child.Proxy.ID != n.Relay.Proxy.ID || child.Proxy.RealitySettings["short_id"] != n.TLSSettings["short_id"]) {
 				t.Fatal("VLESS 内部连接未使用相同 Reality/Vision 设置")
 			}
 			if mode == "old-ss" && child.Password != n.Relay.Password {

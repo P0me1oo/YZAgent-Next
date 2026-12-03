@@ -2,6 +2,7 @@ package xray
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
@@ -51,16 +52,61 @@ func buildRelayOutbounds(nc *model.NodeSpec) []M {
 					}},
 				},
 			})
+			if child.Proxy != nil && child.Proxy.Plugin != "" {
+				outbounds[len(outbounds)-1]["streamSettings"] = buildRelayClientStream(child.Proxy)
+			}
+		case "vmess", "trojan", "socks", "http", "hysteria":
+			if child.Proxy == nil {
+				continue
+			}
+			p := child.Proxy
+			server := M{"address": child.Address, "port": child.Port}
+			stream := buildRelayClientStream(p)
+			settings := M{"servers": []M{server}}
+			switch child.Protocol {
+			case "vmess":
+				server["users"] = []M{{"id": p.ID, "security": "aes-128-gcm", "alterId": 0}}
+				settings = M{"vnext": []M{server}}
+			case "trojan":
+				server["password"] = p.ID
+			case "socks", "http":
+				server["users"] = []M{{"user": p.ID, "pass": p.ID}}
+			case "hysteria":
+				settings = M{"version": 2, "address": child.Address, "port": child.Port}
+				stream["network"] = "hysteria"
+				stream["hysteriaSettings"] = M{"version": 2, "auth": p.ID, "udpIdleTimeout": 60}
+				if tls, ok := stream["tlsSettings"].(M); ok {
+					tls["alpn"] = []string{"h3"}
+				}
+				mask := M{}
+				if p.ObfsPassword != "" {
+					mask["udp"] = []M{{"type": "salamander", "settings": M{"password": p.ObfsPassword}}}
+				}
+				rates := M{}
+				if p.UpMbps > 0 {
+					rates["brutalUp"] = fmt.Sprintf("%d mbps", p.UpMbps)
+				}
+				if p.DownMbps > 0 {
+					rates["brutalDown"] = fmt.Sprintf("%d mbps", p.DownMbps)
+				}
+				if len(rates) > 0 {
+					mask["quicParams"] = rates
+				}
+				if len(mask) > 0 {
+					stream["finalMask"] = mask
+				}
+			}
+			outbounds = append(outbounds, M{"protocol": child.Protocol, "tag": child.Tag, "settings": settings, "streamSettings": stream})
 		case "vless":
-			if child.VLESS == nil {
+			if child.Proxy == nil {
 				continue
 			}
 			user := M{
-				"id":         child.VLESS.ID,
-				"encryption": child.VLESS.Encryption,
+				"id":         child.Proxy.ID,
+				"encryption": child.Proxy.Encryption,
 			}
-			if child.VLESS.Flow != "" {
-				user["flow"] = child.VLESS.Flow
+			if child.Proxy.Flow != "" {
+				user["flow"] = child.Proxy.Flow
 			}
 			outbounds = append(outbounds, M{
 				"protocol": "vless",
@@ -72,7 +118,7 @@ func buildRelayOutbounds(nc *model.NodeSpec) []M {
 						"users":   []M{user},
 					}},
 				},
-				"streamSettings": buildRelayVLESSClientStream(child.VLESS),
+				"streamSettings": buildRelayClientStream(child.Proxy),
 			})
 		}
 	}
@@ -156,32 +202,27 @@ func buildRelayLandingInbound(kcfg config.KernelConfig, nc *model.NodeSpec, tc k
 			"password": nc.Relay.Password,
 			"network":  "tcp,udp",
 		}
+		if nc.Plugin != "" {
+			applyStreamSettings(base, kcfg, nc, tc)
+		}
 		return base
-	case "vless":
-		if nc.Relay.VLESS == nil {
+	case "vless", "vmess", "trojan", "hysteria", "socks", "http":
+		if nc.Relay.Proxy == nil {
 			return nil
 		}
-		base["protocol"] = "vless"
-		client := M{"id": nc.Relay.VLESS.ID}
-		if nc.Flow != "" {
-			client["flow"] = nc.Flow
-		}
-		decryption := nc.Decryption
-		if decryption == "" {
-			decryption = "none"
-		}
-		base["settings"] = M{
-			"clients":    []M{client},
-			"decryption": decryption,
-		}
-		applyStreamSettings(base, kcfg, nc, tc)
-		return base
+		landing := *nc
+		landing.Relay = nil
+		landing.Protocol = nc.Relay.Protocol
+		landing.ServerPort = port
+		inbound := buildInbound(kcfg, &landing, []model.UserSpec{{UUID: nc.Relay.Proxy.ID}}, tc)
+		inbound["tag"] = relayLandingInboundTag
+		return inbound
 	default:
 		return nil
 	}
 }
 
-func buildRelayVLESSClientStream(v *model.RelayVLESSConfig) M {
+func buildRelayClientStream(v *model.RelayProxyConfig) M {
 	ss := buildTransportStreamSettings(v.Network, v.NetworkSettings, v.TransportAuth)
 
 	switch v.TLS {
@@ -191,10 +232,11 @@ func buildRelayVLESSClientStream(v *model.RelayVLESSConfig) M {
 			tlsSettings["certificates"] = []M{{"certificate": []string{certificate}, "usage": "verify"}}
 			tlsSettings["disableSystemRoot"] = true
 		}
-		if xhttp.Is(v.Network) {
-			if alpn := xhttp.ALPN(v.TLSSettings); len(alpn) > 0 {
-				tlsSettings["alpn"] = alpn
-			}
+		if alpn := xhttp.ALPN(v.TLSSettings); len(alpn) > 0 {
+			tlsSettings["alpn"] = alpn
+		}
+		if ech := stringSetting(v.TLSSettings, "ech_config"); ech != "" {
+			tlsSettings["echConfigList"] = ech
 		}
 		if value := stringSetting(v.TLSSettings, "server_name"); value != "" {
 			tlsSettings["serverName"] = value

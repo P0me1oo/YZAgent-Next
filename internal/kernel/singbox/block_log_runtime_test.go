@@ -78,12 +78,12 @@ func TestBlockLogRelayKeepsLandingUnknownAndEntryUser(t *testing.T) {
 				entryLog.Enable(true)
 				landingLog.Enable(true)
 				landing := runtimeNode(t, "vless")
-				landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", VLESS: &model.RelayVLESSConfig{ID: runtimeUser(t, 1800).UUID}}
+				landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", Proxy: &model.RelayProxyConfig{ID: runtimeUser(t, 1800).UUID}}
 				landing.Routes = []model.RouteRule{{ID: 801, Action: "block", Ports: []string{"25", "465"}}}
 				relayStartCore(t, landingKind, landing, nil, kernel.TLSCert{}, relayMarkerEcho(t, "landing"), landingLog)
 				entry := runtimeNode(t, "vless")
 				entry.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{
-					{NodeID: 7, Tag: "relay-7", RouteID: 12, Protocol: "vless", Address: "127.0.0.1", Port: landing.ServerPort, VLESS: &model.RelayVLESSConfig{ID: landing.Relay.VLESS.ID, Network: "tcp", Encryption: "none"}},
+					{NodeID: 7, Tag: "relay-7", RouteID: 12, Protocol: "vless", Address: "127.0.0.1", Port: landing.ServerPort, Proxy: &model.RelayProxyConfig{ID: landing.Relay.Proxy.ID, Network: "tcp", Encryption: "none"}},
 				}}
 				entry.Routes = []model.RouteRule{{ID: 802, Action: "block", Ports: []string{"25"}}}
 				user := runtimeUser(t, 1801)

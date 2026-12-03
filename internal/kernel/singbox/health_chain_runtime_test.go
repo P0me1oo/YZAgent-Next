@@ -58,8 +58,8 @@ func TestHealthActualChainsFailureAndRecovery(t *testing.T) {
 							child.Cipher = landing.Relay.Cipher
 							child.Password = landing.Relay.Password
 						case "vless":
-							landing.Relay.VLESS = &model.RelayVLESSConfig{ID: runtimeUser(t, 901).UUID, Network: "tcp", Encryption: "none"}
-							child.VLESS = landing.Relay.VLESS
+							landing.Relay.Proxy = &model.RelayProxyConfig{ID: runtimeUser(t, 901).UUID, Network: "tcp", Encryption: "none"}
+							child.Proxy = landing.Relay.Proxy
 						}
 						land := relayStartCore(t, back, landing, nil, kernel.TLSCert{}, target.Listener.Addr().String())
 						entry := runtimeNode(t, ingress)

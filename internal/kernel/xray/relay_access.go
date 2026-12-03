@@ -36,13 +36,22 @@ func relayAccessKey(ctx context.Context) string {
 // 使用认证会话保留的线路编号校验，拒绝旧配置及旧 QUIC 会话发起的新请求。
 func (d *LimitDispatcher) SetRelayAccess(node *model.NodeSpec, users []model.UserSpec) {
 	users = model.WithHealthProbeUsers(node, users)
+	d.relayLanding.Store(node.IsRelayLanding())
 	var allowed map[string]bool
+	aliases := map[string]relayAlias{}
 	if node.IsRelayEntry() {
 		allowed = make(map[string]bool)
 		for _, user := range users {
 			for _, route := range node.RelayRouteIDs() {
 				if user.AllowsRelayRoute(route) {
 					allowed[userEmail(user.ID)+":"+strconv.Itoa(route)] = true
+					if relayAliasEntry(node) {
+						name := relayAliasEmail(user, route)
+						if node.Protocol == "socks" || node.Protocol == "http" {
+							name = model.RelayCredential(user, route)
+						}
+						aliases[name] = relayAlias{UserID: user.ID, Route: route}
+					}
 				}
 			}
 		}
@@ -50,5 +59,6 @@ func (d *LimitDispatcher) SetRelayAccess(node *model.NodeSpec, users []model.Use
 		// 已移除中转拓扑的旧实例仍可能在排空，不能继续承载原线路。
 		allowed = map[string]bool{}
 	}
+	d.relayAliases.Store(&aliases)
 	d.relayAccess.Replace(allowed)
 }

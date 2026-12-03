@@ -158,11 +158,11 @@ func TestIndependentHealthIdentityRelayAndSourcePolicy(t *testing.T) {
 	for _, kind := range []string{"xray", "singbox"} {
 		t.Run(kind, func(t *testing.T) {
 			landing := runtimeNode(t, "vless")
-			landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", VLESS: &model.RelayVLESSConfig{ID: runtimeUser(t, 900).UUID, Network: "tcp", Encryption: "none"}}
+			landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", Proxy: &model.RelayProxyConfig{ID: runtimeUser(t, 900).UUID, Network: "tcp", Encryption: "none"}}
 			relayStartCore(t, "singbox", landing, nil, kernel.TLSCert{}, relayMarkerEcho(t, "landing"))
 			entry := runtimeNode(t, "vless")
 			identity := runtimeUser(t, probeauth.UserID)
-			entry.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Accounting: "routes", Children: []model.RelayChild{{NodeID: 7, Tag: "relay-7", RouteID: 12, Protocol: "vless", Address: "127.0.0.1", Port: landing.ServerPort, VLESS: landing.Relay.VLESS}}}
+			entry.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Accounting: "routes", Children: []model.RelayChild{{NodeID: 7, Tag: "relay-7", RouteID: 12, Protocol: "vless", Address: "127.0.0.1", Port: landing.ServerPort, Proxy: landing.Relay.Proxy}}}
 			entry.HealthCheck = &healthcheck.Config{Enabled: true, Identity: &probeauth.Identity{UUID: identity.UUID, RelayRoutes: []int{12}}}
 			core := relayStartCore(t, kind, entry, nil, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
 			target := singM.ParseSocksaddr("198.51.100.10:80")

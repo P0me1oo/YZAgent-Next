@@ -54,7 +54,7 @@ func vlessLandingSpec(network, decryption string) *panel.NodeConfig {
 			Mode:       panel.RelayModeLanding,
 			Protocol:   "vless",
 			ListenPort: 29388,
-			VLESS: &panel.RelayVLESSConfig{
+			Proxy: &panel.RelayProxyConfig{
 				ID: "11111111-2222-0000-8444-555555555555",
 			},
 		},
@@ -69,7 +69,7 @@ func vlessRelayChild(network string, tlsMode int) panel.RelayChild {
 		Protocol: "vless",
 		Address:  "10.0.0.17",
 		Port:     29388,
-		VLESS: &panel.RelayVLESSConfig{
+		Proxy: &panel.RelayProxyConfig{
 			ID:         "11111111-2222-0000-8444-555555555555",
 			Network:    network,
 			TLS:        tlsMode,
@@ -135,7 +135,7 @@ func TestValidateNodeSpec_RelayVLESSMatrix(t *testing.T) {
 
 	validEncryption := entrySpec()
 	validEncryption.Relay.Children = []panel.RelayChild{vlessRelayChild("tcp", 0)}
-	validEncryption.Relay.Children[0].VLESS.Encryption = "mlkem768x25519plus.native.0rtt." + strings.Repeat("A", 43)
+	validEncryption.Relay.Children[0].Proxy.Encryption = "mlkem768x25519plus.native.0rtt." + strings.Repeat("A", 43)
 	if _, err := NodeSpecFromPanelValidated(validEncryption, xrayKernel()); err != nil {
 		t.Fatalf("valid vless encryption rejected: %v", err)
 	}
@@ -157,7 +157,7 @@ func TestValidateNodeSpec_RelayVLESSMatrix(t *testing.T) {
 
 	invalidEncryption := entrySpec()
 	invalidEncryption.Relay.Children = []panel.RelayChild{vlessRelayChild("tcp", 0)}
-	invalidEncryption.Relay.Children[0].VLESS.Encryption = "mlkem768x25519plus.native.0rtt." + strings.Repeat("A", 42)
+	invalidEncryption.Relay.Children[0].Proxy.Encryption = "mlkem768x25519plus.native.0rtt." + strings.Repeat("A", 42)
 	if _, err := NodeSpecFromPanelValidated(invalidEncryption, xrayKernel()); err == nil {
 		t.Fatalf("invalid vless encryption was accepted")
 	}
@@ -228,8 +228,8 @@ func TestValidateNodeSpec_RelayRejected(t *testing.T) {
 		},
 		{
 			name:   "unsupported entry protocol",
-			mutate: func(nc *panel.NodeConfig) { nc.Protocol = "trojan" },
-			want:   "requires a vless or hysteria2 inbound",
+			mutate: func(nc *panel.NodeConfig) { nc.Protocol = "unsupported" },
+			want:   "unsupported relay entry protocol",
 		},
 		{
 			name: "entry reality over websocket",
@@ -281,7 +281,7 @@ func TestValidateNodeSpec_RelayRejected(t *testing.T) {
 		},
 		{
 			name:   "unsupported transit protocol",
-			mutate: func(nc *panel.NodeConfig) { nc.Relay.Children[0].Protocol = "trojan" },
+			mutate: func(nc *panel.NodeConfig) { nc.Relay.Children[0].Protocol = "unsupported" },
 			want:   "unsupported transit protocol",
 		},
 		{

@@ -76,10 +76,10 @@ func TestTrafficProtectionRelayNoDirectFallbackRuntime(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			user := runtimeUser(t, 991)
 			landing := runtimeNode(t, "vless")
-			landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", VLESS: &model.RelayVLESSConfig{ID: relayCredential(runtimeUser(t, 992), 0)}}
+			landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", Proxy: &model.RelayProxyConfig{ID: relayCredential(runtimeUser(t, 992), 0)}}
 			landingCore := relayStartCore(t, kind, landing, nil, kernel.TLSCert{}, relayMarkerEcho(t, "landing"))
 			entry := runtimeNode(t, "vless")
-			entry.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{{NodeID: 12, TrafficBinding: 81, RouteID: 12, Tag: "relay-12", Protocol: "vless", Address: "127.0.0.1", Port: landing.ServerPort, VLESS: &model.RelayVLESSConfig{ID: landing.Relay.VLESS.ID, Network: "tcp", Encryption: "none"}}}}
+			entry.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{{NodeID: 12, TrafficBinding: 81, RouteID: 12, Tag: "relay-12", Protocol: "vless", Address: "127.0.0.1", Port: landing.ServerPort, Proxy: &model.RelayProxyConfig{ID: landing.Relay.Proxy.ID, Network: "tcp", Encryption: "none"}}}}
 			entryCore := relayStartCore(t, kind, entry, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
 			routed := user
 			routed.UUID = relayCredential(user, 12)

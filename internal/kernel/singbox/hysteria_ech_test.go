@@ -43,7 +43,7 @@ func TestHysteria2ECHRelayRuntime(t *testing.T) {
 						Password: base64.StdEncoding.EncodeToString(ssKey)}
 					vless := runtimeNode(t, "vless")
 					vless.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless",
-						VLESS: &model.RelayVLESSConfig{ID: relayCredential(runtimeUser(t, 813), 0)}}
+						Proxy: &model.RelayProxyConfig{ID: relayCredential(runtimeUser(t, 813), 0)}}
 					landings := []kernel.Kernel{
 						relayStartCore(t, landingKind, ss, nil, kernel.TLSCert{}, relayMarkerEcho(t, "ss")),
 						relayStartCore(t, landingKind, vless, nil, kernel.TLSCert{}, relayMarkerEcho(t, "vless")),
@@ -58,7 +58,7 @@ func TestHysteria2ECHRelayRuntime(t *testing.T) {
 						{NodeID: 7, Tag: "relay-7", RouteID: 12, Protocol: "shadowsocks", Address: "127.0.0.1", Port: ss.ServerPort,
 							Cipher: ss.Relay.Cipher, Password: ss.Relay.Password},
 						{NodeID: 9, Tag: "relay-9", RouteID: 13, Protocol: "vless", Address: "127.0.0.1", Port: vless.ServerPort,
-							VLESS: &model.RelayVLESSConfig{ID: vless.Relay.VLESS.ID, Network: "tcp", Encryption: "none"}},
+							Proxy: &model.RelayProxyConfig{ID: vless.Relay.Proxy.ID, Network: "tcp", Encryption: "none"}},
 					}}
 					entry := relayStartCore(t, entryKind, node, []model.UserSpec{first}, cert, relayMarkerEcho(t, "direct"))
 					relayECHHandshake(t, node, cert, configPEM, true)

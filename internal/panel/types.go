@@ -228,7 +228,7 @@ type RelayConfig struct {
 	Password    string                `json:"password,omitempty"`
 	EntryNodeID int                   `json:"entry_node_id,omitempty"`
 	Firewall    *RelayFirewallConfig  `json:"firewall,omitempty"`
-	VLESS       *RelayVLESSConfig     `json:"vless,omitempty"`
+	Proxy       *RelayProxyConfig     `json:"proxy,omitempty"`
 	WireGuard   *RelayWireGuardConfig `json:"wireguard,omitempty"`
 }
 
@@ -252,7 +252,7 @@ type RelayChild struct {
 	Port           int                   `json:"port"`
 	Cipher         string                `json:"cipher"`
 	Password       string                `json:"password"`
-	VLESS          *RelayVLESSConfig     `json:"vless,omitempty"`
+	Proxy          *RelayProxyConfig     `json:"proxy,omitempty"`
 	WireGuard      *RelayWireGuardConfig `json:"wireguard,omitempty"`
 }
 
@@ -273,9 +273,18 @@ type RelayWireGuardPeer struct {
 	AllowedIPs []string `json:"allowed_ips"`
 }
 
-// RelayVLESSConfig 保存内部链路身份，以及入口连接落地所需的客户端传输参数。
+// RelayProxyConfig 保存内部链路身份，以及入口连接落地所需的客户端协议和传输参数。
 // 服务端私密字段只保留在落地节点的顶层 NodeConfig，不会复制到入口 child。
-type RelayVLESSConfig struct {
+type RelayProxyConfig struct {
+	UpMbps            int    `json:"up_mbps,omitempty"`
+	DownMbps          int    `json:"down_mbps,omitempty"`
+	ObfsPassword      string `json:"obfs_password,omitempty"`
+	CongestionControl string `json:"congestion_control,omitempty"`
+	UDPRelayMode      string `json:"udp_relay_mode,omitempty"`
+	Transport         string `json:"transport,omitempty"`
+	TrafficPattern    string `json:"traffic_pattern,omitempty"`
+	Plugin            string `json:"plugin,omitempty"`
+
 	ID              string                 `json:"id"`
 	Network         string                 `json:"network,omitempty"`
 	NetworkSettings map[string]interface{} `json:"network_settings,omitempty"`

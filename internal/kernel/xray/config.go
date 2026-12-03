@@ -320,6 +320,9 @@ func buildInbound(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.Us
 	if nc.IsRelayLanding() {
 		return buildRelayLandingInbound(kcfg, nc, tc)
 	}
+	if relayAliasEntry(nc) {
+		return buildRelayEntryInbound(kcfg, nc, users, tc)
+	}
 
 	listenAddr := "::"
 	if nc.ListenIP != "" {
@@ -616,8 +619,8 @@ func buildHysteria(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel
 
 func applyStreamSettings(base M, kcfg config.KernelConfig, nc *model.NodeSpec, tc kernel.TLSCert) {
 	transportAuth := ""
-	if nc.IsRelayLanding() && nc.Relay.VLESS != nil {
-		transportAuth = nc.Relay.VLESS.TransportAuth
+	if nc.IsRelayLanding() && nc.Relay.Proxy != nil {
+		transportAuth = nc.Relay.Proxy.TransportAuth
 	}
 	ss := buildTransportStreamSettings(nc.Network, nc.NetworkSettings, transportAuth)
 	network, _ := model.NormalizeRelayVLESSNetwork(nc.Network)

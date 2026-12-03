@@ -9,7 +9,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/P0me1oo/YZ-Agent/internal/probeauth"
-	"github.com/gofrs/uuid/v5"
 	"github.com/sagernet/sing-box/adapter"
 )
 
@@ -46,30 +45,6 @@ func relayRouteIDs(nc *model.NodeSpec) []int {
 	return ids
 }
 
-// 拒绝覆盖了线路字节后发生身份碰撞的用户，不能让后加入的身份覆盖已有用户。
-func validateRelayUsers(nc *model.NodeSpec, users []model.UserSpec) error {
-	if !nc.IsRelayEntry() {
-		return nil
-	}
-	seen := make(map[string]int, len(users))
-	ids := make(map[int]bool, len(users))
-	for _, user := range users {
-		if _, err := uuid.FromString(user.UUID); err != nil || len(user.UUID) != 36 || user.ID <= 0 {
-			return fmt.Errorf("invalid relay user identity for user %d", user.ID)
-		}
-		if ids[user.ID] {
-			return fmt.Errorf("duplicate relay user ID %d", user.ID)
-		}
-		ids[user.ID] = true
-		identity := strings.ToLower(relayCredential(user, 0))
-		if previous, exists := seen[identity]; exists {
-			return fmt.Errorf("relay identities collide for users %d and %d", previous, user.ID)
-		}
-		seen[identity] = user.ID
-	}
-	return nil
-}
-
 func configureRelayUsers(inbound M, nc *model.NodeSpec, users []model.UserSpec) {
 	if inbound == nil || !nc.IsRelayEntry() {
 		return
@@ -81,14 +56,22 @@ func configureRelayUsers(inbound M, nc *model.NodeSpec, users []model.UserSpec) 
 			if !user.AllowsRelayRoute(routeID) {
 				continue
 			}
-			alias := M{"name": relayUserName(user, routeID)}
-			if nc.Protocol == "vless" {
-				alias["uuid"] = relayCredential(user, routeID)
-				if nc.Flow != "" {
+			credential := relayCredential(user, routeID)
+			alias := M{"name": relayAuthName(nc, user, routeID)}
+			switch nc.Protocol {
+			case "vless", "vmess":
+				alias["uuid"] = credential
+				if nc.Protocol == "vless" && nc.Flow != "" {
 					alias["flow"] = nc.Flow
 				}
-			} else {
-				alias["password"] = relayCredential(user, routeID)
+			case "tuic":
+				alias["uuid"], alias["password"] = credential, credential
+			case "socks", "http", "naive":
+				alias = M{"username": credential, "password": credential}
+			case "shadowsocks":
+				alias["password"] = model.RelayShadowsocksKey(credential, nc.Cipher)
+			default:
+				alias["password"] = credential
 			}
 			aliases = append(aliases, alias)
 		}
@@ -107,7 +90,7 @@ func buildRelayRoutingRules(nc *model.NodeSpec, users []model.UserSpec) []M {
 			if !user.AllowsRelayRoute(routeID) {
 				continue
 			}
-			names = append(names, relayUserName(user, routeID))
+			names = append(names, relayAuthName(nc, user, routeID))
 		}
 		if len(names) == 0 {
 			return
@@ -134,34 +117,71 @@ func buildRelayOutbounds(nc *model.NodeSpec) []M {
 		outbound := M{"tag": child.Tag, "type": protocol, "server": child.Address, "server_port": child.Port}
 		if protocol == "shadowsocks" {
 			outbound["method"], outbound["password"] = child.Cipher, child.Password
-		} else if child.VLESS != nil {
-			v := child.VLESS
-			outbound["uuid"] = v.ID
-			outbound["packet_encoding"] = "xudp"
-			if v.Flow != "" {
-				outbound["flow"] = v.Flow
+		}
+		if child.Proxy != nil {
+			p := child.Proxy
+			switch protocol {
+			case "vless":
+				outbound["uuid"], outbound["packet_encoding"] = p.ID, "xudp"
+				if p.Flow != "" {
+					outbound["flow"] = p.Flow
+				}
+			case "vmess":
+				outbound["uuid"], outbound["security"] = p.ID, "aes-128-gcm"
+			case "trojan", "anytls":
+				outbound["password"] = p.ID
+			case "hysteria":
+				outbound["type"], outbound["password"] = "hysteria2", p.ID
+				if p.UpMbps > 0 {
+					outbound["up_mbps"] = p.UpMbps
+				}
+				if p.DownMbps > 0 {
+					outbound["down_mbps"] = p.DownMbps
+				}
+				if p.ObfsPassword != "" {
+					outbound["obfs"] = M{"type": "salamander", "password": p.ObfsPassword}
+				}
+			case "tuic":
+				outbound["uuid"], outbound["password"] = p.ID, p.ID
+				outbound["congestion_control"], outbound["udp_relay_mode"] = p.CongestionControl, p.UDPRelayMode
+			case "socks", "http", "mieru":
+				outbound["username"], outbound["password"] = p.ID, p.ID
+				if protocol == "socks" {
+					outbound["version"] = "5"
+				}
+				if protocol == "mieru" {
+					outbound["transport"], outbound["traffic_pattern"] = p.Transport, p.TrafficPattern
+				}
 			}
-			network, _ := model.NormalizeRelayVLESSNetwork(v.Network)
-			applyTransport(outbound, &model.NodeSpec{Network: network, NetworkSettings: v.NetworkSettings})
-			if v.TLS != 0 {
-				settings := v.TLSSettings
-				if v.TLS == 2 {
-					settings = v.RealitySettings
+			if protocol == "vless" || protocol == "vmess" || protocol == "trojan" {
+				network, _ := model.NormalizeRelayVLESSNetwork(p.Network)
+				applyTransport(outbound, &model.NodeSpec{Network: network, NetworkSettings: p.NetworkSettings})
+			}
+			if protocol == "shadowsocks" && p.Plugin != "" {
+				outbound["plugin"] = p.Plugin
+				options := "mode=websocket;mux=0"
+				if path, _ := p.NetworkSettings["path"].(string); path != "" {
+					options += ";path=" + path
 				}
-				tls := M{"enabled": true}
-				if certificate, _ := settings["certificate"].(string); v.TLS == 1 && certificate != "" {
-					tls["certificate"] = []string{certificate}
+				if host, _ := p.NetworkSettings["host"].(string); host != "" {
+					options += ";host=" + host
 				}
-				if name, _ := settings["server_name"].(string); name != "" {
-					tls["server_name"] = name
+				if p.TLS != 0 {
+					options += ";tls"
+					if host, _ := p.NetworkSettings["host"].(string); host == "" {
+						options += ";host=" + fmt.Sprint(p.TLSSettings["server_name"])
+					}
+					if cert, _ := p.TLSSettings["certificate"].(string); cert != "" {
+						cert = strings.ReplaceAll(strings.ReplaceAll(cert, "-----BEGIN CERTIFICATE-----", ""), "-----END CERTIFICATE-----", "")
+						options += ";certRaw=" + strings.Join(strings.Fields(cert), "")
+					}
 				}
-				if fingerprint, _ := settings["fingerprint"].(string); fingerprint != "" {
-					tls["utls"] = M{"enabled": true, "fingerprint": fingerprint}
-				}
-				if v.TLS == 2 {
-					tls["reality"] = M{"enabled": true, "public_key": settings["public_key"], "short_id": settings["short_id"]}
-					if tls["utls"] == nil {
-						tls["utls"] = M{"enabled": true, "fingerprint": "chrome"}
+				outbound["plugin_opts"] = options
+			} else if p.TLS != 0 {
+				tls := relayClientTLS(p)
+				if protocol == "tuic" || protocol == "hysteria" {
+					if tls["alpn"] == nil {
+						tls["alpn"] = []string{"h3"}
 					}
 				}
 				outbound["tls"] = tls
@@ -191,14 +211,18 @@ func buildRelayLandingInbound(nc *model.NodeSpec, tc kernel.TLSCert) M {
 			"listen_port": landing.ServerPort, "udp_fragment": true,
 			"method": nc.Relay.Cipher, "password": nc.Relay.Password}
 	}
-	if nc.Relay.VLESS == nil {
+	if nc.Relay.Proxy == nil {
 		return nil
 	}
 	landing.Network, _ = model.NormalizeRelayVLESSNetwork(landing.Network)
-	inbound := buildInbound(&landing, []model.UserSpec{{UUID: nc.Relay.VLESS.ID}}, tc)
+	inbound := buildInbound(&landing, []model.UserSpec{{UUID: nc.Relay.Proxy.ID}}, tc)
 	inbound["tag"] = relayLandingInboundTag
-	for _, user := range inbound["users"].([]M) {
-		user["name"] = "relay-transit"
+	if users, ok := inbound["users"].([]M); ok {
+		for _, user := range users {
+			if _, named := user["name"]; named && landing.Protocol != "mieru" {
+				user["name"] = "relay-transit"
+			}
+		}
 	}
 	return inbound
 }
@@ -392,7 +416,7 @@ func (t *ConnTracker) replaceNodeUsers(nc *model.NodeSpec, users []model.UserSpe
 				if !user.AllowsRelayRoute(route) {
 					continue
 				}
-				name := relayUserName(user, route)
+				name := relayAuthName(nc, user, route)
 				userMap[name] = user.ID
 				identities[name] = relayIdentity{UserID: user.ID, UUID: user.UUID}
 			}
@@ -455,4 +479,42 @@ func (t *ConnTracker) resolveUser(name string, outbound adapter.Outbound) (strin
 		return canonical, uid, user, relayCounters{}, allowed
 	}
 	return canonical, uid, user, t.traffic.relayCounters(uid, nodeID, loadKey), allowed
+}
+
+func relayAuthName(nc *model.NodeSpec, user model.UserSpec, route int) string {
+	switch nc.Protocol {
+	case "socks", "http", "naive", "mieru":
+		return relayCredential(user, route)
+	default:
+		return relayUserName(user, route)
+	}
+}
+
+func relayClientTLS(p *model.RelayProxyConfig) M {
+	settings := p.TLSSettings
+	if p.TLS == 2 {
+		settings = p.RealitySettings
+	}
+	tls := M{"enabled": true, "server_name": settings["server_name"]}
+	if p.TLS == 1 {
+		if certificate, _ := settings["certificate"].(string); certificate != "" {
+			tls["certificate"] = []string{certificate}
+		}
+		if alpn := settings["alpn"]; alpn != nil {
+			tls["alpn"] = alpn
+		}
+		if ech, _ := settings["ech_config"].(string); ech != "" {
+			tls["ech"] = M{"enabled": true, "config": []string{ech}}
+		}
+	}
+	if fingerprint, _ := settings["fingerprint"].(string); fingerprint != "" {
+		tls["utls"] = M{"enabled": true, "fingerprint": fingerprint}
+	}
+	if p.TLS == 2 {
+		tls["reality"] = M{"enabled": true, "public_key": settings["public_key"], "short_id": settings["short_id"]}
+		if tls["utls"] == nil {
+			tls["utls"] = M{"enabled": true, "fingerprint": "chrome"}
+		}
+	}
+	return tls
 }

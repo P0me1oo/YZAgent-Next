@@ -77,7 +77,7 @@ func TestVLESSInboundHealthScope(t *testing.T) {
 		{Protocol: "vless", Network: "hysteria", ServerPort: 10086},
 		{Protocol: "vmess", Network: "tcp", ServerPort: 10086},
 		{Protocol: "vless", Network: "tcp", ServerPort: 10086, Relay: &model.RelayConfig{
-			Mode: "landing", Protocol: "vless", VLESS: &model.RelayVLESSConfig{ID: testUsers[0].UUID},
+			Mode: "landing", Protocol: "vless", Proxy: &model.RelayProxyConfig{ID: testUsers[0].UUID},
 		}},
 	} {
 		inbound := buildInbound(testKernelCfg, node, testUsers, kernel.TLSCert{})

@@ -113,7 +113,9 @@ type LimitDispatcher struct {
 
 	// relayRoutes 把 VLESS 路由编号映射到落地节点 ID，只在中转入口设置；
 	// 未命中的编号属于入口自身出网，记为节点 0。nil 表示不按实际节点拆分在线来源。
-	relayRoutes atomic.Pointer[map[net.Port]int]
+	relayRoutes  atomic.Pointer[map[net.Port]int]
+	relayAliases atomic.Pointer[map[string]relayAlias]
+	relayLanding atomic.Bool
 	// relaySources 按用户和实际出网节点登记来源 IP，键为 relaySourceKey。
 	relaySources sync.Map
 }
@@ -208,6 +210,7 @@ func (ic *ipCounter) connectionCount() int {
 // ─── routing.Dispatcher ──────────────────────────────────────────────────────
 
 func (d *LimitDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+	ctx = d.relayContext(ctx)
 	if d.isHealthProbe(ctx) {
 		return d.dispatchHealthProbe(ctx, dest)
 	}
@@ -251,6 +254,7 @@ func (d *LimitDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*
 }
 
 func (d *LimitDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
+	ctx = d.relayContext(ctx)
 	if d.isHealthProbe(ctx) {
 		return d.dispatchHealthProbeLink(ctx, dest, link)
 	}
@@ -310,6 +314,9 @@ func (d *LimitDispatcher) identifyAndCheck(ctx context.Context, dest net.Destina
 		return "", "", 0, false, errors.New("relay route access denied")
 	}
 	si := session.InboundFromContext(ctx)
+	if si != nil && si.Tag == relayLandingInboundTag && d.relayLanding.Load() {
+		return "", "", 0, false, nil
+	}
 	if si == nil || si.User == nil || len(si.User.Email) == 0 {
 		return "", "", 0, false, nil
 	}
