@@ -12,12 +12,14 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -468,11 +470,23 @@ func TestRejectTimeoutUnknownRouteAndStop(t *testing.T) {
 	if _, err := c.Read(make([]byte, 1)); err == nil {
 		t.Fatal("空握手没有超时关闭")
 	}
+	waitFor(t, func() bool { return len(s.pending) == 0 })
 	unknown := sid
 	unknown[1] ^= 0xff
-	if got := transfer(t, address, tlsRecords(testHello(t, private, unknown, false, time.Now()), 16384), nil); len(got) != 0 {
-		t.Fatal("未知线路被转发")
+	rejected, err := net.DialTimeout("tcp", address, time.Second)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer rejected.Close()
+	_ = rejected.SetDeadline(time.Now().Add(time.Second))
+	if _, err := writeAll(rejected, tlsRecords(testHello(t, private, unknown, false, time.Now()), 16384)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(rejected)
+	if len(got) != 0 || err != nil && !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("未知线路未被关闭：bytes=%d error=%v", len(got), err)
+	}
+	waitFor(t, func() bool { return s.Stats().Rejected == 2 })
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}

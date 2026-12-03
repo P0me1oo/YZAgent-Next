@@ -19,14 +19,35 @@ import (
 )
 
 type recoveryIssuer struct {
-	calls atomic.Int32
-	fail  bool
+	calls   atomic.Int32
+	fail    bool
+	started chan struct{}
+}
+
+type recoveryStorage struct {
+	certmagic.Storage
+	unlocked chan struct{}
+}
+
+func (s *recoveryStorage) Unlock(ctx context.Context, name string) error {
+	err := s.Storage.Unlock(ctx, name)
+	select {
+	case s.unlocked <- struct{}{}:
+	default:
+	}
+	return err
 }
 
 func (i *recoveryIssuer) IssuerKey() string { return "local-recovery-test" }
 
 func (i *recoveryIssuer) Issue(ctx context.Context, csr *x509.CertificateRequest) (*certmagic.IssuedCertificate, error) {
 	count := i.calls.Add(1)
+	if i.started != nil {
+		select {
+		case i.started <- struct{}{}:
+		default:
+		}
+	}
 	if i.fail {
 		return nil, errors.New("test issuer unavailable")
 	}
@@ -102,8 +123,8 @@ func TestManageACMERecoversExpiredCacheBeforeLoading(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			const domain = "recovery.example.test"
-			storage := &certmagic.FileStorage{Path: t.TempDir()}
-			issuer := &recoveryIssuer{fail: test.fail}
+			storage := &recoveryStorage{Storage: &certmagic.FileStorage{Path: t.TempDir()}, unlocked: make(chan struct{}, 1)}
+			issuer := &recoveryIssuer{fail: test.fail, started: make(chan struct{}, 1)}
 			if test.seed {
 				validFor := 90 * 24 * time.Hour
 				if test.expired {
@@ -127,7 +148,21 @@ func TestManageACMERecoversExpiredCacheBeforeLoading(t *testing.T) {
 					Storage: storage, Issuers: []certmagic.Issuer{issuer}, DisableARI: true,
 					OCSP: certmagic.OCSPConfig{DisableStapling: true},
 				})
-				return manager.manageACME(ctx, magic, domain)
+				err := manager.manageACME(ctx, magic, domain)
+				if test.nearExpiry && err == nil {
+					select {
+					case <-issuer.started:
+					case <-time.After(5 * time.Second):
+						t.Fatal("background renewal did not start")
+					}
+					cancel()
+					select {
+					case <-storage.unlocked:
+					case <-time.After(5 * time.Second):
+						t.Fatal("background renewal did not release storage")
+					}
+				}
+				return err
 			}
 			err := start()
 			if !test.nearExpiry && issuer.calls.Load() != test.calls {
