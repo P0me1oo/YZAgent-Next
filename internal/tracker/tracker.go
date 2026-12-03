@@ -216,6 +216,20 @@ func (t *Tracker) FlushScopedTraffic() (direct, entry map[int][2]int64) {
 	return direct, entry
 }
 
+func (t *Tracker) HasPendingTraffic() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.pendingTraffic)+len(t.pendingEntry)+len(t.pendingRelay) > 0 {
+		return true
+	}
+	for _, routes := range t.pendingRelayUser {
+		if len(routes) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // RestoreTraffic adds traffic back (used when push to panel fails).
 func (t *Tracker) RestoreTraffic(data map[int][2]int64) {
 	t.RestoreScopedTraffic(data, nil)

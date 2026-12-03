@@ -6,20 +6,33 @@ import (
 	"encoding/json"
 )
 
-func clonePendingState(state pendingReportFile) pendingReportFile {
-	state.Pending = clonePendingTraffic(state.Pending)
-	cloneBatch := func(old *pendingBatch) *pendingBatch {
-		if old == nil {
-			return nil
-		}
-		batch := *old
-		batch.pendingTraffic = clonePendingTraffic(batch.pendingTraffic)
-		batch.LimitEvents = append(batch.LimitEvents[:0:0], batch.LimitEvents...)
-		return &batch
+// Batches are immutable after creation. Retain one private copy and digest per
+// queue slot so a slow acknowledgement never re-encodes the batch every tick.
+type pendingBatchCache struct {
+	source *pendingBatch
+	value  *pendingBatch
+	hash   [32]byte
+}
+
+func (c *pendingBatchCache) freeze(batch *pendingBatch) error {
+	if c.source == batch {
+		return nil
 	}
-	state.Batch = cloneBatch(state.Batch)
-	state.DeferredLegacy = cloneBatch(state.DeferredLegacy)
-	return state
+	if batch == nil {
+		*c = pendingBatchCache{}
+		return nil
+	}
+	raw, err := json.Marshal(batch)
+	if err != nil {
+		return err
+	}
+	// Decode once to also detach nested event snapshots from the source.
+	var frozen pendingBatch
+	if err := json.Unmarshal(raw, &frozen); err != nil {
+		return err
+	}
+	*c = pendingBatchCache{source: batch, value: &frozen, hash: sha256.Sum256(raw)}
+	return nil
 }
 
 func clonePendingTraffic(traffic pendingTraffic) pendingTraffic {
@@ -35,12 +48,13 @@ func clonePendingTraffic(traffic pendingTraffic) pendingTraffic {
 
 // 每条记录带不同类别和完整身份后计算摘要，再无序合并。
 // 只有检查点需要编码完整待上报流量；增量保存不再每秒编码整份 JSON。
-func pendingStateHash(state pendingReportFile) ([32]byte, error) {
-	batch, err := json.Marshal([]any{state.Batch, state.DeferredLegacy, state.Pending.Scoped})
-	if err != nil {
-		return [32]byte{}, err
+func pendingStateHash(state pendingReportFile, batch, deferred [32]byte) [32]byte {
+	header := append([]byte(state.Identity+"\x00"), batch[:]...)
+	header = append(header, deferred[:]...)
+	if state.Pending.Scoped {
+		header = append(header, 1)
 	}
-	hash := sha256.Sum256(append([]byte(state.Identity+"\x00"), batch...))
+	hash := sha256.Sum256(header)
 	add := func(kind byte, uid, node int, value [2]int64) {
 		var row [33]byte
 		row[0] = kind
@@ -70,5 +84,5 @@ func pendingStateHash(state pendingReportFile) ([32]byte, error) {
 			add(3, uid, id, value)
 		}
 	}
-	return hash, nil
+	return hash
 }

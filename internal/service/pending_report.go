@@ -28,14 +28,18 @@ import (
 // 文件名包含面板地址和节点编号的摘要：配置目录被改绑到其他节点时，旧文件不会
 // 被误报给新节点。设备和在线人数是即时状态，不保存；已组成批次的限制事件保存并继续重试。
 type pendingReportStore struct {
-	path       string
-	identity   string
-	mu         sync.Mutex
-	lastHash   [32]byte
-	saved      bool
-	lastState  pendingReportFile
-	journalSeq uint64
-	loadErr    error
+	path             string
+	identity         string
+	mu               sync.Mutex
+	lastHash         [32]byte
+	saved            bool
+	lastState        pendingReportFile
+	journalSeq       uint64
+	loadErr          error
+	batchCache       pendingBatchCache
+	deferredCache    pendingBatchCache
+	lastBatchHash    [32]byte
+	lastDeferredHash [32]byte
 }
 
 const pendingReportVersion = 2
@@ -135,15 +139,21 @@ func (s *pendingReportStore) saveQueue(batch, deferred *pendingBatch, pending pe
 	if batch != nil && batch.empty() {
 		batch = nil
 	}
-	state := pendingReportFile{Version: pendingReportVersion, Identity: s.identity, Batch: batch, DeferredLegacy: deferred, Pending: pending}
-	hash, err := pendingStateHash(state)
-	if err != nil {
+	if err := s.batchCache.freeze(batch); err != nil {
 		return err
 	}
+	if err := s.deferredCache.freeze(deferred); err != nil {
+		return err
+	}
+	state := pendingReportFile{Version: pendingReportVersion, Identity: s.identity, Batch: s.batchCache.value, DeferredLegacy: s.deferredCache.value, Pending: pending}
+	hash := pendingStateHash(state, s.batchCache.hash, s.deferredCache.hash)
 	if s.saved && hash == s.lastHash {
 		return nil
 	}
 	empty := batch == nil && deferred == nil && pending.empty()
+	if empty && !s.saved {
+		return nil
+	}
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -151,7 +161,7 @@ func (s *pendingReportStore) saveQueue(batch, deferred *pendingBatch, pending pe
 	// 首次、每 128 次变化和清空时发布检查点；中间只追加变化记录。
 	// Migrating or promoting a legacy batch changes the queue structure. Publish
 	// that transition as one checkpoint before any transport can send the batch.
-	deferredChanged := (deferred == nil) != (s.lastState.DeferredLegacy == nil)
+	deferredChanged := s.deferredCache.hash != s.lastDeferredHash
 	if !s.saved || s.lastState.Version != pendingReportVersion || s.journalSeq%128 == 127 || empty || deferredChanged {
 		state.JournalSequence = s.journalSeq + 1
 		checkpoint, err := json.Marshal(state)
@@ -173,15 +183,14 @@ func (s *pendingReportStore) saveQueue(batch, deferred *pendingBatch, pending pe
 			s.lastState = pendingReportFile{}
 			s.lastHash = [32]byte{}
 			s.saved = false
+			s.lastBatchHash, s.lastDeferredHash = [32]byte{}, [32]byte{}
 			return nil
 		}
 	} else {
 		record := pendingJournalRecord{Sequence: s.journalSeq + 1, Pending: diffPending(s.lastState.Pending, pending)}
-		before, _ := json.Marshal(s.lastState.Batch)
-		after, _ := json.Marshal(batch)
-		if string(before) != string(after) {
+		if s.batchCache.hash != s.lastBatchHash {
 			record.BatchChanged = true
-			record.Batch = batch
+			record.Batch = state.Batch
 		}
 		encoded, err := json.Marshal(record)
 		if err != nil {
@@ -198,9 +207,11 @@ func (s *pendingReportStore) saveQueue(batch, deferred *pendingBatch, pending pe
 		s.journalSeq = record.Sequence
 	}
 	// 输入由采样复制，检查点状态另留独立副本，避免批次移动后改写比较基线。
-	s.lastState = clonePendingState(state)
+	s.lastState = state
+	s.lastState.Pending = clonePendingTraffic(pending)
 	s.lastState.JournalSequence = 0
 	s.lastHash, s.saved = hash, true
+	s.lastBatchHash, s.lastDeferredHash = s.batchCache.hash, s.deferredCache.hash
 	return nil
 }
 
@@ -318,12 +329,17 @@ func (s *pendingReportStore) loadQueue() (*pendingBatch, *pendingBatch, pendingT
 	}
 	s.journalSeq = file.JournalSequence
 	file.JournalSequence = 0
-	hash, err := pendingStateHash(file)
-	if err != nil {
+	if err := s.batchCache.freeze(file.Batch); err != nil {
 		return nil, nil, pendingTraffic{}, err
 	}
-	s.lastState = clonePendingState(file)
-	s.lastHash, s.saved = hash, true
+	if err := s.deferredCache.freeze(file.DeferredLegacy); err != nil {
+		return nil, nil, pendingTraffic{}, err
+	}
+	s.lastState = file
+	s.lastState.Pending = clonePendingTraffic(file.Pending)
+	s.lastState.Batch, s.lastState.DeferredLegacy = s.batchCache.value, s.deferredCache.value
+	s.lastBatchHash, s.lastDeferredHash = s.batchCache.hash, s.deferredCache.hash
+	s.lastHash, s.saved = pendingStateHash(file, s.lastBatchHash, s.lastDeferredHash), true
 	if file.Batch != nil && (file.Batch.ID == "" || file.Batch.empty()) {
 		file.Batch = nil
 	}

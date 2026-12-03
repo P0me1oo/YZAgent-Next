@@ -179,7 +179,7 @@ type pullResult struct {
 type reportBatch struct {
 	id      string
 	payload controlplane.ReportPayload
-	// restored 表示批次来自上次运行保存的文件，发送前需要换成当前的状态数据。
+	stored  *pendingBatch // immutable; initialized while reportMu is held
 }
 
 // apiBackoff implements simple exponential backoff for API failures.
@@ -1290,6 +1290,10 @@ func (s *Service) pushReportAsync() {
 	}
 
 	batch := s.takeReportBatch()
+	if batch == nil {
+		s.pushActive.Store(false)
+		return
+	}
 	s.pushWG.Add(1)
 
 	go func() {
@@ -1362,6 +1366,9 @@ func (s *Service) pushReportSync() {
 			return
 		}
 		batch := s.takeReportBatch()
+		if batch == nil {
+			return
+		}
 		if !s.pushFinalBatch(ctx, batch) {
 			return
 		}
@@ -1410,6 +1417,12 @@ func (s *Service) takeReportBatch() *reportBatch {
 	if s.retryReport != nil {
 		return s.retryReport
 	}
+	// Heartbeats and telemetry have their own channel. Only new accounting data
+	// needs a durable batch; existing retries above always retain their identity.
+	events := s.collectLimitEvents()
+	if !s.tracker.HasPendingTraffic() && len(events) == 0 {
+		return nil
+	}
 
 	// Flush transfers ownership of the pending maps; a retry keeps these exact counters.
 	reportID := s.nextReportIDLocked()
@@ -1417,7 +1430,7 @@ func (s *Service) takeReportBatch() *reportBatch {
 	batch := &reportBatch{id: reportID, payload: controlplane.ReportPayload{
 		ReportID: reportID, ScopedTraffic: true, DirectTraffic: direct, EntryTraffic: entry,
 		Traffic: tracker.TotalTraffic(direct, entry), RelayTraffic: s.tracker.FlushRelayTraffic(),
-		RelayUserTraffic: s.tracker.FlushRelayUserTraffic(), LimitEvents: s.collectLimitEvents(),
+		RelayUserTraffic: s.tracker.FlushRelayUserTraffic(), LimitEvents: events,
 	}}
 	// 在发出请求前登记批次，期间的采样保存必须包含这个未确认批次。
 	s.retryReport = batch
@@ -1498,16 +1511,19 @@ func (s *Service) persistBatchLocked(batch *reportBatch) error {
 	}
 	var saved *pendingBatch
 	if batch != nil {
-		saved = &pendingBatch{ID: batch.id, LimitEvents: batch.payload.LimitEvents, pendingTraffic: pendingTraffic{
-			Scoped:    batch.payload.ScopedTraffic,
-			Direct:    batch.payload.DirectTraffic,
-			Entry:     batch.payload.EntryTraffic,
-			Relay:     batch.payload.RelayTraffic,
-			RelayUser: batch.payload.RelayUserTraffic,
-		}}
-		if !batch.payload.ScopedTraffic {
-			saved.Traffic = batch.payload.Traffic
+		if batch.stored == nil {
+			batch.stored = &pendingBatch{ID: batch.id, LimitEvents: batch.payload.LimitEvents, pendingTraffic: pendingTraffic{
+				Scoped:    batch.payload.ScopedTraffic,
+				Direct:    batch.payload.DirectTraffic,
+				Entry:     batch.payload.EntryTraffic,
+				Relay:     batch.payload.RelayTraffic,
+				RelayUser: batch.payload.RelayUserTraffic,
+			}}
+			if !batch.payload.ScopedTraffic {
+				batch.stored.Traffic = batch.payload.Traffic
+			}
 		}
+		saved = batch.stored
 	}
 	direct, entry, relay, relayUser := s.tracker.ScopedPendingSnapshot()
 	pending := pendingTraffic{Scoped: true, Direct: direct, Entry: entry, Relay: relay, RelayUser: relayUser}
