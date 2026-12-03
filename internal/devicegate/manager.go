@@ -177,7 +177,7 @@ func (m *Manager) begin(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if reply.Version != 2 || reply.Run != run || reply.LeaseCache != 1 {
+	if reply.Version != SyncVersion || reply.Run != run || reply.LeaseCache != 1 {
 		return fmt.Errorf("设备来源握手结果无效")
 	}
 	m.mu.Lock()
@@ -351,17 +351,30 @@ func (m *Manager) Snapshot() Snapshot {
 }
 
 func (m *Manager) snapshotLocked() Snapshot {
+	return m.userSnapshotLocked(0)
+}
+
+func (m *Manager) userSnapshotLocked(user int) Snapshot {
 	m.seq++
 	snapshot := Snapshot{Run: m.run, Sequence: m.seq, Pending: []uint64{}, Sources: []Source{}, Retired: []Revocation{}}
 	snapshot.change, snapshot.generation = m.change, m.generation
 	snapshot.LeaseCache = 1
 	for _, retired := range m.retired {
+		if user != 0 && retired.item.UserID != user {
+			continue
+		}
 		snapshot.Retired = append(snapshot.Retired, retired.item)
 	}
-	for _, f := range m.flights {
+	for key, f := range m.flights {
+		if user != 0 && key.user != user {
+			continue
+		}
 		snapshot.Pending = append(snapshot.Pending, f.sequence)
 	}
 	for _, s := range m.sources {
+		if user != 0 && s.key.user != user {
+			continue
+		}
 		if len(s.permits) > 0 {
 			snapshot.Sources = append(snapshot.Sources, Source{UserID: s.key.user, IP: s.key.ip, Lease: s.lease,
 				ConnectSequence: s.sequence, AgeMS: max(0, time.Since(s.connected).Milliseconds())})

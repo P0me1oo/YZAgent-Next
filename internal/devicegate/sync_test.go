@@ -22,7 +22,7 @@ type syncRemote struct {
 
 func (*syncRemote) DeviceHandoverSupported() bool { return true }
 func (*syncRemote) BeginDeviceSession(_ context.Context, run string) (BeginReply, error) {
-	return BeginReply{Version: 2, Run: run, LeaseCache: 1}, nil
+	return BeginReply{Version: 3, Run: run, LeaseCache: 1}, nil
 }
 func (r *syncRemote) AdmitDeviceSource(_ context.Context, req AdmissionRequest) (AdmissionReply, error) {
 	r.mu.Lock()

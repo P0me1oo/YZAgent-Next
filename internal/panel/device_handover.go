@@ -14,7 +14,7 @@ import (
 func (c *Client) DeviceHandoverSupported() bool { return c.deviceHandover.Load() }
 
 func deviceRequest[T any](c *Client, ctx context.Context, action string, data map[string]interface{}) (T, error) {
-	data["sync_version"] = 2
+	data["sync_version"] = devicegate.SyncVersion
 	// 沿用业务序号和快照重试，锁繁忙不能变成新申请或延长调用方的截止时间。
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()

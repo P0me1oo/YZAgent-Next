@@ -20,7 +20,7 @@ type Remote struct {
 
 func (*Remote) DeviceHandoverSupported() bool { return true }
 func (r *Remote) BeginDeviceSession(_ context.Context, run string) (devicegate.BeginReply, error) {
-	return devicegate.BeginReply{Version: 2, Run: run, LeaseCache: 1}, nil
+	return devicegate.BeginReply{Version: 3, Run: run, LeaseCache: 1}, nil
 }
 func (r *Remote) AdmitDeviceSource(ctx context.Context, req devicegate.AdmissionRequest) (devicegate.AdmissionReply, error) {
 	n := r.Calls.Add(1)

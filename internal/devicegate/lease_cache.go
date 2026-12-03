@@ -250,13 +250,13 @@ func (m *Manager) request(ctx context.Context, request AdmissionRequest) (Admiss
 func (m *Manager) cachedAttempt(ctx context.Context, request AdmissionRequest) (AdmissionReply, error) {
 	m.mu.Lock()
 	m.invalidateBaselineLocked()
+	snapshot := m.userSnapshotLocked(request.UserID)
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
 		m.invalidateBaselineLocked()
 		m.mu.Unlock()
 	}()
-	snapshot := m.Snapshot()
 	snapshot.LeaseCache = 0 // 嵌套快照沿用原格式；能力标记位于请求外层。
 	request.Snapshot = &snapshot
 	started := time.Now()

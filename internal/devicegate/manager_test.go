@@ -19,7 +19,7 @@ type testRemote struct {
 
 func (*testRemote) DeviceHandoverSupported() bool { return true }
 func (*testRemote) BeginDeviceSession(_ context.Context, run string) (BeginReply, error) {
-	return BeginReply{Version: 2, Run: run, LeaseCache: 1}, nil
+	return BeginReply{Version: 3, Run: run, LeaseCache: 1}, nil
 }
 func (r *testRemote) AdmitDeviceSource(ctx context.Context, request AdmissionRequest) (AdmissionReply, error) {
 	n := r.calls.Add(1)

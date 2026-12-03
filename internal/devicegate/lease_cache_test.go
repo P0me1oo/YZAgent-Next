@@ -15,7 +15,7 @@ type leaseRemote struct {
 }
 
 func (*leaseRemote) BeginDeviceSession(_ context.Context, run string) (BeginReply, error) {
-	return BeginReply{Version: 2, Run: run, LeaseCache: 1}, nil
+	return BeginReply{Version: 3, Run: run, LeaseCache: 1}, nil
 }
 
 func (r *leaseRemote) AdmitDeviceSource(ctx context.Context, req AdmissionRequest) (AdmissionReply, error) {

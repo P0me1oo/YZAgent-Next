@@ -19,6 +19,9 @@ type BeginReply struct {
 	LeaseCache int    `json:"lease_cache"`
 }
 
+// SyncVersion requires per-user admission snapshots on both transports.
+const SyncVersion = 3
+
 type AdmissionRequest struct {
 	LeaseCache int       `json:"lease_cache,omitempty"`
 	Run        string    `json:"run"`

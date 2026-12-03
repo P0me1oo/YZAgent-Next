@@ -48,7 +48,7 @@ func combinedManager(t *testing.T, r *admissionSyncRemote) *Manager {
 	return m
 }
 
-func TestCombinedAdmissionIncludesLatestStateWithoutSeparateSync(t *testing.T) {
+func TestAdmissionIncludesOnlyCurrentUserStateWithoutSeparateSync(t *testing.T) {
 	var syncCalls atomic.Int64
 	r := &admissionSyncRemote{}
 	r.sync = func(_ context.Context, s Snapshot) (SyncReply, error) {
@@ -66,8 +66,8 @@ func TestCombinedAdmissionIncludesLatestStateWithoutSeparateSync(t *testing.T) {
 		if s == nil || s.Run != req.Run || s.Sequence < req.Sequence || !slices.Contains(s.Pending, req.Sequence) {
 			t.Fatal("申请遗漏完整状态或自己的待处理序号")
 		}
-		if len(s.Sources) != 1 || s.Sources[0].ConnectSequence != a.source.sequence || len(s.Retired) != 1 {
-			t.Fatal("申请未携带最新连接排序和其他账号关闭状态")
+		if len(s.Sources) != 1 || s.Sources[0].ConnectSequence != a.source.sequence || len(s.Retired) != 0 {
+			t.Fatal("申请必须携带当前用户的连接状态，并排除其他用户")
 		}
 		return combinedGrant(req, 3), nil
 	}

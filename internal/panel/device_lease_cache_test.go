@@ -28,7 +28,7 @@ func TestDeviceLeaseCacheHTTPNegotiatesAndPreservesExpiryAndRetirement(t *testin
 		}
 		switch r.URL.Path {
 		case "/api/v2/server/device-handover/begin":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": devicegate.BeginReply{Run: run, Version: 2, LeaseCache: 1}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": devicegate.BeginReply{Run: run, Version: 3, LeaseCache: 1}})
 		case "/api/v2/server/device-handover/admit":
 			if len(payload["snapshot"]) == 0 {
 				t.Error("许可申请缺少真实状态")

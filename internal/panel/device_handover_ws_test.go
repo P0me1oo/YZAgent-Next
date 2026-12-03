@@ -144,7 +144,7 @@ func TestDeviceHandoverWSUsesRPCAndFallsBackWithSameAdmissionAfterLostAck(t *tes
 						var result interface{}
 						switch msg.Event {
 						case "device.begin":
-							result = devicegate.BeginReply{Run: run, Version: 2}
+							result = devicegate.BeginReply{Run: run, Version: 3}
 						case "device.sync":
 							result = devicegate.SyncReply{Run: run, Sequence: uint64(payload["sequence"].(float64))}
 						case "device.admit":

@@ -87,7 +87,7 @@ func TestDeviceCompactRequestsOmitUnchangedLists(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
 				}
-				if string(body["sync_version"]) != "2" || string(body["base_sequence"]) != "8" || string(body["mode"]) != `"`+mode+`"` {
+				if string(body["sync_version"]) != "3" || string(body["base_sequence"]) != "8" || string(body["mode"]) != `"`+mode+`"` {
 					t.Error("missing new protocol identity")
 				}
 				if mode != "delta" {
@@ -160,7 +160,7 @@ func TestDeviceHandoverHTTPPreservesMachineNodeAuthAndEmptySnapshot(t *testing.T
 		case "/api/v2/server/handshake":
 			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true,"device_handover":1}}`))
 		case "/api/v2/server/device-handover/begin":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": devicegate.BeginReply{Version: 2, Run: run}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": devicegate.BeginReply{Version: 3, Run: run}})
 		case "/api/v2/server/device-handover/admit":
 			if string(data["user_id"]) != "10" || string(data["sequence"]) != "1" {
 				t.Error("准入账号或序号编码错误")
