@@ -323,7 +323,10 @@ func buildInbound(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.Us
 	if relayAliasEntry(nc) {
 		return buildRelayEntryInbound(kcfg, nc, users, tc)
 	}
+	return buildProtocolInbound(kcfg, nc, users, tc)
+}
 
+func buildProtocolInbound(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert) M {
 	listenAddr := "::"
 	if nc.ListenIP != "" {
 		listenAddr = nc.ListenIP

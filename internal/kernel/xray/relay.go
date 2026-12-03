@@ -211,10 +211,9 @@ func buildRelayLandingInbound(kcfg config.KernelConfig, nc *model.NodeSpec, tc k
 			return nil
 		}
 		landing := *nc
-		landing.Relay = nil
 		landing.Protocol = nc.Relay.Protocol
 		landing.ServerPort = port
-		inbound := buildInbound(kcfg, &landing, []model.UserSpec{{UUID: nc.Relay.Proxy.ID}}, tc)
+		inbound := buildProtocolInbound(kcfg, &landing, []model.UserSpec{{UUID: nc.Relay.Proxy.ID}}, tc)
 		inbound["tag"] = relayLandingInboundTag
 		return inbound
 	default:

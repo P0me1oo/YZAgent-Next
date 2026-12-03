@@ -1,4 +1,4 @@
-VERSION ?= v3.1.0
+VERSION ?= v3.1.1
 TEST_EXEC ?=
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 COMMIT := $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
