@@ -1,4 +1,4 @@
-VERSION ?= v3.0.0-dev
+VERSION ?= v3.1.0
 TEST_EXEC ?=
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 COMMIT := $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
@@ -33,7 +33,7 @@ test:
 	python3 tests/install_http_confirmation_test.py
 	bash tests/install_dependencies_test.sh
 	bash tests/upgrade_version_test.sh
-	bash tests/download_mirrors_test.sh
+	bash tests/download_proxy_test.sh
 	bash tests/install_service_manager_test.sh
 	bash tests/install_health_test.sh
 	bash tests/install_kernel_defaults_test.sh
