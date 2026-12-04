@@ -234,10 +234,15 @@ func (d *LimitDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*
 		return nil, err
 	}
 
+	var release func()
 	if email != "" {
-		d.trackLink(link, email, sourceIP, uid, isTCP, d.relaySourceSet(ctx, email), access)
+		release = d.trackLink(link, email, sourceIP, uid, isTCP, d.relaySourceSet(ctx, email), access)
 	}
 	if !permit.Valid() {
+		if release != nil {
+			release()
+		}
+		cancel()
 		return nil, devicegate.ErrRevoked
 	}
 	return link, nil
