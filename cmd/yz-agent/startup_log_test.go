@@ -19,8 +19,8 @@ func TestStartupFailureConfirmsPolicyBeforePrinting(t *testing.T) {
 		name, response string
 		visible        bool
 	}{
-		{"allowed", `{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"log_policy":{"version":1,"disabled":false}}`, true},
-		{"disabled", `{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"log_policy":{"version":1,"disabled":true}}`, false},
+		{"allowed", `{"data":{"version":1,"revision":1,"enabled":false}}`, true},
+		{"disabled", `{"data":{"version":1,"revision":1,"enabled":true}}`, false},
 		{"unknown", `{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

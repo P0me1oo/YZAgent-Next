@@ -172,6 +172,8 @@ func run(args []string) error {
 		return nil
 	}
 	switch args[0] {
+	case "privacy":
+		return runPrivacy(args[1:])
 	case "experiment":
 		return runExperiment(args[1:])
 	case "internal-machine-operation":
@@ -228,6 +230,7 @@ func printUsage() {
   yz-agent config health-port [--config PATH]
   yz-agent config bin-dir [--path-file PATH]
   yz-agent config kernel <xray|singbox> [--instance ID] [--config PATH] [--force]
+  yz-agent privacy logs [--config 路径] [--instance 实例] [--file 文件名]
   yz-agent service status|start|stop|restart|enable|disable|logs
   yz-agent health
   yz-agent doctor time [--config PATH] [--output text|json]

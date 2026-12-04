@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/P0me1oo/YZ-Agent/internal/privacy"
 	"net/http"
 
 	"github.com/P0me1oo/YZ-Agent/internal/binding"
@@ -101,7 +102,7 @@ func (c *Client) exchangeMachineControl(ctx context.Context, version, bootID str
 		Deletion           *binding.Proof    `json:"binding_deletion"`
 		HostMetricsVersion int               `json:"host_metrics_version"`
 		HostMonitoring     *bool             `json:"host_monitoring"`
-		LogPolicy          *LogPolicy        `json:"log_policy,omitempty"`
+		Privacy            *privacy.Policy   `json:"privacy,omitempty"`
 		Command            *MachineOperation `json:"command"`
 		RealityScan        *realityscan.Task `json:"reality_scan"`
 	}
@@ -122,7 +123,7 @@ func (c *Client) exchangeMachineControl(ctx context.Context, version, bootID str
 	if sampledAt != 0 && result.HostMetricsVersion == 1 {
 		c.lastHostSample.Store(sampledAt)
 	}
-	c.applyLogPolicy(result.LogPolicy)
+	c.applyPrivacy(result.Privacy)
 	c.applyHostMonitoring(result.HostMonitoring)
 	return result.Command, result.RealityScan, nil
 }

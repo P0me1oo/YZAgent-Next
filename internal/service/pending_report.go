@@ -115,8 +115,8 @@ func newPendingReportStore(cfg *config.Config) *pendingReportStore {
 	identity := fmt.Sprintf("%s|machine=%d|node=%d",
 		strings.TrimRight(strings.TrimSpace(cfg.Panel.URL), "/"), cfg.Panel.MachineID, cfg.Panel.NodeID)
 	sum := sha256.Sum256([]byte(identity))
-	name := "pending-report-" + hex.EncodeToString(sum[:6]) + ".json"
-	return &pendingReportStore{path: filepath.Join(cfg.Kernel.ConfigDir, name), identity: identity}
+	name := "report-" + hex.EncodeToString(sum[:6]) + ".json"
+	return &pendingReportStore{path: privacy.StatePath(cfg.Kernel.ConfigDir, privacy.PendingState, name), identity: identity}
 }
 
 // save 用临时文件替换的方式写入，写到一半断电也不会留下损坏的文件。

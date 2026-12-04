@@ -730,6 +730,10 @@ func (o *Orchestrator) onWSEvent(event panel.WSEvent) {
 	}
 	// sync.nodes is a machine-level event, not per-node
 	if event.Type == panel.WSEventSyncNodes {
+		select {
+		case o.controlWake <- struct{}{}:
+		default:
+		}
 		o.logger().Info("machine received sync.nodes, triggering immediate rediscovery")
 		o.runJob(func() { o.rediscover(o.runCtx) })
 		return

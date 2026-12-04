@@ -231,8 +231,15 @@ func resolvePrivacy(ctx context.Context, path string, root *RootConfig) map[int]
 			c.PrivacyError = err
 			continue
 		}
+		policy := privacy.CurrentPolicy(b, path)
+		privacy.RecordReport(b, path, privacy.Report{Revision: policy.Revision, Phase: "applying"})
 		c.logState = state
 		c.logPrivate = enabled
+		c.logPolicyKnown = true
+		// Block plaintext logging before migration; ordinary output resumes only after success.
+		if enabled {
+			c.RegisterRuntimeLogs()
+		}
 		if !enabled {
 			if state == nil && (c.Protected != "" || root.wrapped) {
 				c.PrivacyError = errors.New("面板没有提供已有加密数据的密钥")
@@ -531,16 +538,47 @@ func restorePrivateEntry(entry map[string]any, c *Config, state *privacy.State) 
 	return previous, nil
 }
 
-func PreparePrivacy(ctx context.Context, path string, root *RootConfig) error {
+func PreparePrivacy(ctx context.Context, path string, root *RootConfig) (prepareErr error) {
+	var unlock func()
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
+	defer func() {
+		for _, c := range privacyItems(root) {
+			if c.IsStandalone() {
+				continue
+			}
+			b := bootstrapFor(c, path)
+			policy := privacy.CurrentPolicy(b, path)
+			report := privacy.Report{Revision: policy.Revision, Phase: "disabled"}
+			if policy.Enabled {
+				report.Phase = "protected"
+			}
+			if state := c.RuntimeLogState(); state != nil {
+				report.KeyID = privacy.StateKey(state)
+				report.LogFailures, _ = privacy.LogHealth(state)
+			}
+			if prepareErr != nil || c.PrivacyError != nil {
+				report.Phase, report.Error = "error", "migration_failed"
+			} else if c.logPrivate != policy.Enabled {
+				report.Phase, report.Error = "error", "policy_unavailable"
+			} else {
+				c.RegisterRuntimeLogs()
+			}
+			privacy.RecordReport(b, path, report)
+		}
+	}()
 	if root.IsBindingIdle() {
 		root.PrivacyReady = true
 		return nil
 	}
-	unlock, err := privacy.ConfigLock(ctx, path)
+	var err error
+	unlock, err = privacy.ConfigLock(ctx, path)
 	if err != nil {
 		return err
 	}
-	defer unlock()
 	before, err := privacy.ReadRegularFile(path, 96<<20)
 	if os.IsNotExist(err) {
 		return nil
@@ -631,10 +669,7 @@ func migrateInstance(c *Config, state *privacy.State) error {
 			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 				return nil
 			}
-			name := entry.Name()
-			if path == c.Kernel.CustomConfig && within(c.Kernel.ConfigDir, path) || strings.HasPrefix(name, "pending-") || strings.HasPrefix(name, "machine-traffic-") ||
-				strings.HasSuffix(name, ".pem") || strings.HasSuffix(name, ".key") || strings.HasSuffix(name, ".crt") ||
-				within(c.Cert.CertDir, path) && strings.HasSuffix(name, ".json") {
+			if managedPrivateFile(c, path) {
 				return privacy.MigrateFile(path, state)
 			}
 			return nil
@@ -866,6 +901,8 @@ func (root *RootConfig) CanRetryMachinePrivacy() bool {
 func WatchPrivacy(ctx context.Context, path string, initial *RootConfig, ready func(*RootConfig)) {
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
+	lastScan := time.Now()
+	current := initial
 	failed := map[int]bool{}
 	failedMachines := []privacy.Bootstrap{}
 	for i, c := range privacyItems(initial) {
@@ -879,6 +916,7 @@ func WatchPrivacy(ctx context.Context, path string, initial *RootConfig, ready f
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-privacy.Wake():
 		}
 		if len(failedMachines) > 0 {
 			// These instances have no runtime control heartbeat until protection recovers.
@@ -898,6 +936,22 @@ func WatchPrivacy(ctx context.Context, path string, initial *RootConfig, ready f
 				}
 			}
 		}
+		scan := time.Since(lastScan) >= 10*time.Minute
+		for _, c := range privacyItems(current) {
+			if c.IsStandalone() {
+				continue
+			}
+			b := bootstrapFor(c, path)
+			if state := c.RuntimeLogState(); state != nil {
+				failures, broken := privacy.LogHealth(state)
+				privacy.UpdateLogReport(b, path, failures, broken)
+			}
+			changed, err := privacy.Check(ctx, b, path)
+			scan = scan || changed || err != nil || c.PrivacyError != nil || privacy.NeedsApply(b, path)
+		}
+		if !scan {
+			continue
+		}
 		root, err := LoadRoot(path)
 		if err != nil || ctx.Err() != nil {
 			continue
@@ -905,6 +959,8 @@ func WatchPrivacy(ctx context.Context, path string, initial *RootConfig, ready f
 		if err := PreparePrivacy(ctx, path, root); err != nil {
 			continue
 		}
+		current = root
+		lastScan = time.Now()
 		for i, c := range privacyItems(root) {
 			if failed[i] && c.PrivacyError == nil {
 				ready(root)

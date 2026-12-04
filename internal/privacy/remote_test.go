@@ -41,7 +41,7 @@ func TestRemoteHTTPConfirmationIsBoundToEndpoint(t *testing.T) {
 					t.Fatal("未按入口确认状态决定是否领取密钥")
 				}
 				body, _ := json.Marshal(map[string]any{"data": map[string]any{
-					"version": 1, "enabled": true, "keys": []Key{key},
+					"version": 1, "revision": 1, "enabled": true, "keys": []Key{key},
 				}})
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(body))), Header: http.Header{}}, nil
 			})}
@@ -63,7 +63,7 @@ func TestRemoteHTTPConfirmationKeepsTLSValidationAndRedirectProtection(t *testin
 	key := testKey(t)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
-			"version": 1, "enabled": true, "keys": []Key{key},
+			"version": 1, "revision": 1, "enabled": true, "keys": []Key{key},
 		}})
 	})
 	server := httptest.NewTLSServer(handler)
@@ -108,7 +108,7 @@ func TestRemoteKeyUsesAuthenticatedPostAndNeverFollowsRedirects(t *testing.T) {
 			w.WriteHeader(307)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"version": 1, "enabled": true, "keys": []Key{key}}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"version": 1, "revision": 1, "enabled": true, "keys": []Key{key}}})
 	}))
 	defer server.Close()
 	dir := t.TempDir()
@@ -132,28 +132,20 @@ type privacyTransport func(*http.Request) (*http.Response, error)
 
 func (f privacyTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestRemoteInsecureHTTPOnlyProbesAndOldPanelCannotDisableProtection(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
-		t.Run(map[bool]string{false: "normal", true: "private"}[enabled], func(t *testing.T) {
-			client := &http.Client{Transport: privacyTransport(func(r *http.Request) (*http.Response, error) {
-				var input map[string]any
-				_ = json.NewDecoder(r.Body).Decode(&input)
-				if input["probe"] != true {
-					t.Error("普通 HTTP 不得请求文件密钥")
-				}
-				body, _ := json.Marshal(map[string]any{"data": map[string]any{"version": 1, "enabled": enabled, "keys": []Key{}}})
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(body))), Header: http.Header{}}, nil
-			})}
-			_, active, err := Fetch(context.Background(), Bootstrap{URL: "http://panel.example.invalid", MachineID: 1, Token: rand.Text()}, "", client)
-			if active || (err != nil) != enabled {
-				t.Fatal("HTTPS 限制没有按模式生效")
-			}
-		})
-	}
+func TestRemoteUnconfirmedHTTPNeverSendsCredentials(t *testing.T) {
+	called := false
 	client := &http.Client{Transport: privacyTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path != "/api/v2/server/machine/privacy" {
-			t.Fatalf("unexpected fallback to %s", r.URL.Path)
-		}
+		called = true
+		return nil, errors.New("unexpected request")
+	})}
+	_, _, err := Fetch(t.Context(), Bootstrap{URL: "http://panel.example.invalid", MachineID: 1, Token: rand.Text()}, "", client)
+	if err == nil || called {
+		t.Fatal("unconfirmed HTTP must be rejected before network access")
+	}
+}
+
+func TestRemoteMissingPrivacyEndpointFailsClosed(t *testing.T) {
+	client := &http.Client{Transport: privacyTransport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("{}"))}, nil
 	})}
 	if _, _, err := Fetch(t.Context(), Bootstrap{URL: "https://panel.example.invalid", MachineID: 1, Token: rand.Text()}, "", client); err == nil {

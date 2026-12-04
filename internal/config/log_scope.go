@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 
@@ -35,7 +36,7 @@ func (c *Config) RegisterRuntimeLogs() {
 		path,
 		state,
 	)
-	if state != nil {
+	if c.PrivacyError == nil && (state != nil || c.logPolicyKnown) {
 		// 密钥接口已认证并确认策略，启动日志不必等后续握手；缓存恢复保持加密。
 		private := c.logPrivate || c.logState == nil && c.privateState != nil
 		nlog.ApplyLogPolicy(policy, private)
@@ -52,4 +53,26 @@ func (c *Config) LogScope() string {
 		return fmt.Sprintf("%s|%s|machine:%d", c.InstanceID, c.Panel.URL, machineID)
 	}
 	return fmt.Sprintf("%s|%s|node:%d", c.InstanceID, c.Panel.URL, c.Panel.NodeID)
+}
+
+// ConfirmFailureLogs obtains an authenticated policy even when startup migration failed.
+func (c *Config) ConfirmFailureLogs(ctx context.Context) {
+	if c.IsStandalone() {
+		return
+	}
+	b := bootstrapFor(c, "")
+	state, enabled, err := privacy.Fetch(ctx, b, "", nil)
+	if err != nil {
+		return
+	}
+	c.logState, c.logPrivate, c.logPolicyKnown = state, enabled, true
+	if enabled {
+		c.RegisterRuntimeLogs()
+		return
+	}
+	// An encrypted configuration awaiting restoration must never enable plaintext output.
+	if c.Protected != "" || c.privateState != nil {
+		return
+	}
+	c.RegisterRuntimeLogs()
 }

@@ -47,7 +47,7 @@ func TestDeletedBindingProcessWaitsAndAcceptsRebinding(t *testing.T) {
 				fmt.Fprint(w, `{"nodes":[],"base_config":{"pull_interval":1,"push_interval":60}}`)
 			}
 		case "/api/v2/server/machine/privacy":
-			fmt.Fprint(w, `{"data":{"version":1,"enabled":false,"keys":[]}}`)
+			fmt.Fprint(w, `{"data":{"version":1,"revision":1,"enabled":false,"keys":[]}}`)
 		case "/api/v2/server/machine/binding-status":
 			t.Error("Agent still uses the removed route")
 			w.WriteHeader(404)

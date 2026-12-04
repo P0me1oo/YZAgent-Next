@@ -101,8 +101,20 @@ func (b Bootstrap) Credential(configPath string) string {
 	return b.Token
 }
 
-// 密钥接口拒绝跨站跳转；错误中不包含认证参数、响应正文或密钥。
+// Fetch authenticates and retrieves current and recovery keys.
 func Fetch(ctx context.Context, b Bootstrap, configPath string, client *http.Client) (*State, bool, error) {
+	return exchange(ctx, b, configPath, client, false)
+}
+
+// Check sends only the known revision and status when keys have not changed.
+func Check(ctx context.Context, b Bootstrap, configPath string) (bool, error) {
+	before := CurrentPolicy(b, configPath)
+	_, _, err := exchange(ctx, b, configPath, nil, true)
+	return CurrentPolicy(b, configPath) != before, err
+}
+
+// Redirects are forbidden and errors never include credentials or response bodies.
+func exchange(ctx context.Context, b Bootstrap, configPath string, client *http.Client, conditional bool) (*State, bool, error) {
 	if override := os.Getenv("PANEL_URL"); override != "" {
 		b.URL = override
 	}
@@ -123,9 +135,17 @@ func Fetch(ctx context.Context, b Bootstrap, configPath string, client *http.Cli
 	if token == "" {
 		return nil, false, errors.New("无法取得文件保护所需的机器认证凭据")
 	}
-	auth := map[string]any{"token": token}
 	if !secure && !confirmedHTTP {
-		auth["probe"] = true
+		return nil, false, errors.New("文件保护需要 HTTPS，或在安装时手动确认当前 HTTP 面板入口")
+	}
+	authKey := b.authenticationKey(token)
+	auth := map[string]any{"token": token}
+	known := CurrentPolicy(b, configPath)
+	if conditional {
+		auth["privacy_revision"] = known.Revision
+	}
+	if report, ok := reports.Load(authKey); ok && report.(Report).Revision > 0 {
+		auth["privacy_report"] = report
 	}
 	if b.MachineID <= 0 {
 		return nil, false, errors.New("Next 文件保护需要机器编号")
@@ -158,6 +178,7 @@ func Fetch(ctx context.Context, b Bootstrap, configPath string, client *http.Cli
 	}
 	if resp.StatusCode != http.StatusOK {
 		authenticatedStates.Delete(b.authenticationKey(token))
+		policies.Delete(authKey)
 		return nil, false, errors.New("面板未授权文件密钥请求，保留原文件")
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024+1))
@@ -166,26 +187,31 @@ func Fetch(ctx context.Context, b Bootstrap, configPath string, client *http.Cli
 	}
 	var result struct {
 		Data struct {
-			Version int   `json:"version"`
-			Enabled bool  `json:"enabled"`
-			Keys    []Key `json:"keys"`
+			Policy
+			Unchanged bool  `json:"unchanged"`
+			Keys      []Key `json:"keys"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(data, &result); err != nil || result.Data.Version == 0 {
 		return nil, false, errors.New("文件保护响应无效")
 	}
-	if result.Data.Version != 1 {
+	if result.Data.Version != 1 || result.Data.Revision < 1 {
 		return nil, false, errors.New("面板不支持所需的文件保护版本")
 	}
+	if result.Data.Unchanged {
+		if !conditional || known.Revision == 0 || known != result.Data.Policy {
+			return nil, false, errors.New("文件保护版本确认无效")
+		}
+		return CachedAuthenticatedState(b, configPath), known.Enabled, nil
+	}
 	if !result.Data.Enabled && len(result.Data.Keys) == 0 {
+		policies.Store(authKey, result.Data.Policy)
 		authenticatedStates.Delete(b.authenticationKey(token))
 		return nil, false, nil
 	}
-	if !secure && !confirmedHTTP {
-		return nil, false, errors.New("文件保护需要 HTTPS，或在安装时手动确认当前 HTTP 面板入口")
-	}
 	s, err := New(result.Data.Keys)
 	if err == nil {
+		policies.Store(authKey, result.Data.Policy)
 		authenticatedStates.Store(b.authenticationKey(token), s)
 	}
 	return s, result.Data.Enabled, err

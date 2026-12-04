@@ -195,7 +195,7 @@ func (s *Service) renewalPath() string {
 	if s.pendingStore == nil {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(s.pendingStore.path), "renewal-"+filepath.Base(s.pendingStore.path))
+	return privacy.StatePath(filepath.Dir(s.pendingStore.path), privacy.RenewalState, filepath.Base(s.pendingStore.path))
 }
 func (s *Service) saveRenewal(value *renewResult) error {
 	path := s.renewalPath()

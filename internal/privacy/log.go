@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,7 +32,17 @@ func NewLogWriter(path string, state *State) *LogWriter {
 	return &LogWriter{path: path, state: state, maxBytes: 20 << 20, keep: 3, validatedSize: -1}
 }
 
-func (w *LogWriter) Write(data []byte) (int, error) {
+func (w *LogWriter) Write(data []byte) (written int, writeErr error) {
+	defer func() {
+		if w.state == nil {
+			return
+		}
+		health := healthFor(w.state)
+		health.broken.Store(writeErr != nil)
+		if writeErr != nil {
+			health.failures.Add(1)
+		}
+	}()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.state == nil || len(data) > maxLogRecord/2 {
@@ -123,6 +134,9 @@ func (w *LogWriter) prepare() (os.FileInfo, error) {
 		// 独立读取位置，支持复用句柄后的重新校验；同长度的外部改写也必须校验。
 		if err := w.state.ReadLog(io.Discard, io.NewSectionReader(w.file, 0, info.Size())); err != nil {
 			if errors.Is(err, errIncompleteLog) {
+				if err := w.checkPartialCapacity(info.Size()); err != nil {
+					return nil, err
+				}
 				if closeErr := w.closeFile(); closeErr != nil {
 					return nil, closeErr
 				}
@@ -136,6 +150,32 @@ func (w *LogWriter) prepare() (os.FileInfo, error) {
 		}
 	}
 	return info, nil
+}
+
+// Keep incomplete records for diagnosis. Stop creating more files once the
+// bounded quarantine is full; never erase evidence to make room silently.
+func (w *LogWriter) checkPartialCapacity(next int64) error {
+	entries, err := os.ReadDir(filepath.Dir(w.path))
+	if err != nil {
+		return err
+	}
+	var count int
+	total := next
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), filepath.Base(w.path)+".partial-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		count++
+		total += info.Size()
+	}
+	if count >= 3 || total > 60<<20 {
+		return errors.New("加密日志残留达到保留上限，请归档后重试")
+	}
+	return nil
 }
 
 // Close 释放当前句柄；再次开启隐私模式时，下次写入会重新打开并校验原文件。

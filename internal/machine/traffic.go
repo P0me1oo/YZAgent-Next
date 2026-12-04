@@ -4,16 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/machinetraffic"
+	"github.com/P0me1oo/YZ-Agent/internal/privacy"
 )
 
 func (o *Orchestrator) initTraffic(ctx context.Context, p *machinetraffic.Policy) error {
 	identity := sha256.Sum256([]byte(fmt.Sprintf("%s|%d", o.cfg.Panel.URL, o.cfg.Machine.MachineID)))
-	o.trafficMeter = machinetraffic.New(filepath.Join(o.cfg.Kernel.ConfigDir, fmt.Sprintf("machine-traffic-%x.json", identity[:8])), nil)
+	o.trafficMeter = machinetraffic.New(privacy.StatePath(o.cfg.Kernel.ConfigDir, privacy.MachineTrafficState, fmt.Sprintf("%x.json", identity[:8])), nil)
 	return o.activateTraffic(ctx, p, true)
 }
 

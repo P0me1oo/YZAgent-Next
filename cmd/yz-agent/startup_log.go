@@ -6,7 +6,6 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 )
 
 // Startup can fail before the normal handshake starts. Resolve logging policy
@@ -31,7 +30,7 @@ func startupFailure(root *config.RootConfig, operation string, cause error) {
 			continue
 		}
 		seen[key] = true
-		_, _ = panel.NewClient(cfg).HandshakeContext(ctx)
+		instance.ConfirmFailureLogs(ctx)
 	}
 	nlog.Core().Error(operation, "error", nlog.Sanitize(cause.Error()))
 }

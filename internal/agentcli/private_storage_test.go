@@ -93,7 +93,7 @@ func TestPrivateInstallAndDirectoryMigrationPreserveEncryptedSettings(t *testing
 			w.WriteHeader(403)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"version": 1, "enabled": true, "keys": []privacy.Key{key}}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"version": 1, "revision": 1, "enabled": true, "keys": []privacy.Key{key}}})
 	}))
 	defer server.Close()
 	path := filepath.Join(dir, "config.yml")

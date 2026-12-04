@@ -22,7 +22,7 @@ func TestPrivateCollectorEncryptsQueueAndRetriesOriginalBatch(t *testing.T) {
 	received := []string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v2/server/handshake" {
-			w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"log_policy":{"version":1,"disabled":true},"agent_log":{"version":1}}`))
+			w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":1,"revision":1,"enabled":true},"agent_log":{"version":1}}`))
 			return
 		}
 		var batch panel.AgentLogBatch
@@ -124,7 +124,7 @@ func TestCollectorUnchangedQueueFollowsProtectionTransitions(t *testing.T) {
 	if !bytes.Equal(raw, unchanged) {
 		t.Fatal("unchanged private cache was re-encrypted")
 	}
-	nlog.ApplyLogPolicy(scope, false)
+	// Restoration has finished while the old collector still sees the private log policy.
 	if err := privacy.RestoreScopes(t.Context(), []string{dir}, state); err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +132,7 @@ func TestCollectorUnchangedQueueFollowsProtectionTransitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ = os.ReadFile(c.path)
+	nlog.ApplyLogPolicy(scope, false)
 	if privacy.IsEncrypted(raw) || !bytes.Contains(raw, []byte("retained record")) {
 		t.Fatal("unchanged queue did not follow restoration")
 	}

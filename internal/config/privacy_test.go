@@ -54,7 +54,7 @@ func privacyFixtureWithPolicy(t *testing.T, policy *atomic.Bool) (string, string
 		if auth["machine_id"] == float64(1) {
 			keys = append(keys, key)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"version": 1, "enabled": enabled, "keys": keys}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"version": 1, "revision": 1, "enabled": enabled, "keys": keys}})
 	}))
 	t.Cleanup(server.Close)
 	envName := "PRIVACY_FIXTURE_" + rand.Text()

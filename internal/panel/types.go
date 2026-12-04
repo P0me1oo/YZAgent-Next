@@ -7,6 +7,7 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/balancer"
 	"github.com/P0me1oo/YZ-Agent/internal/healthcheck"
 	"github.com/P0me1oo/YZ-Agent/internal/limitreport"
+	"github.com/P0me1oo/YZ-Agent/internal/privacy"
 	"github.com/P0me1oo/YZ-Agent/internal/scheduling"
 	"strings"
 
@@ -34,9 +35,9 @@ func (s *StringOrArray) UnmarshalJSON(data []byte) error {
 
 // HandshakeResponse is the response from POST /api/v2/server/handshake
 type HandshakeResponse struct {
-	TrafficAccounting string     `json:"traffic_accounting"`
-	HostMonitoring    *bool      `json:"host_monitoring"`
-	LogPolicy         *LogPolicy `json:"log_policy,omitempty"`
+	TrafficAccounting string          `json:"traffic_accounting"`
+	HostMonitoring    *bool           `json:"host_monitoring"`
+	Privacy           *privacy.Policy `json:"privacy,omitempty"`
 	AgentLog          struct {
 		Version  int      `json:"version"`
 		Events   []string `json:"events"`
@@ -105,7 +106,7 @@ type MachineNode struct {
 type MachineNodesResponse struct {
 	TrafficBlocked bool                   `json:"traffic_blocked"`
 	HostMonitoring *bool                  `json:"host_monitoring"`
-	LogPolicy      *LogPolicy             `json:"log_policy,omitempty"`
+	Privacy        *privacy.Policy        `json:"privacy,omitempty"`
 	Traffic        *machinetraffic.Policy `json:"traffic,omitempty"`
 	Nodes          []MachineNode          `json:"nodes"`
 	BaseConfig     MachineBaseConfig      `json:"base_config"`

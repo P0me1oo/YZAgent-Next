@@ -108,6 +108,9 @@ func (c *collector) save() error {
 		return nil
 	}
 	protection := privacy.ProtectionKey(c.path)
+	if private && c.key != nil && !privacy.ProtectionEnabled(c.key) {
+		private = false
+	}
 	if private {
 		if c.key == nil {
 			return errors.New("运行日志密钥尚未取得")
@@ -310,7 +313,7 @@ func Start(ctx context.Context, cfg *config.Config) func() {
 		acceptLevel: client.AgentLogLevelAllowed,
 	}
 	if cfg.Kernel.ConfigDir != "" {
-		c.path = filepath.Join(cfg.Kernel.ConfigDir, fmt.Sprintf("pending-agent-%x.json", sha256.Sum256([]byte(cfg.LogScope()))))
+		c.path = privacy.StatePath(cfg.Kernel.ConfigDir, privacy.PendingState, fmt.Sprintf("agent-%x.json", sha256.Sum256([]byte(cfg.LogScope()))))
 	}
 	restoreErr := c.restore()
 	unsubscribe := func() {}

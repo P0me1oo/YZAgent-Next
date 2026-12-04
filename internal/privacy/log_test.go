@@ -278,3 +278,42 @@ func BenchmarkLogWriter(b *testing.B) {
 		})
 	}
 }
+
+func TestPartialLogCapacityPreservesEvidenceAndReportsFailure(t *testing.T) {
+	state, err := New([]Key{logKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "runtime.log.enc")
+	partial := append([]byte(LogMagic), 0, 0)
+	for _, suffix := range []string{".partial-1", ".partial-2", ".partial-3", ""} {
+		if err := os.WriteFile(path+suffix, partial, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writer := NewLogWriter(path, state)
+	defer writer.Close()
+	if _, err := writer.Write([]byte("diagnostic")); err == nil {
+		t.Fatal("unbounded partial file created")
+	}
+	files, _ := filepath.Glob(path + ".partial-*")
+	if len(files) != 3 {
+		t.Fatal("partial evidence changed")
+	}
+	raw, _ := os.ReadFile(path)
+	if !bytes.Equal(raw, partial) {
+		t.Fatal("current evidence changed")
+	}
+	if count, broken := LogHealth(state); count != 1 || !broken {
+		t.Fatal("log failure not observable")
+	}
+	if err := os.Remove(path + ".partial-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte("recovered")); err != nil {
+		t.Fatal(err)
+	}
+	if count, broken := LogHealth(state); count != 1 || broken {
+		t.Fatal("recovery not observable")
+	}
+}

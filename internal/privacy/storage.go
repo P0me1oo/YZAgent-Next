@@ -104,6 +104,13 @@ func New(keys []Key) (*State, error) {
 func IsEncrypted(data []byte) bool { return bytes.HasPrefix(data, []byte(Magic)) }
 
 func StateKey(s *State) string { return s.current }
+
+// A completed restore applies to old writers as well as the new configuration.
+func ProtectionEnabled(s *State) bool {
+	registry.RLock()
+	defer registry.RUnlock()
+	return !registry.plain[s.current]
+}
 func CurrentKey(data string) string {
 	e, err := parse([]byte(data))
 	if err != nil {

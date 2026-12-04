@@ -1,6 +1,8 @@
 # YZAgent-Next
 
-当前源码版本 v4.0.0，配套 Next 0.62.0。版本更新日志见 [CHANGELOG.md](CHANGELOG.md)。
+本地配置与日志加密、恢复和查看命令见[隐私保护](docs/log-privacy.md)。
+
+当前源码版本 v5.0.0，配套 Next 0.63.0。版本更新日志见 [CHANGELOG.md](CHANGELOG.md)。
 
 [YZboard-Next](../YZboard-Next) 的节点程序，支持 `sing-box` / `xray-core` 双核心。
 

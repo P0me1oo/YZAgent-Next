@@ -16,7 +16,7 @@ func TestLogPolicyIsAppliedBeforeReturningPanelResponses(t *testing.T) {
 		t.Run(endpoint, func(t *testing.T) {
 			var disabled atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				fmt.Fprintf(w, `{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"log_policy":{"version":1,"disabled":%t},"nodes":[],"settings":{},"command":null}`, disabled.Load())
+				fmt.Fprintf(w, `{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":1,"revision":1,"enabled":%t},"nodes":[],"settings":{},"command":null}`, disabled.Load())
 			}))
 			defer server.Close()
 			key := nlog.LogPolicyKey(server.URL, 2, 0)
@@ -38,8 +38,8 @@ func TestLogPolicyIsAppliedBeforeReturningPanelResponses(t *testing.T) {
 				}
 			}
 			call()
-			if nlog.LogsDisabled() {
-				t.Fatal("explicit normal policy was not applied")
+			if !nlog.LogsDisabled() {
+				t.Fatal("unapplied policy must remain silent")
 			}
 			disabled.Store(true)
 			call()
@@ -48,15 +48,15 @@ func TestLogPolicyIsAppliedBeforeReturningPanelResponses(t *testing.T) {
 			}
 			disabled.Store(false)
 			call()
-			if nlog.LogsDisabled() {
-				t.Fatal("panel must restore runtime log output")
+			if !nlog.LogsDisabled() {
+				t.Fatal("disabling must wait for file restoration")
 			}
 		})
 	}
 }
 
 func TestMissingOrUnknownLogPolicyKeepsStartupSilent(t *testing.T) {
-	for _, response := range []string{`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true}}`, `{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"log_policy":{"version":2,"disabled":false}}`} {
+	for _, response := range []string{`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true}}`, `{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":2,"revision":1,"enabled":false}}`} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, response) }))
 		key := nlog.LogPolicyKey(server.URL, 0, 1)
 		nlog.ConfigureLogPolicies([]string{key})

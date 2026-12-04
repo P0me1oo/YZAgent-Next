@@ -31,7 +31,7 @@ func TestTLSHandshakeFallsBackToHTTPAPIsForCleartextWebSocket(t *testing.T) {
 
 func TestHTTPConfirmationDoesNotDisableHTTPSCertificateValidation(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"log_policy":{"version":1,"disabled":false}}`))
+		_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":1,"revision":1,"enabled":false}}`))
 	})
 	tlsServer := httptest.NewTLSServer(handler)
 	defer tlsServer.Close()

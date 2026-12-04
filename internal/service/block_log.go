@@ -4,12 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/controlplane"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
+	"github.com/P0me1oo/YZ-Agent/internal/privacy"
 )
 
 func (s *Service) blockLogPath() string {
@@ -17,7 +17,7 @@ func (s *Service) blockLogPath() string {
 		return ""
 	}
 	identity := fmt.Sprintf("%s|machine=%d|node=%d", strings.TrimRight(strings.TrimSpace(s.cfg.Panel.URL), "/"), s.cfg.Panel.MachineID, s.cfg.Panel.NodeID)
-	return filepath.Join(s.cfg.Kernel.ConfigDir, fmt.Sprintf("pending-block-%x.json", sha256.Sum256([]byte(identity))))
+	return privacy.StatePath(s.cfg.Kernel.ConfigDir, privacy.PendingState, fmt.Sprintf("block-%x.json", sha256.Sum256([]byte(identity))))
 }
 
 func (s *Service) initializeBlockLog() {

@@ -25,7 +25,7 @@ func (s *Service) autoSpeedPath() string {
 	if s.pendingStore == nil {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(s.pendingStore.path), "auto-speed-"+filepath.Base(s.pendingStore.path))
+	return privacy.StatePath(filepath.Dir(s.pendingStore.path), privacy.AutoSpeedState, filepath.Base(s.pendingStore.path))
 }
 func (s *Service) updateAutoSpeed(now time.Time) {
 	if s.autoSpeed.rules == nil {

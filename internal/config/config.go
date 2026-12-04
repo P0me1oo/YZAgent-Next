@@ -25,6 +25,7 @@ type Config struct {
 	privateOwner    string
 	privateState    *privacy.State
 	logState        *privacy.State
+	logPolicyKnown  bool
 	logPrivate      bool
 	Protected       string  `yaml:"protected,omitempty"`
 	PrivacyDefaults *Config `yaml:"privacy_defaults,omitempty"`
@@ -246,9 +247,9 @@ type PanelConfig struct {
 }
 
 type NodeConfig struct {
-	PushInterval         int `yaml:"push_interval"`
-	PullInterval         int `yaml:"pull_interval"`
-	TrackInterval        int `yaml:"track_interval"`         // sec, default 10
+	PushInterval  int `yaml:"push_interval"`
+	PullInterval  int `yaml:"pull_interval"`
+	TrackInterval int `yaml:"track_interval"` // sec, default 10
 }
 
 // WSConfig holds WebSocket client tuning options.

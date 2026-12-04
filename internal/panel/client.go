@@ -28,6 +28,7 @@ type Client struct {
 	scopedAccounting atomic.Bool
 	onBindingDeleted func(binding.Confirmation)
 
+	httpConfirmedURL       string
 	baseURL                string
 	token                  string
 	nodeID                 int
@@ -56,11 +57,12 @@ type Client struct {
 // NewClient creates a new panel API client.
 func NewClient(cfg config.PanelConfig) *Client {
 	return &Client{
-		baseURL:       strings.TrimRight(cfg.URL, "/"),
-		token:         cfg.Token,
-		nodeID:        cfg.NodeID,
-		machineID:     cfg.MachineID,
-		snapshotSlots: make(chan struct{}, 1),
+		baseURL:          strings.TrimRight(cfg.URL, "/"),
+		httpConfirmedURL: cfg.HTTPConfirmedURL,
+		token:            cfg.Token,
+		nodeID:           cfg.NodeID,
+		machineID:        cfg.MachineID,
+		snapshotSlots:    make(chan struct{}, 1),
 		httpClient: &http.Client{
 			Timeout:       30 * time.Second,
 			CheckRedirect: sameOriginRedirect,
@@ -86,6 +88,7 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 func (c *Client) ForNode(nodeID int) *Client {
 	return &Client{
 		baseURL:              c.baseURL,
+		httpConfirmedURL:     c.httpConfirmedURL,
 		token:                c.token,
 		nodeID:               nodeID,
 		machineID:            c.machineID,
@@ -150,7 +153,7 @@ func (c *Client) HandshakeContext(ctx context.Context) (*HandshakeResponse, erro
 			nlog.Core().Warn("面板返回的 WebSocket 地址无效，继续使用 HTTP 接口")
 		}
 	}
-	c.applyLogPolicy(hs.LogPolicy)
+	c.applyPrivacy(hs.Privacy)
 	c.applyHostMonitoring(hs.HostMonitoring)
 	c.realtime.enabled.Store(hs.Realtime.Version == 1 && hs.Realtime.TrafficAck)
 	c.blockLog.Store(hs.BlockLog.Version == 1)
@@ -259,7 +262,7 @@ func (c *Client) GetMachineNodesContext(ctx context.Context) (*MachineNodesRespo
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, fmt.Errorf("decode machine nodes: %w", err)
 	}
-	c.applyLogPolicy(out.LogPolicy)
+	c.applyPrivacy(out.Privacy)
 	c.applyHostMonitoring(out.HostMonitoring)
 	return &out, nil
 }
