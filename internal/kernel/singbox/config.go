@@ -15,7 +15,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
-	"github.com/go-viper/mapstructure/v2"
 )
 
 // M is a shorthand for building JSON-like maps
@@ -1046,27 +1045,24 @@ func buildRealityConfig(nc *model.NodeSpec) M {
 	}
 
 	reality := M{"enabled": true}
-	var settings struct {
-		PrivateKey string `mapstructure:"private_key"`
-		ShortID    any    `mapstructure:"short_id"`
-		Dest       string `mapstructure:"dest"`
-		ServerName string `mapstructure:"server_name"`
-		ServerPort int    `mapstructure:"server_port"`
+	privateKey, _ := nc.TLSSettings["private_key"].(string)
+	dest, _ := nc.TLSSettings["dest"].(string)
+	serverName, _ := nc.TLSSettings["server_name"].(string)
+	var serverPort int
+	switch p := nc.TLSSettings["server_port"].(type) {
+	case int:
+		serverPort = p
+	case float64:
+		serverPort = int(p)
+	case string:
+		serverPort, _ = strconv.Atoi(p)
 	}
 
-	decoderConfig := &mapstructure.DecoderConfig{
-		Metadata:         nil,
-		Result:           &settings,
-		WeaklyTypedInput: true,
-	}
-	decoder, _ := mapstructure.NewDecoder(decoderConfig)
-	_ = decoder.Decode(nc.TLSSettings)
-
-	if settings.PrivateKey != "" {
-		reality["private_key"] = settings.PrivateKey
+	if privateKey != "" {
+		reality["private_key"] = privateKey
 	}
 
-	switch v := settings.ShortID.(type) {
+	switch v := nc.TLSSettings["short_id"].(type) {
 	case string:
 		reality["short_id"] = []string{v}
 	case []any:
@@ -1079,17 +1075,16 @@ func buildRealityConfig(nc *model.NodeSpec) M {
 		reality["short_id"] = v
 	}
 
-	dest := settings.Dest
 	if dest == "" {
-		dest = settings.ServerName
+		dest = serverName
 	}
 
-	if host, port, ok := model.RealityOrigin(dest, settings.ServerPort); ok {
+	if host, port, ok := model.RealityOrigin(dest, serverPort); ok {
 		reality["handshake"] = M{"server": host, "server_port": port}
 	}
 
-	if settings.ServerName != "" {
-		tls["server_name"] = settings.ServerName
+	if serverName != "" {
+		tls["server_name"] = serverName
 	}
 
 	tls["reality"] = reality

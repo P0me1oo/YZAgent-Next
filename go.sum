@@ -51,14 +51,8 @@ github.com/AzureAD/microsoft-authentication-library-for-go v1.4.2/go.mod h1:wP83
 github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
 github.com/BurntSushi/xgb v0.0.0-20160522181843-27f122750802/go.mod h1:IVnqGOEym/WlBOVXweHU+Q+/VP0lqqI8lqeDx9IjBqo=
 github.com/OneOfOne/xxhash v1.2.2/go.mod h1:HSdplMjZKSmBqAxg5vPj2TmRDmfkzw+cTzAElWljhcU=
-github.com/P0me1oo/YZ-Xray-core v0.0.0-20261103192507-3c480b0c0d73 h1:Udd9yk+cgTCovHKHv2Y27g6Iuu7MtNLBZlV2uswVssE=
-github.com/P0me1oo/YZ-Xray-core v0.0.0-20261103192507-3c480b0c0d73/go.mod h1:RQvNOy1SS1Z8QWpg2DeAcwohmUmgjKgRRQtmwbhxxKQ=
 github.com/P0me1oo/YZ-Xray-core v0.0.0-20261116081756-36f4516090e3 h1:mgMjDxgmEVcMw6Jg/96l9EHWWwla9elWSdzQ5EcCLB4=
 github.com/P0me1oo/YZ-Xray-core v0.0.0-20261116081756-36f4516090e3/go.mod h1:RQvNOy1SS1Z8QWpg2DeAcwohmUmgjKgRRQtmwbhxxKQ=
-github.com/P0me1oo/YZ-sing-box v1.15.1 h1:XLEYW5ubPzpqTosNERtPOs+hAQA52IaRaEh6aSAOXcM=
-github.com/P0me1oo/YZ-sing-box v1.15.1/go.mod h1:vpgy+TJBJ8svrr8l8s3W/KSukMRCKTZtnIuG0BGrorI=
-github.com/P0me1oo/YZ-sing-box v1.16.0 h1:Yi9H0sUYMKJIGxfT08DhpgffyhWp5dKM9LSpHISsn/Q=
-github.com/P0me1oo/YZ-sing-box v1.16.0/go.mod h1:vpgy+TJBJ8svrr8l8s3W/KSukMRCKTZtnIuG0BGrorI=
 github.com/P0me1oo/YZ-sing-box v1.16.1 h1:XUAinU3rF5Id/ijO5x5igaJZx/0zdO2oVnwgQVUdZ+Q=
 github.com/P0me1oo/YZ-sing-box v1.16.1/go.mod h1:vpgy+TJBJ8svrr8l8s3W/KSukMRCKTZtnIuG0BGrorI=
 github.com/PuerkitoBio/purell v1.1.0/go.mod h1:c11w/QuzBsJSee3cPx9rAFu61PvFxuPbtSwDGJws/X0=
@@ -328,8 +322,6 @@ github.com/go-sql-driver/mysql v1.5.0/go.mod h1:DCzpHaOWr8IXmIStZouvnhqoel9Qv2LB
 github.com/go-stack/stack v1.8.0/go.mod h1:v0f6uXyyMGvRgIKkXu+yp6POWl0qKG85gN/melR3HDY=
 github.com/go-swagger/go-swagger v0.24.0/go.mod h1:c9aQFJez+LeV1heNtxEclIL2XIbeS+CTKt+Bm1kuz4E=
 github.com/go-swagger/scan-repo-boundary v0.0.0-20180623220736-973b3573c013/go.mod h1:b65mBPzqzZWxOZGxSWrqs4GInLIn+u99Q9q7p+GKni0=
-github.com/go-viper/mapstructure/v2 v2.5.0 h1:vM5IJoUAy3d7zRSVtIwQgBj7BiWtMPfmPEgAXnvj1Ro=
-github.com/go-viper/mapstructure/v2 v2.5.0/go.mod h1:oJDH3BJKyqBA2TXFhDsKDGDTlndYOZ6rGS0BRZIxGhM=
 github.com/go4org/hashtriemap v0.0.0-20251130024219-545ba229f689 h1:0psnKZ+N2IP43/SZC8SKx6OpFJwLmQb9m9QyV9BC2f8=
 github.com/go4org/hashtriemap v0.0.0-20251130024219-545ba229f689/go.mod h1:OGmRfY/9QEK2P5zCRtmqfbCF283xPkU2dvVA4MvbvpI=
 github.com/gobuffalo/attrs v0.0.0-20190224210810-a9411de4debd/go.mod h1:4duuawTqi2wkkpB4ePgWMaai6/Kc6WEz83bhFwpHzj0=
