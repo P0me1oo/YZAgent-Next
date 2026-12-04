@@ -1,0 +1,205 @@
+{
+  "product": "agent",
+  "version_file": "Makefile",
+  "version_pattern": "^VERSION \\?= (v[^\\s]+)",
+  "build_inputs": [
+    "cmd/",
+    "internal/",
+    "go.mod",
+    "go.sum",
+    "compat/",
+    "Makefile",
+    "install.sh",
+    "installer.go"
+  ],
+  "checks": [
+    {
+      "id": "go-main",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "compat/",
+        "tests/",
+        "Makefile",
+        "installer.go",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 25
+    },
+    {
+      "id": "go-singbox",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "compat/",
+        "tests/",
+        "Makefile",
+        "installer.go",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 25
+    },
+    {
+      "id": "go-xray",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "compat/",
+        "tests/",
+        "Makefile",
+        "installer.go",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 15
+    },
+    {
+      "id": "compat",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "compat/",
+        "tests/",
+        "Makefile",
+        "installer.go",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 15
+    },
+    {
+      "id": "installer",
+      "inputs": [
+        "install.sh",
+        "tests/",
+        "Makefile"
+      ],
+      "go": false,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 10
+    },
+    {
+      "id": "mihomo",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "compat/",
+        "tests/",
+        "Makefile",
+        "installer.go",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 10
+    },
+    {
+      "id": "firewall-ufw-iptables",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "compat/",
+        "tests/",
+        "Makefile",
+        "scripts/",
+        "installer.go",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 15
+    },
+    {
+      "id": "firewall-ufw-nftables",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "compat/",
+        "tests/",
+        "Makefile",
+        "scripts/",
+        "installer.go",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 15
+    },
+    {
+      "id": "firewall-firewalld-iptables",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "compat/",
+        "tests/",
+        "Makefile",
+        "scripts/",
+        "installer.go",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 15
+    },
+    {
+      "id": "firewall-firewalld-nftables",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "compat/",
+        "tests/",
+        "Makefile",
+        "scripts/",
+        "installer.go",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 15
+    }
+  ]
+}

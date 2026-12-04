@@ -1,5 +1,7 @@
 # YZAgent-Next
 
+验证、结果复用与发布步骤见[发布流程](docs/ci-release.md)。
+
 本地配置与日志加密、恢复和查看命令见[隐私保护](docs/log-privacy.md)。
 
 当前源码版本 v5.0.0，配套 Next 0.63.0。版本更新日志见 [CHANGELOG.md](CHANGELOG.md)。
