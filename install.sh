@@ -55,7 +55,8 @@ DEFAULT_LOG_LEVEL="info"
 DEFAULT_KERNEL_LOG_LEVEL="warn"
 DEFAULT_DOWNLOAD_BASE="https://github.com/P0me1oo/YZAgent-Next/releases"
 GITHUB_PROXY=""
-CHECKSUMS_UNAVAILABLE=0
+# 官方发布签名公钥（Ed25519 PKIX PEM 格式），发布前通过 .github/ci/release.py --set-public-key 写入。
+RELEASE_PUBLIC_KEY_PEM=""
 LATEST_RELEASE_URL=""
 
 ACTION="${DEFAULT_ACTION}"
@@ -945,8 +946,9 @@ has_ca_certificates() {
 missing_dependency_packages() {
     command -v curl >/dev/null 2>&1 || printf 'curl\n'
     has_ca_certificates || printf 'ca-certificates\n'
+    command -v openssl >/dev/null 2>&1 || printf 'openssl\n'
     local tool needs_coreutils=0
-    for tool in stat mktemp install realpath sha256sum sort mv cp ln; do
+    for tool in stat mktemp install realpath sha256sum base64 sort mv cp ln; do
         if ! command -v "$tool" >/dev/null 2>&1; then needs_coreutils=1; break; fi
     done
     # 目录迁移使用 mv -T，不能仅凭存在 BusyBox 同名命令就跳过 coreutils。
@@ -1084,9 +1086,9 @@ normalize_github_proxy() {
     value="${value%"${value##*[![:space:]]}"}"
     if [ -z "$value" ]; then printf ''; return 0; fi
     while [[ "$value" = */ ]]; do value="${value%/}"; done
-    local pattern='^https?://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._~-]+)(:([0-9]{1,5}))?(/[A-Za-z0-9/._~-]*)?$'
+    local pattern='^https://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._~-]+)(:([0-9]{1,5}))?(/[A-Za-z0-9/._~-]*)?$'
     if [ "${#value}" -gt 2048 ] || ! [[ "$value" =~ $pattern ]]; then
-        log_error "GitHub 代理地址无效，请填写 HTTP 或 HTTPS 地址；不支持账号密码、查询参数或片段" >&2
+        log_error "GitHub 代理地址无效，仅支持填写 HTTPS 地址（https://）；不支持 HTTP、账号密码、查询参数或片段" >&2
         return 1
     fi
     port="${BASH_REMATCH[3]}"
@@ -1140,15 +1142,25 @@ query_latest_release() {
 }
 
 download_release_file() {
-    local url="$1" destination="$2" status source
+    local url="$1" destination="$2" status source max_size=536870912
     local curl_options=(-q -fSL)
-    if [[ "$url" = */SHA256SUMS ]] || [ ! -t 2 ]; then curl_options+=(-s); fi
+    if [[ "$url" = */SHA256SUMS || "$url" = */SHA256SUMS.sig ]] || [ ! -t 2 ]; then curl_options+=(-s); fi
+    if [[ "$url" = */SHA256SUMS ]]; then max_size=1048576; elif [[ "$url" = */SHA256SUMS.sig ]]; then max_size=4096; fi
     source=$(github_download_url "$url")
-    if curl "${curl_options[@]}" --connect-timeout 10 --max-time 120 --max-filesize 536870912 "$source" -o "$destination.part"; then
+    if curl "${curl_options[@]}" --connect-timeout 10 --max-time 120 --max-filesize "$max_size" "$source" -o "$destination.part"; then
         if [[ "$url" = */SHA256SUMS ]] && ! grep -Eq '^[[:xdigit:]]{64}[[:blank:]]+\*?[^[:space:]]' "$destination.part"; then
             rm -f "$destination.part"
-            log_warn "$(github_source)：未返回有效的发布校验清单" >&2
-            return 69
+            log_error "$(github_source)：未返回有效的发布校验清单" >&2
+            return 65
+        fi
+        if [[ "$url" = */SHA256SUMS.sig ]]; then
+            local sig_compact
+            sig_compact=$(tr -d '[:space:]' < "$destination.part")
+            if [ -z "$sig_compact" ] || ! [[ "$sig_compact" =~ ^[A-Za-z0-9+/=]+$ ]]; then
+                rm -f "$destination.part"
+                log_error "$(github_source)：未返回有效的发布签名文件" >&2
+                return 65
+            fi
         fi
         if ! mv "$destination.part" "$destination"; then
             rm -f "$destination.part"
@@ -1161,7 +1173,6 @@ download_release_file() {
     fi
     rm -f "$destination.part"
     log_github_failure "下载 ${url##*/}" "$status"
-    if [ "$status" -ne 23 ] && [[ "$url" = */SHA256SUMS ]]; then return 69; fi
     return "$status"
 }
 
@@ -1174,37 +1185,71 @@ resolve_download_url() {
     fi
 }
 
+verify_release_signature() {
+    local checksums="$1" signature="$2"
+    if [ -z "${RELEASE_PUBLIC_KEY_PEM//[[:space:]]/}" ]; then
+        log_error "尚未配置官方发布签名公钥，已停止在线安装或升级" >&2
+        return 1
+    fi
+    local pub_file="$TMP_DIR/release-public.pem" sig_bin="$TMP_DIR/SHA256SUMS.sig.bin"
+    printf '%s\n' "$RELEASE_PUBLIC_KEY_PEM" > "$pub_file"
+    if ! tr -d '[:space:]' < "$signature" | base64 -d > "$sig_bin" 2>/dev/null ||
+       [ "$(wc -c < "$sig_bin" | tr -d '[:space:]')" != "64" ]; then
+        rm -f "$pub_file" "$sig_bin"
+        log_error "发布签名文件格式无效：${signature}" >&2
+        return 1
+    fi
+    if ! openssl pkeyutl -verify -pubin -inkey "$pub_file" -rawin -in "$checksums" -sigfile "$sig_bin" >/dev/null 2>&1; then
+        rm -f "$pub_file" "$sig_bin"
+        log_error "发布校验清单的数字签名验证失败，文件可能被篡改或与官方公钥不匹配" >&2
+        return 1
+    fi
+    rm -f "$pub_file" "$sig_bin"
+    log_info "发布校验清单数字签名验证通过"
+}
+
 download_release_checksums() {
-    [ "$CHECKSUMS_UNAVAILABLE" -eq 0 ] || return 0
-    local checksums="$TMP_DIR/SHA256SUMS"
+    local checksums="$TMP_DIR/SHA256SUMS" signature="$TMP_DIR/SHA256SUMS.sig" verified="$TMP_DIR/SHA256SUMS.verified"
     local status
-    if [ ! -f "$checksums" ]; then
+    if [ -f "$verified" ] && [ -f "$checksums" ]; then
+        return 0
+    fi
+    if [ -z "${RELEASE_PUBLIC_KEY_PEM//[[:space:]]/}" ]; then
+        log_error "尚未配置官方发布签名公钥，已停止在线安装或升级" >&2
+        return 1
+    fi
+    if [ ! -f "$checksums" ] || [ ! -f "$signature" ]; then
         if [ "$RELEASE_VERSION" = latest ]; then
             query_latest_release || return 1
             RELEASE_VERSION="${LATEST_RELEASE_URL##*/}"
             [[ "$LATEST_RELEASE_URL" = */tag/* ]] && upgrade_version_key "$RELEASE_VERSION" >/dev/null || return 1
         fi
+    fi
+    if [ ! -f "$checksums" ]; then
         resolve_download_url "SHA256SUMS"
         log_step "下载发布校验清单：${DOWNLOAD_URL}"
-        if download_release_file "$DOWNLOAD_URL" "$checksums"; then
-            return 0
-        else
+        if ! download_release_file "$DOWNLOAD_URL" "$checksums"; then
             status=$?
+            log_error "无法获取发布校验清单，已中止安装或升级：${DOWNLOAD_URL}" >&2
+            return "$status"
         fi
-        if [ "$status" -eq 69 ]; then
-            CHECKSUMS_UNAVAILABLE=1
-            log_warn "当前下载来源无法获取校验清单，跳过 SHA-256 校验并继续安装或升级。" >&2
-            return 0
-        fi
-        log_error "无法保存发布校验清单：${DOWNLOAD_URL}"
-        return "$status"
     fi
+    if [ ! -f "$signature" ]; then
+        resolve_download_url "SHA256SUMS.sig"
+        log_step "下载发布签名文件：${DOWNLOAD_URL}"
+        if ! download_release_file "$DOWNLOAD_URL" "$signature"; then
+            status=$?
+            log_error "无法获取发布签名文件，已中止安装或升级：${DOWNLOAD_URL}" >&2
+            return "$status"
+        fi
+    fi
+    verify_release_signature "$checksums" "$signature" || return 1
+    : > "$verified"
 }
 
 verify_release_checksum() {
     local file="$1" artifact="$2" checksums="$TMP_DIR/SHA256SUMS"
     download_release_checksums || return $?
-    [ "$CHECKSUMS_UNAVAILABLE" -eq 0 ] || return 0
     local expected
     local actual
     expected=$(awk -v name="$artifact" '$2 == name || $2 == "*" name { print $1; exit }' "$checksums")
@@ -1252,9 +1297,7 @@ stage_binary() {
         local artifact="" name downloaded=0
         local candidates=()
         for name in yz-agent agent xboard-node; do
-            if [ "$CHECKSUMS_UNAVAILABLE" -eq 1 ]; then
-                candidates+=("$name-linux-$ARCH")
-            elif awk -v name="$name-linux-$ARCH" '$2 == name || $2 == "*" name { found=1 } END { exit !found }' "$TMP_DIR/SHA256SUMS"; then
+            if awk -v name="$name-linux-$ARCH" '$2 == name || $2 == "*" name { found=1 } END { exit !found }' "$TMP_DIR/SHA256SUMS"; then
                 artifact="$name-linux-$ARCH"
                 candidates+=("$artifact")
                 break

@@ -602,6 +602,10 @@ func runUpgradeWithResult(args []string, result func(string)) error {
 			fmt.Printf("Downloading %s...\n", url)
 			return downloader.downloadChecksums(url, destination)
 		},
+		downloadSignature: func(url, destination string) error {
+			fmt.Printf("Downloading %s...\n", url)
+			return downloader.downloadSignature(url, destination)
+		},
 		run: func(file string, args ...string) ([]byte, error) {
 			return exec.Command(file, args...).CombinedOutput()
 		},

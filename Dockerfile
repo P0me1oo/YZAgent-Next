@@ -5,6 +5,7 @@ ARG TARGETOS
 ARG TARGETARCH
 ARG NODE_VERSION
 ARG SOURCE_COMMIT
+ARG RELEASE_PUBLIC_KEY=""
 
 RUN apk add --no-cache git
 
@@ -24,7 +25,8 @@ RUN test -n "$NODE_VERSION" && \
     CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
     go build -mod=readonly -trimpath -buildvcs=true -ldflags "-s -w \
     -X main.version=$NODE_VERSION -X main.commit=$SOURCE_COMMIT \
-    -X main.buildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    -X main.buildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
+    -X github.com/P0me1oo/YZ-Agent/internal/agentcli.releasePublicKeyPEM=$RELEASE_PUBLIC_KEY" \
     -tags "with_quic with_utls with_wireguard with_gvisor with_acme with_clash_api" \
     -o /out/yz-agent ./cmd/yz-agent && \
     go version -m /out/yz-agent | grep -F 'vcs.modified=false'

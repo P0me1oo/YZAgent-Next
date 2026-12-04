@@ -13,6 +13,9 @@ type upgradeOperations struct {
 	download func(string, string) error
 	// downloadChecksums 下载校验文件；为空时使用 download。
 	downloadChecksums func(string, string) error
+	// downloadSignature 下载签名文件；为空时使用 download。
+	downloadSignature func(string, string) error
+	publicKey         string
 	run               func(string, ...string) ([]byte, error)
 	restart           func() error
 	rename            func(string, string) error
@@ -44,29 +47,44 @@ func upgradeBinaries(paths installPaths, release string, ops upgradeOperations) 
 		}
 	}()
 
+	pubKey := ops.publicKey
+	if pubKey == "" {
+		pubKey = releasePublicKeyPEM
+	}
+	if _, err := parseReleasePublicKey(pubKey); err != nil {
+		return "", err
+	}
+
 	checksumsPath := filepath.Join(stage, "SHA256SUMS")
+	signaturePath := filepath.Join(stage, "SHA256SUMS.sig")
 	downloadChecksums := ops.downloadChecksums
 	if downloadChecksums == nil {
 		downloadChecksums = ops.download
 	}
-	checksumErr := downloadChecksums(resolveDownloadURL("SHA256SUMS", release), checksumsPath)
-	skipChecksums := errors.Is(checksumErr, errReleaseChecksumsUnavailable)
-	var checksums []byte
-	nodeArtifact := "yz-agent-linux-" + runtime.GOARCH
-	if skipChecksums {
-		fmt.Printf("警告：%v；跳过 SHA-256 校验并继续升级。\n", checksumErr)
-	} else {
-		if checksumErr != nil {
-			return "", fmt.Errorf("download release checksums: %w", checksumErr)
-		}
-		checksums, err = os.ReadFile(checksumsPath)
-		if err != nil {
-			return "", fmt.Errorf("read release checksums: %w", err)
-		}
-		nodeArtifact, err = releaseNodeArtifact(checksums, runtime.GOARCH)
-		if err != nil {
-			return "", err
-		}
+	downloadSignature := ops.downloadSignature
+	if downloadSignature == nil {
+		downloadSignature = ops.download
+	}
+	if err := downloadChecksums(resolveDownloadURL("SHA256SUMS", release), checksumsPath); err != nil {
+		return "", fmt.Errorf("download release checksums: %w", err)
+	}
+	if err := downloadSignature(resolveDownloadURL("SHA256SUMS.sig", release), signaturePath); err != nil {
+		return "", fmt.Errorf("download release signature: %w", err)
+	}
+	checksums, err := os.ReadFile(checksumsPath)
+	if err != nil {
+		return "", fmt.Errorf("read release checksums: %w", err)
+	}
+	signature, err := os.ReadFile(signaturePath)
+	if err != nil {
+		return "", fmt.Errorf("read release signature: %w", err)
+	}
+	if err := verifyReleaseSignature(checksums, signature, pubKey); err != nil {
+		return "", err
+	}
+	nodeArtifact, err := releaseNodeArtifact(checksums, runtime.GOARCH)
+	if err != nil {
+		return "", err
 	}
 	nodeName := strings.TrimSuffix(nodeArtifact, "-linux-"+runtime.GOARCH)
 	files := []upgradeFile{
@@ -77,25 +95,11 @@ func upgradeBinaries(paths installPaths, release string, ops upgradeOperations) 
 	for i := range files {
 		name := filepath.Base(files[i].staged)
 		artifact := fmt.Sprintf("%s-linux-%s", name, runtime.GOARCH)
-		candidates := []string{artifact}
-		if skipChecksums && i == 0 {
-			candidates = []string{"yz-agent-linux-" + runtime.GOARCH, "agent-linux-" + runtime.GOARCH, "xboard-node-linux-" + runtime.GOARCH}
+		if err := ops.download(resolveDownloadURL(artifact, release), files[i].staged); err != nil {
+			return "", fmt.Errorf("download %s: %w", name, err)
 		}
-		var downloadErr error
-		for _, candidate := range candidates {
-			downloadErr = ops.download(resolveDownloadURL(candidate, release), files[i].staged)
-			if downloadErr == nil {
-				artifact = candidate
-				break
-			}
-		}
-		if downloadErr != nil {
-			return "", fmt.Errorf("download %s: %w", name, downloadErr)
-		}
-		if !skipChecksums {
-			if err := verifyReleaseChecksum(files[i].staged, artifact, checksums); err != nil {
-				return "", err
-			}
+		if err := verifyReleaseChecksum(files[i].staged, artifact, checksums); err != nil {
+			return "", err
 		}
 		if err := os.Chmod(files[i].staged, 0o755); err != nil {
 			return "", fmt.Errorf("chmod %s: %w", name, err)

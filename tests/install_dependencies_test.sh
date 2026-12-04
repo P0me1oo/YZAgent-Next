@@ -19,9 +19,13 @@ missing_tool='' has_ca=1 has_gnu_mv=1
 [ -z "$(missing_dependency_packages)" ]
 missing_tool=curl
 [ "$(missing_dependency_packages)" = curl ]
+missing_tool=openssl
+[ "$(missing_dependency_packages)" = openssl ]
 missing_tool=wget
 [ -z "$(missing_dependency_packages)" ]
 missing_tool=realpath
+[ "$(missing_dependency_packages)" = coreutils ]
+missing_tool=base64
 [ "$(missing_dependency_packages)" = coreutils ]
 missing_tool='' has_gnu_mv=0
 [ "$(missing_dependency_packages)" = coreutils ]

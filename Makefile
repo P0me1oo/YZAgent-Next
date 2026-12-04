@@ -2,7 +2,7 @@ VERSION ?= v5.0.0
 TEST_EXEC ?=
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 COMMIT := $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
-LDFLAGS := -s -w -X main.version=$(VERSION) -X main.buildTime=$(BUILD_TIME) -X main.commit=$(COMMIT)
+LDFLAGS := -s -w -X main.version=$(VERSION) -X main.buildTime=$(BUILD_TIME) -X main.commit=$(COMMIT)$(if $(RELEASE_PUBLIC_KEY), -X github.com/P0me1oo/YZ-Agent/internal/agentcli.releasePublicKeyPEM=$(RELEASE_PUBLIC_KEY))
 BUILD_FLAGS := -mod=readonly -trimpath -buildvcs=true
 BUILD_TAGS := with_quic with_utls with_wireguard with_gvisor with_acme with_clash_api
 

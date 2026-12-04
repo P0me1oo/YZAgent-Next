@@ -1,7 +1,12 @@
 package agentcli
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +18,23 @@ import (
 	"testing"
 )
 
+func testReleaseKeypair(t *testing.T, seedByte byte) (string, ed25519.PrivateKey) {
+	t.Helper()
+	seed := bytes.Repeat([]byte{seedByte}, ed25519.SeedSize)
+	priv := ed25519.NewKeyFromSeed(seed)
+	der, err := x509.MarshalPKIXPublicKey(priv.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	return pubPEM, priv
+}
+
+func signTestChecksums(priv ed25519.PrivateKey, checksums string) []byte {
+	sig := ed25519.Sign(priv, []byte(checksums))
+	return []byte(base64.StdEncoding.EncodeToString(sig) + "\n")
+}
+
 func upgradeFixture(t *testing.T) (installPaths, upgradeOperations) {
 	t.Helper()
 	paths := installPaths{binDir: t.TempDir()}
@@ -21,15 +43,20 @@ func upgradeFixture(t *testing.T) (installPaths, upgradeOperations) {
 			t.Fatal(err)
 		}
 	}
+	pubPEM, priv := testReleaseKeypair(t, 0x42)
 	checksums := fmt.Sprintf("%x  xboard-node-linux-%s\n%x  xbctl-linux-%s\n",
 		sha256.Sum256([]byte("new-xboard-node")), runtime.GOARCH,
 		sha256.Sum256([]byte("new-xbctl")), runtime.GOARCH)
+	signature := signTestChecksums(priv, checksums)
 	ops := upgradeOperations{
+		publicKey: pubPEM,
 		download: func(url, destination string) error {
 			var data []byte
 			switch path.Base(url) {
 			case "SHA256SUMS":
 				data = []byte(checksums)
+			case "SHA256SUMS.sig":
+				data = signature
 			case "xboard-node-linux-" + runtime.GOARCH:
 				data = []byte("new-xboard-node")
 			case "xbctl-linux-" + runtime.GOARCH:
@@ -70,11 +97,18 @@ func TestUpgradeDelegatesNameMigrationBeforeReplacingFiles(t *testing.T) {
 
 func TestUpgradePrefersCanonicalArtifactAndDownloadsOnce(t *testing.T) {
 	paths, ops := upgradeFixture(t)
+	pubPEM, priv := testReleaseKeypair(t, 0x42)
+	ops.publicKey = pubPEM
 	artifact := "yz-agent-linux-" + runtime.GOARCH
+	checksums := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte("new-yz-agent")), artifact)
+	signature := signTestChecksums(priv, checksums)
 	downloads := 0
 	ops.download = func(url, destination string) error {
-		if path.Base(url) == "SHA256SUMS" {
-			return os.WriteFile(destination, []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte("new-yz-agent")), artifact)), 0o600)
+		switch path.Base(url) {
+		case "SHA256SUMS":
+			return os.WriteFile(destination, []byte(checksums), 0o600)
+		case "SHA256SUMS.sig":
+			return os.WriteFile(destination, signature, 0o600)
 		}
 		if path.Base(url) != artifact {
 			t.Fatalf("新版不应下载历史附件: %s", path.Base(url))
@@ -212,7 +246,7 @@ func TestUpgradeUsesTwoCopiesAndSupportsRepeatedCalls(t *testing.T) {
 
 func TestUpgradeCleansInterruptedDownloads(t *testing.T) {
 	t.Parallel()
-	for _, artifact := range []string{"SHA256SUMS", "xboard-node-linux-" + runtime.GOARCH, "xbctl-linux-" + runtime.GOARCH} {
+	for _, artifact := range []string{"SHA256SUMS", "SHA256SUMS.sig", "xboard-node-linux-" + runtime.GOARCH, "xbctl-linux-" + runtime.GOARCH} {
 		t.Run(artifact, func(t *testing.T) {
 			paths, ops := upgradeFixture(t)
 			legacy := filepath.Join(paths.binDir, ".xboard-node.new")
@@ -330,8 +364,8 @@ func TestUpgradePreservesBackupWhenRollbackFails(t *testing.T) {
 	requireFileContents(t, paths.cli(), "old-xbctl")
 }
 
-// 无论直连还是镜像，必须先取得校验清单，随后才能下载和核验程序。
-func TestUpgradeDownloadsChecksumsBeforeBinaries(t *testing.T) {
+// 无论直连还是镜像，必须先取得校验清单和官方签名并验签通过，随后才能下载和核验程序。
+func TestUpgradeDownloadsChecksumsAndSignatureBeforeBinaries(t *testing.T) {
 	paths, ops := upgradeFixture(t)
 	ops.run = func(string, ...string) ([]byte, error) { return []byte("xboard-node v1.20.0"), nil }
 	download := ops.download
@@ -340,9 +374,13 @@ func TestUpgradeDownloadsChecksumsBeforeBinaries(t *testing.T) {
 		requested = append(requested, path.Base(url))
 		return download(url, destination)
 	}
+	ops.downloadSignature = func(url, destination string) error {
+		requested = append(requested, path.Base(url))
+		return download(url, destination)
+	}
 	ops.download = func(url, destination string) error {
-		if len(requested) == 0 || requested[0] != "SHA256SUMS" {
-			t.Fatal("程序下载前必须先取得校验清单")
+		if len(requested) < 2 || requested[0] != "SHA256SUMS" || requested[1] != "SHA256SUMS.sig" {
+			t.Fatalf("程序下载前必须先取得校验清单与数字签名，实际顺序=%v", requested)
 		}
 		requested = append(requested, path.Base(url))
 		return download(url, destination)
@@ -350,32 +388,48 @@ func TestUpgradeDownloadsChecksumsBeforeBinaries(t *testing.T) {
 	if _, err := upgradeBinaries(paths, "v1.20.0", ops); err != nil {
 		t.Fatal(err)
 	}
-	if len(requested) != 3 || requested[0] != "SHA256SUMS" {
+	if len(requested) != 4 || requested[0] != "SHA256SUMS" || requested[1] != "SHA256SUMS.sig" {
 		t.Fatalf("下载顺序=%v", requested)
 	}
 }
 
-func TestUpgradeContinuesWhenAllChecksumSourcesAreUnavailable(t *testing.T) {
-	for _, unified := range []bool{false, true} {
-		t.Run(fmt.Sprint(unified), func(t *testing.T) {
+func TestUpgradeAbortsWhenChecksumsOrSignatureInvalid(t *testing.T) {
+	wrongPub, _ := testReleaseKeypair(t, 0x99)
+	for _, tc := range []string{"missing-checksums", "missing-signature", "tampered-signature", "wrong-public-key", "empty-public-key"} {
+		t.Run(tc, func(t *testing.T) {
 			paths, ops := upgradeFixture(t)
-			ops.downloadChecksums = func(string, string) error { return errReleaseChecksumsUnavailable }
-			ops.run = func(string, ...string) ([]byte, error) { return []byte("xboard-node v2.18.0"), nil }
-			if unified {
-				ops.run = func(string, ...string) ([]byte, error) { return []byte("yz-agent v2.18.0 (test build)"), nil }
-				ops.migrate = func(node, cli string) error {
-					requireFileContents(t, node, "new-xboard-node")
-					return nil
+			download := ops.download
+			switch tc {
+			case "missing-checksums":
+				ops.downloadChecksums = func(string, string) error { return errors.New("HTTP 404") }
+			case "missing-signature":
+				ops.downloadSignature = func(string, string) error { return errors.New("HTTP 404") }
+			case "tampered-signature":
+				ops.downloadSignature = func(_, destination string) error {
+					return os.WriteFile(destination, []byte(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x01}, 64))+"\n"), 0o600)
 				}
+			case "wrong-public-key":
+				ops.publicKey = wrongPub
+			case "empty-public-key":
+				if strings.TrimSpace(releasePublicKeyPEM) != "" {
+					t.Skip("releasePublicKeyPEM already embedded")
+				}
+				ops.publicKey = ""
 			}
-			if _, err := upgradeBinaries(paths, "v2.18.0", ops); err != nil {
-				t.Fatal(err)
+			ops.download = func(url, destination string) error {
+				if base := path.Base(url); base != "SHA256SUMS" && base != "SHA256SUMS.sig" {
+					t.Fatalf("清单或签名未通过校验时不能下载或执行二进制: %s", base)
+				}
+				return download(url, destination)
 			}
-			if !unified {
-				requireFileContents(t, paths.installedBinary(), "new-xboard-node")
-				requireFileContents(t, paths.cli(), "new-xbctl")
+			ops.run = func(string, ...string) ([]byte, error) {
+				t.Fatal("未通过验签时绝不能执行下载文件")
+				return nil, nil
 			}
-			requireNoUpgradeStage(t, paths)
+			if _, err := upgradeBinaries(paths, "v2.18.0", ops); err == nil {
+				t.Fatalf("预期 %s 失败并中止升级", tc)
+			}
+			requireOriginalUpgradeFiles(t, paths)
 		})
 	}
 }
@@ -390,4 +444,12 @@ func TestChecksumSaveFailureDoesNotSkipVerification(t *testing.T) {
 		t.Fatal("本地写盘失败不能当作远程清单缺失")
 	}
 	requireOriginalUpgradeFiles(t, paths)
+}
+
+func TestBase64InjectedReleasePublicKeyVerifiesUpgrade(t *testing.T) {
+	paths, ops := upgradeFixture(t)
+	ops.publicKey = base64.StdEncoding.EncodeToString([]byte(ops.publicKey))
+	if _, err := upgradeBinaries(paths, "v1.13-yz.23", ops); err != nil {
+		t.Fatalf("单行 Base64 注入公钥应通过升级签名校验: %v", err)
+	}
 }

@@ -5,8 +5,15 @@ source <(sed '/^main "$@"$/d' "$REPO_ROOT/install.sh")
 trap - EXIT ERR INT TERM
 TEST_ROOT=$(mktemp -d /tmp/yz-agent-download-proxy.XXXXXX)
 trap 'rm -rf "$TEST_ROOT"' EXIT
+
+openssl genpkey -algorithm ED25519 -out "$TEST_ROOT/test-sign.key"
+RELEASE_PUBLIC_KEY_PEM=$(openssl pkey -in "$TEST_ROOT/test-sign.key" -pubout)
 TEST_CHECKSUM="$(printf complete | sha256sum | awk '{print $1}')  yz-agent-linux-amd64"
-DOWNLOAD_STATUS=0 INVALID_CHECKSUM=0
+printf '%s\n' "$TEST_CHECKSUM" > "$TEST_ROOT/fixture.sums"
+openssl pkeyutl -sign -inkey "$TEST_ROOT/test-sign.key" -rawin -in "$TEST_ROOT/fixture.sums" | base64 -w0 > "$TEST_ROOT/fixture.sig"
+TEST_SIGNATURE="$(cat "$TEST_ROOT/fixture.sig")"
+
+DOWNLOAD_STATUS=0 INVALID_CHECKSUM=0 INVALID_SIGNATURE=0 TAMPERED_SIGNATURE=0
 curl() {
     local url="" output="" format=""
     while [ "$#" -gt 0 ]; do
@@ -28,6 +35,14 @@ curl() {
     if [ -n "$format" ]; then printf '%s/tag/v3.0.0' "${url%/latest}"; return 0; fi
     if [[ "$url" = */SHA256SUMS ]]; then
         if [ "$INVALID_CHECKSUM" -eq 1 ]; then printf '<html>error</html>' > "$output"; else printf '%s\n' "$TEST_CHECKSUM" > "$output"; fi
+    elif [[ "$url" = */SHA256SUMS.sig ]]; then
+        if [ "$INVALID_SIGNATURE" -eq 1 ]; then
+            printf '<html>error</html>' > "$output"
+        elif [ "$TAMPERED_SIGNATURE" -eq 1 ]; then
+            head -c 64 /dev/zero | base64 -w0 > "$output"
+        else
+            printf '%s\n' "$TEST_SIGNATURE" > "$output"
+        fi
     else
         printf complete > "$output"
     fi
@@ -38,10 +53,10 @@ for GITHUB_PROXY in '' 'https://proxy.example/gh'; do
     query_latest_release
     [[ "$LATEST_RELEASE_URL" = */tag/v3.0.0 ]]
     TMP_DIR="$TEST_ROOT" RELEASE_VERSION=v3.0.0
-    download_release_file "$DEFAULT_DOWNLOAD_BASE/download/v3.0.0/SHA256SUMS" "$TEST_ROOT/SHA256SUMS"
+    rm -f "$TEST_ROOT/SHA256SUMS" "$TEST_ROOT/SHA256SUMS.sig" "$TEST_ROOT/SHA256SUMS.verified"
     download_release_file "$DEFAULT_DOWNLOAD_BASE/download/v3.0.0/yz-agent-linux-amd64" "$TEST_ROOT/agent"
     verify_release_checksum "$TEST_ROOT/agent" yz-agent-linux-amd64
-    [ "$(wc -l < "$TEST_ROOT/requests")" -eq 3 ]
+    [ "$(wc -l < "$TEST_ROOT/requests")" -eq 4 ]
     expected="$DEFAULT_DOWNLOAD_BASE/latest"
     if [ -n "$GITHUB_PROXY" ]; then expected="$GITHUB_PROXY/$expected"; fi
     [ "$(head -1 "$TEST_ROOT/requests")" = "$expected" ]
@@ -63,23 +78,38 @@ for GITHUB_PROXY in '' 'https://proxy.example/gh'; do
     done
     DOWNLOAD_STATUS=0 INVALID_CHECKSUM=1
     status=0
-    download_release_file "$DEFAULT_DOWNLOAD_BASE/download/v3.0.0/SHA256SUMS" "$TEST_ROOT/sums" || status=$?
-    [ "$status" -eq 69 ]
+    download_release_file "$DEFAULT_DOWNLOAD_BASE/download/v3.0.0/SHA256SUMS" "$TEST_ROOT/sums" >"$TEST_ROOT/log" 2>&1 || status=$?
+    [ "$status" -eq 65 ]
     [ ! -e "$TEST_ROOT/sums.part" ]
-    INVALID_CHECKSUM=0
+    INVALID_CHECKSUM=0 INVALID_SIGNATURE=1
+    status=0
+    download_release_file "$DEFAULT_DOWNLOAD_BASE/download/v3.0.0/SHA256SUMS.sig" "$TEST_ROOT/sig" >"$TEST_ROOT/log" 2>&1 || status=$?
+    [ "$status" -eq 65 ]
+    [ ! -e "$TEST_ROOT/sig.part" ]
+    INVALID_SIGNATURE=0 TAMPERED_SIGNATURE=1
+    rm -f "$TEST_ROOT/SHA256SUMS" "$TEST_ROOT/SHA256SUMS.sig" "$TEST_ROOT/SHA256SUMS.verified"
+    if verify_release_checksum "$TEST_ROOT/agent" yz-agent-linux-amd64 >"$TEST_ROOT/log" 2>&1; then exit 1; fi
+    grep -Fq "数字签名验证失败" "$TEST_ROOT/log"
+    TAMPERED_SIGNATURE=0
+    saved_pub="$RELEASE_PUBLIC_KEY_PEM"
+    RELEASE_PUBLIC_KEY_PEM=""
+    rm -f "$TEST_ROOT/SHA256SUMS" "$TEST_ROOT/SHA256SUMS.sig" "$TEST_ROOT/SHA256SUMS.verified"
+    if verify_release_checksum "$TEST_ROOT/agent" yz-agent-linux-amd64 >"$TEST_ROOT/log" 2>&1; then exit 1; fi
+    grep -Fq "尚未配置官方发布签名公钥" "$TEST_ROOT/log"
+    RELEASE_PUBLIC_KEY_PEM="$saved_pub"
     status=0
     download_release_file "$DEFAULT_DOWNLOAD_BASE/download/v3.0.0/SHA256SUMS" "$TEST_ROOT/missing/sums" >"$TEST_ROOT/log" 2>&1 || status=$?
     [ "$status" -eq 23 ]
     grep -Fq "本地文件写入失败" "$TEST_ROOT/log"
-    rm -f "$TEST_ROOT/SHA256SUMS"
+    rm -f "$TEST_ROOT/SHA256SUMS" "$TEST_ROOT/SHA256SUMS.sig" "$TEST_ROOT/SHA256SUMS.verified"
 done
 
-for proxy in 'https://proxy.example' 'http://proxy.example:8080/gh/' 'https://[::1]:8443'; do
+for proxy in 'https://proxy.example' 'https://proxy.example:8443/gh/' 'https://[::1]:8443'; do
     parse_args --github-proxy "$proxy"
     [ "$GITHUB_PROXY" = "${proxy%/}" ]
 done
-for proxy in '///' 'https://proxy.example/path:extra' 'https://user:secret@proxy.example' 'https://proxy.example?token=secret' 'socks5://proxy.example' 'proxy.example' 'https://proxy.example:65536' 'https://proxy.example:0' 'https://proxy.example:' 'https://proxy.example/$(touch-sentinel)' $'https://proxy.example\n/path'; do
+for proxy in 'http://proxy.example:8080/gh/' 'http://proxy.example' '///' 'https://proxy.example/path:extra' 'https://user:secret@proxy.example' 'https://proxy.example?token=secret' 'socks5://proxy.example' 'proxy.example' 'https://proxy.example:65536' 'https://proxy.example:0' 'https://proxy.example:' 'https://proxy.example/$(touch-sentinel)' $'https://proxy.example\n/path'; do
     if normalize_github_proxy "$proxy" >"$TEST_ROOT/log" 2>&1; then exit 1; fi
     if grep -Fq secret "$TEST_ROOT/log"; then exit 1; fi
 done
-printf '%s\n' '下载代理验证通过：固定来源、无自动切换、失败日志、残留清理及参数校验'
+printf '%s\n' '下载代理与发布签名验证通过：仅限 HTTPS 代理、强制验签、固定来源与失败清理'

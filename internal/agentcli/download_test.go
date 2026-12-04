@@ -3,7 +3,6 @@ package agentcli
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -47,7 +46,7 @@ func TestNormalizeGitHubProxy(t *testing.T) {
 		invalid   bool
 	}{
 		{"", "", false}, {" https://proxy.example/gh/// ", "https://proxy.example/gh", false},
-		{"http://proxy.example:8080", "http://proxy.example:8080", false},
+		{"http://proxy.example:8080", "", true},
 		{"https://[::1]:8443/gh", "https://[::1]:8443/gh", false},
 		{"///", "", true}, {"https://proxy.example/path:extra", "", true}, {"proxy.example", "", true}, {"socks5://proxy.example", "", true},
 		{"https://user:secret@proxy.example", "", true}, {"https://proxy.example?token=secret", "", true},
@@ -161,8 +160,8 @@ func TestDownloadFailureDoesNotSwitchSource(t *testing.T) {
 	}
 }
 
-func TestChecksumsUnavailableAndLocalFailures(t *testing.T) {
-	for _, kind := range []string{"http", "invalid", "oversize", "network", "write"} {
+func TestChecksumsAndSignatureDownloadFailures(t *testing.T) {
+	for _, kind := range []string{"http", "invalid", "oversize", "network", "write", "sig-http", "sig-invalid", "sig-oversize"} {
 		t.Run(kind, func(t *testing.T) {
 			requests := 0
 			d := &releaseDownloader{client: &http.Client{Transport: downloadRoundTrip(func(*http.Request) (*http.Response, error) {
@@ -170,14 +169,16 @@ func TestChecksumsUnavailableAndLocalFailures(t *testing.T) {
 				switch kind {
 				case "network":
 					return nil, context.DeadlineExceeded
-				case "http":
+				case "http", "sig-http":
 					resp := downloadTestResponse("")
 					resp.StatusCode = 404
 					return resp, nil
-				case "invalid":
+				case "invalid", "sig-invalid":
 					return downloadTestResponse("<html>Unavailable</html>"), nil
 				case "oversize":
 					return downloadTestResponse(strings.Repeat("x", (1<<20)+1)), nil
+				case "sig-oversize":
+					return downloadTestResponse(strings.Repeat("A", (4<<10)+1)), nil
 				default:
 					return downloadTestResponse(testReleaseChecksums()), nil
 				}
@@ -186,12 +187,14 @@ func TestChecksumsUnavailableAndLocalFailures(t *testing.T) {
 			if kind == "write" {
 				dest = filepath.Join(dest, "missing", "sums")
 			}
-			err := d.downloadChecksums(resolveDownloadURL("SHA256SUMS", "v3.0.0"), dest)
+			var err error
+			if strings.HasPrefix(kind, "sig-") {
+				err = d.downloadSignature(resolveDownloadURL("SHA256SUMS.sig", "v3.0.0"), dest)
+			} else {
+				err = d.downloadChecksums(resolveDownloadURL("SHA256SUMS", "v3.0.0"), dest)
+			}
 			if err == nil || requests != 1 {
 				t.Fatalf("result: %v requests=%d", err, requests)
-			}
-			if errors.Is(err, errReleaseChecksumsUnavailable) != (kind != "write") {
-				t.Fatalf("wrong skip decision: %v", err)
 			}
 		})
 	}

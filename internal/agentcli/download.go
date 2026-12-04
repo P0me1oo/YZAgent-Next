@@ -18,8 +18,8 @@ import (
 )
 
 var checksumLinePattern = regexp.MustCompile(`(?m)^[a-fA-F0-9]{64}[ \t]+\*?[^\r\n]+\r?$`)
-var githubProxyCharacters = regexp.MustCompile(`^https?://(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9._~-]+)(:[0-9]{1,5})?(/[A-Za-z0-9/._~-]*)?$`)
-var errReleaseChecksumsUnavailable = errors.New("当前下载来源无法提供校验清单")
+var signatureTextPattern = regexp.MustCompile(`^[A-Za-z0-9+/=\s]+$`)
+var githubProxyCharacters = regexp.MustCompile(`^https://(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9._~-]+)(:[0-9]{1,5})?(/[A-Za-z0-9/._~-]*)?$`)
 
 type releaseDownloader struct {
 	client *http.Client
@@ -38,11 +38,10 @@ func normalizeGitHubProxy(raw string) (string, error) {
 	raw = strings.TrimRight(raw, "/")
 	u, err := url.Parse(raw)
 	if err != nil || len(raw) > 2048 || !githubProxyCharacters.MatchString(raw) {
-		return "", errors.New("GitHub 代理地址无效，请填写 HTTP 或 HTTPS 地址，可包含路径前缀")
+		return "", errors.New("GitHub 代理地址无效，仅支持 HTTPS 地址（https://），可包含路径前缀")
 	}
-	validScheme := u.Scheme == "https" || u.Scheme == "http"
-	if !validScheme || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
-		return "", errors.New("GitHub 代理地址必须包含 HTTP 或 HTTPS 协议和主机")
+	if u.Scheme != "https" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
+		return "", errors.New("GitHub 代理地址必须包含 HTTPS 协议和主机")
 	}
 	if u.Port() != "" {
 		port, err := strconv.Atoi(u.Port())
@@ -114,23 +113,45 @@ func writeReleaseData(dest string, data []byte) error {
 func (d *releaseDownloader) downloadChecksums(rawURL, dest string) error {
 	resp, err := d.client.Get(d.url(rawURL))
 	if err != nil {
-		return fmt.Errorf("%w：%w", errReleaseChecksumsUnavailable, d.failure("下载校验清单", err))
+		return d.failure("下载校验清单", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w：%w", errReleaseChecksumsUnavailable,
-			d.failure("下载校验清单", releaseHTTPError(resp.StatusCode)))
+		return d.failure("下载校验清单", releaseHTTPError(resp.StatusCode))
 	}
 	const maxChecksums = 1 << 20
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxChecksums+1))
 	if err != nil {
-		return fmt.Errorf("%w：%w", errReleaseChecksumsUnavailable, d.failure("读取校验清单", err))
+		return d.failure("读取校验清单", err)
 	}
 	if len(data) > maxChecksums || !checksumLinePattern.Match(data) {
-		return fmt.Errorf("%w：%s未返回有效清单", errReleaseChecksumsUnavailable, d.source())
+		return fmt.Errorf("下载校验清单失败（%s）：未返回有效的发布校验清单", d.source())
 	}
 	if err := writeReleaseData(dest, data); err != nil {
 		return d.failure("保存校验清单", err)
+	}
+	return nil
+}
+
+func (d *releaseDownloader) downloadSignature(rawURL, dest string) error {
+	resp, err := d.client.Get(d.url(rawURL))
+	if err != nil {
+		return d.failure("下载发布签名", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return d.failure("下载发布签名", releaseHTTPError(resp.StatusCode))
+	}
+	const maxSignature = 4 << 10
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSignature+1))
+	if err != nil {
+		return d.failure("读取发布签名", err)
+	}
+	if len(data) == 0 || len(data) > maxSignature || !signatureTextPattern.Match(data) {
+		return fmt.Errorf("下载发布签名失败（%s）：未返回有效的签名文件", d.source())
+	}
+	if err := writeReleaseData(dest, data); err != nil {
+		return d.failure("保存发布签名", err)
 	}
 	return nil
 }
@@ -148,6 +169,9 @@ func (d *releaseDownloader) latestStableRelease(ctx context.Context) (string, er
 func (d *releaseDownloader) download(rawURL, dest string) error {
 	if strings.HasSuffix(rawURL, "/SHA256SUMS") {
 		return d.downloadChecksums(rawURL, dest)
+	}
+	if strings.HasSuffix(rawURL, "/SHA256SUMS.sig") {
+		return d.downloadSignature(rawURL, dest)
 	}
 	if err := downloadFileWithClient(d.client, d.url(rawURL), dest); err != nil {
 		return d.failure("下载程序", err)
