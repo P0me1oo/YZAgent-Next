@@ -3,6 +3,7 @@ package singbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/P0me1oo/YZ-Agent/internal/accesslog"
 	blog "github.com/sagernet/sing-box/log"
@@ -35,9 +36,8 @@ const drainTimeout = 5 * time.Second
 
 // SingBox implements kernel.Kernel by embedding sing-box as a Go library.
 //
-// User operations (AddUsers/RemoveUsers/UpdateUsers) use sing-box's native
-// UpdatableInbound interface, which hot-swaps user credentials without
-// restarting listeners — zero connection disruption.
+// User operations (UpdateUsers) use sing-box's native UpdatableInbound
+// interface where supported, falling back to an instance rebuild otherwise.
 type SingBox struct {
 	blockLog *accesslog.Recorder
 	cfg      config.KernelConfig
@@ -483,8 +483,10 @@ func (s *SingBox) UpdateUsers(users []model.UserSpec) (added, removed int, err e
 	return
 }
 
-// reloadInboundsLocked hot-swaps inbound users using UpdatableInbound.
-// Must be called with s.mu held.
+var errInboundUserUpdateUnsupported = errors.New("inbound does not support user updates")
+
+// reloadInboundsLocked hot-swaps inbound users using UpdatableInbound when
+// supported, or rebuilds the instance otherwise. Must be called with s.mu held.
 func (s *SingBox) reloadInboundsLocked(users []model.UserSpec) error {
 	if err := model.ValidateRelayUsers(s.nodeConfig, users); err != nil {
 		return err
@@ -502,6 +504,10 @@ func (s *SingBox) reloadInboundsLocked(users []model.UserSpec) error {
 	if err != nil {
 		return fmt.Errorf("parse options: %w", err)
 	}
+	if supportErr := s.canHotUpdateInboundsLocked(opts); supportErr != nil {
+		s.logger().Debug("sing-box: UpdateUsers requires full rebuild", "reason", supportErr)
+		return s.startLocked(context.Background(), s.nodeConfig, users, s.tls)
+	}
 	if s.nodeConfig.IsRelayEntry() {
 		return s.reloadRelayUsersLocked(users, opts)
 	}
@@ -514,68 +520,94 @@ func (s *SingBox) reloadInboundsLocked(users []model.UserSpec) error {
 	return nil
 }
 
-func (s *SingBox) updateInboundUsersLocked(opts option.Options) error {
+type inboundUserUpdate struct {
+	tag   string
+	apply func() error
+}
+
+func (s *SingBox) canHotUpdateInboundsLocked(opts option.Options) error {
+	_, err := s.prepareInboundUserUpdatesLocked(opts)
+	return err
+}
+
+func (s *SingBox) prepareInboundUserUpdatesLocked(opts option.Options) ([]inboundUserUpdate, error) {
 	im := service.FromContext[adapter.InboundManager](s.ctx)
 	if im == nil {
-		return fmt.Errorf("inbound manager not available")
+		return nil, fmt.Errorf("inbound manager not available: %w", errInboundUserUpdateUnsupported)
 	}
-
+	updates := make([]inboundUserUpdate, 0, len(opts.Inbounds))
 	for _, inb := range opts.Inbounds {
-		tag := inb.Tag
-		if existing, ok := im.Get(tag); ok && existing.Type() == inb.Type {
-			err := fmt.Errorf("inbound %s does not support user updates", tag)
-			switch v := existing.(type) {
-			case adapter.UpdatableInbound[option.VMessUser]:
-				if opts, ok := inb.Options.(*option.VMessInboundOptions); ok {
-					err = v.UpdateUsers(opts.Users)
-				}
-			case adapter.UpdatableInbound[option.VLESSUser]:
-				if opts, ok := inb.Options.(*option.VLESSInboundOptions); ok {
-					err = v.UpdateUsers(opts.Users)
-				}
-			case adapter.UpdatableInbound[option.TrojanUser]:
-				if opts, ok := inb.Options.(*option.TrojanInboundOptions); ok {
-					err = v.UpdateUsers(opts.Users)
-				}
-			case adapter.UpdatableInbound[option.Hysteria2User]:
-				if opts, ok := inb.Options.(*option.Hysteria2InboundOptions); ok {
-					err = v.UpdateUsers(opts.Users)
-				}
-			case adapter.UpdatableShadowsocksInbound:
-				if opts, ok := inb.Options.(*option.ShadowsocksInboundOptions); ok {
-					err = v.UpdateUsersByOptions(opts.Users)
-				}
-			case adapter.UpdatableInbound[option.TUICUser]:
-				if opts, ok := inb.Options.(*option.TUICInboundOptions); ok {
-					err = v.UpdateUsers(opts.Users)
-				}
-			case adapter.UpdatableInbound[option.AnyTLSUser]:
-				if opts, ok := inb.Options.(*option.AnyTLSInboundOptions); ok {
-					err = v.UpdateUsers(opts.Users)
-				}
-			case adapter.UpdatableInbound[option.MieruUser]:
-				if opts, ok := inb.Options.(*option.MieruInboundOptions); ok {
-					err = v.UpdateUsers(opts.Users)
-				}
-			case adapter.UpdatableInbound[auth.User]:
-				switch opts := inb.Options.(type) {
-				case *option.NaiveInboundOptions:
-					err = v.UpdateUsers(opts.Users)
-				case *option.SocksInboundOptions:
-					err = v.UpdateUsers(opts.Users)
-				case *option.HTTPMixedInboundOptions:
-					err = v.UpdateUsers(opts.Users)
-				}
-			}
-			if err == nil {
-				continue
-			}
-			return fmt.Errorf("update inbound %s users: %w", tag, err)
+		existing, ok := im.Get(inb.Tag)
+		if !ok || existing.Type() != inb.Type {
+			return nil, fmt.Errorf("inbound %s not available for user updates: %w", inb.Tag, errInboundUserUpdateUnsupported)
 		}
-		return fmt.Errorf("inbound %s not available for user updates", tag)
+		apply, supported := inboundUserUpdater(existing, inb.Options)
+		if !supported {
+			return nil, fmt.Errorf("inbound %s (%s): %w", inb.Tag, inb.Type, errInboundUserUpdateUnsupported)
+		}
+		updates = append(updates, inboundUserUpdate{tag: inb.Tag, apply: apply})
 	}
+	return updates, nil
+}
 
+func (s *SingBox) updateInboundUsersLocked(opts option.Options) error {
+	updates, err := s.prepareInboundUserUpdatesLocked(opts)
+	if err != nil {
+		return err
+	}
+	for _, update := range updates {
+		if err := update.apply(); err != nil {
+			return fmt.Errorf("update inbound %s users: %w", update.tag, err)
+		}
+	}
 	return nil
+}
+
+func inboundUserUpdater(existing adapter.Inbound, inbOpts any) (func() error, bool) {
+	switch v := existing.(type) {
+	case adapter.UpdatableInbound[option.VMessUser]:
+		if opts, ok := inbOpts.(*option.VMessInboundOptions); ok {
+			return func() error { return v.UpdateUsers(opts.Users) }, true
+		}
+	case adapter.UpdatableInbound[option.VLESSUser]:
+		if opts, ok := inbOpts.(*option.VLESSInboundOptions); ok {
+			return func() error { return v.UpdateUsers(opts.Users) }, true
+		}
+	case adapter.UpdatableInbound[option.TrojanUser]:
+		if opts, ok := inbOpts.(*option.TrojanInboundOptions); ok {
+			return func() error { return v.UpdateUsers(opts.Users) }, true
+		}
+	case adapter.UpdatableInbound[option.Hysteria2User]:
+		if opts, ok := inbOpts.(*option.Hysteria2InboundOptions); ok {
+			return func() error { return v.UpdateUsers(opts.Users) }, true
+		}
+	case adapter.UpdatableShadowsocksInbound:
+		if opts, ok := inbOpts.(*option.ShadowsocksInboundOptions); ok {
+			return func() error { return v.UpdateUsersByOptions(opts.Users) }, true
+		}
+	case adapter.UpdatableInbound[option.TUICUser]:
+		if opts, ok := inbOpts.(*option.TUICInboundOptions); ok {
+			return func() error { return v.UpdateUsers(opts.Users) }, true
+		}
+	case adapter.UpdatableInbound[option.AnyTLSUser]:
+		if opts, ok := inbOpts.(*option.AnyTLSInboundOptions); ok {
+			return func() error { return v.UpdateUsers(opts.Users) }, true
+		}
+	case adapter.UpdatableInbound[option.MieruUser]:
+		if opts, ok := inbOpts.(*option.MieruInboundOptions); ok {
+			return func() error { return v.UpdateUsers(opts.Users) }, true
+		}
+	case adapter.UpdatableInbound[auth.User]:
+		switch opts := inbOpts.(type) {
+		case *option.NaiveInboundOptions:
+			return func() error { return v.UpdateUsers(opts.Users) }, true
+		case *option.SocksInboundOptions:
+			return func() error { return v.UpdateUsers(opts.Users) }, true
+		case *option.HTTPMixedInboundOptions:
+			return func() error { return v.UpdateUsers(opts.Users) }, true
+		}
+	}
+	return nil, false
 }
 
 // ─── Observability ──────────────────────────────────────────────────────────
