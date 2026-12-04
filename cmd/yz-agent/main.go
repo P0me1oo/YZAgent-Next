@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"flag"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -545,9 +547,12 @@ func applyRuntimeConfig(rt config.RuntimeConfig) {
 }
 
 // parseMemLimit converts a human-readable size string to bytes.
-// Supported suffixes: B, KiB, MiB, GiB, TiB (case-insensitive).
+// Supported suffixes: B, KB, MB, GB, TB, KiB, MiB, GiB, TiB (case-insensitive).
 func parseMemLimit(s string) (int64, error) {
 	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, fmt.Errorf("empty memory limit")
+	}
 	suffixes := []struct {
 		suffix string
 		mult   int64
@@ -556,24 +561,46 @@ func parseMemLimit(s string) (int64, error) {
 		{"GiB", 1 << 30},
 		{"MiB", 1 << 20},
 		{"KiB", 1 << 10},
+		{"TB", 1_000_000_000_000},
+		{"GB", 1_000_000_000},
+		{"MB", 1_000_000},
+		{"KB", 1_000},
 		{"B", 1},
 	}
+	mult := int64(1)
+	numStr := s
 	upper := strings.ToUpper(s)
 	for _, sf := range suffixes {
 		if strings.HasSuffix(upper, strings.ToUpper(sf.suffix)) {
-			numStr := strings.TrimSuffix(upper, strings.ToUpper(sf.suffix))
-			numStr = strings.TrimSpace(numStr)
-			var n int64
-			if _, err := fmt.Sscanf(numStr, "%d", &n); err != nil {
-				return 0, fmt.Errorf("parse number %q: %w", numStr, err)
-			}
-			return n * sf.mult, nil
+			mult = sf.mult
+			numStr = strings.TrimSpace(s[:len(s)-len(sf.suffix)])
+			break
 		}
 	}
-	// No suffix: treat as raw bytes.
-	var n int64
-	if _, err := fmt.Sscanf(s, "%d", &n); err != nil {
-		return 0, fmt.Errorf("unrecognised size format %q", s)
+	if numStr == "" {
+		return 0, fmt.Errorf("invalid memory limit %q", s)
 	}
-	return n, nil
+	digits := numStr
+	if digits[0] == '-' {
+		digits = digits[1:]
+	}
+	if digits == "" {
+		return 0, fmt.Errorf("invalid memory limit %q", s)
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 0, fmt.Errorf("invalid memory limit %q", s)
+		}
+	}
+	n, err := strconv.ParseInt(numStr, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parse memory limit %q: %w", s, err)
+	}
+	if n <= 0 {
+		return 0, fmt.Errorf("memory limit must be positive: %q", s)
+	}
+	if n > math.MaxInt64/mult {
+		return 0, fmt.Errorf("memory limit %q overflows int64", s)
+	}
+	return n * mult, nil
 }
