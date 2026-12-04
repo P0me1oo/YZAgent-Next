@@ -128,6 +128,15 @@ func (m *Manager) Start(parent context.Context) {
 	}()
 }
 
+func (m *Manager) LastError() error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastErr
+}
+
 func (m *Manager) Apply(ctx context.Context, owner string, node *model.NodeSpec, kernelType string) error {
 	return m.apply(ctx, owner, node, kernelType, true)
 }

@@ -73,6 +73,10 @@ func TestRelayFirewallReportsLaterConflictAndRecoveryWithoutConfigChange(t *test
 	}
 }
 
+func (f *lifecycleFirewall) LastError() error {
+	return f.err
+}
+
 func (f *lifecycleFirewall) Apply(_ context.Context, _ string, node *model.NodeSpec, _ string) error {
 	if !f.kernel.IsRunning() {
 		return errors.New("不能在内核启动前开放端口")
@@ -259,5 +263,34 @@ func TestPoolLandingFirewallFailureDoesNotRestartOrRelease(t *testing.T) {
 	fw.err = nil
 	if !s.applyFirewall(context.Background(), &config, nil) || s.firewallNotice.Load() != nil {
 		t.Fatal("recovery not reported")
+	}
+}
+
+func TestSourceFirewallSkipsFiveSecondReapplyWhenConfigUnchanged(t *testing.T) {
+	k := &fakeKernel{}
+	s := newTestService(k)
+	fw := &lifecycleFirewall{kernel: k}
+	s.SetFirewallController(fw)
+	cfg := &model.NodeSpec{
+		Protocol:   "vless",
+		ServerPort: 18443,
+		SourcePolicy: &sourcepolicy.Policy{
+			Mode:     "whitelist",
+			AllowIPs: []string{"198.51.100.7"},
+		},
+	}
+	s.lastConfig = cfg
+	s.lastConfigHash = computeConfigHash(cfg)
+	s.lastUsers = []model.UserSpec{{ID: 1, UUID: "u-1"}}
+	if !s.startKernel(context.Background(), s.lastConfig, s.lastUsers) {
+		t.Fatal("初始启动失败")
+	}
+	initialApplies := len(fw.ports)
+	for _, elapsed := range []time.Duration{6 * time.Second, 15 * time.Second, 35 * time.Second} {
+		s.lastFirewallRetry = time.Now().Add(-elapsed)
+		s.trackAndEnforce(context.Background())
+		if len(fw.ports) != initialApplies {
+			t.Fatalf("期望配置未变化且防火墙正常时不应在采样周期重复执行 applyFirewall（elapsed=%s, got=%d, want=%d）", elapsed, len(fw.ports), initialApplies)
+		}
 	}
 }

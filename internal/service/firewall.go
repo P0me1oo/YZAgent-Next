@@ -13,7 +13,44 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
 )
 
-func (s *Service) SetFirewallController(controller firewall.Controller) { s.firewall = controller }
+func (s *Service) SetFirewallController(controller firewall.Controller) {
+	s.firewall = controller
+	s.clearAppliedFirewall()
+}
+
+func (s *Service) clearAppliedFirewall() {
+	s.firewallApplied = false
+	s.appliedFirewallConfig = nil
+	s.appliedFirewallHash = ""
+	s.appliedFirewallPolicyRev = ""
+}
+
+func (s *Service) recordAppliedFirewall(node *model.NodeSpec) {
+	s.firewallApplied = true
+	s.appliedFirewallConfig = node
+	s.appliedFirewallHash = s.lastConfigHash
+	s.appliedFirewallPolicyRev = s.sourcePolicySnapshot.Revision
+}
+
+func (s *Service) firewallAppliedForCurrent() bool {
+	if !s.firewallApplied || s.lastConfig == nil {
+		return false
+	}
+	if s.appliedFirewallPolicyRev != s.sourcePolicySnapshot.Revision {
+		return false
+	}
+	if s.appliedFirewallConfig == s.lastConfig {
+		return true
+	}
+	return s.lastConfigHash != "" && s.appliedFirewallHash == s.lastConfigHash
+}
+
+func (s *Service) firewallHasBackgroundError() bool {
+	if reporter, ok := s.firewall.(interface{ LastError() error }); ok {
+		return reporter.LastError() != nil
+	}
+	return false
+}
 
 func (s *Service) applyFirewall(ctx context.Context, node *model.NodeSpec, users []model.UserSpec) bool {
 	return s.updateFirewall(ctx, node, users, false)
@@ -28,8 +65,10 @@ func (s *Service) updateFirewall(ctx context.Context, node *model.NodeSpec, user
 		if node.HasRelayFirewall() && node.ManagesFirewall() {
 			message := "中转来源限制未生效：系统防火墙管理器不可用；保留原规则"
 			s.firewallNotice.Store(&message)
+			s.clearAppliedFirewall()
 		}
 		if node != nil && node.ManagesFirewall() && node.SourcePolicy.Enabled() {
+			s.clearAppliedFirewall()
 			s.failRuntime("来源限制无法执行", node, users, errors.New("系统防火墙管理器不可用"))
 			s.firewallFailureHash = s.failedRuntimeHash
 			s.lastFirewallRetry = time.Now()
@@ -39,6 +78,7 @@ func (s *Service) updateFirewall(ctx context.Context, node *model.NodeSpec, user
 	}
 	if !node.ManagesFirewall() {
 		if err := s.firewall.Release(ctx, s.timeConsumer); err != nil {
+			s.clearAppliedFirewall()
 			s.failRuntime("撤回节点防火墙规则失败", node, users, err)
 			s.firewallFailureHash = s.failedRuntimeHash
 			s.lastFirewallRetry = time.Now()
@@ -46,6 +86,7 @@ func (s *Service) updateFirewall(ctx context.Context, node *model.NodeSpec, user
 		}
 		s.firewallNotice.Store(nil)
 		s.firewallFailureHash = ""
+		s.clearAppliedFirewall()
 		return true
 	}
 	prepared := node
@@ -53,6 +94,7 @@ func (s *Service) updateFirewall(ctx context.Context, node *model.NodeSpec, user
 		var err error
 		prepared, err = s.prepareSourcePolicy(ctx, node)
 		if err != nil {
+			s.clearAppliedFirewall()
 			s.failRuntime("准备防火墙来源集合失败", node, users, err)
 			s.firewallFailureHash = s.failedRuntimeHash
 			s.lastFirewallRetry = time.Now()
@@ -66,6 +108,7 @@ func (s *Service) updateFirewall(ctx context.Context, node *model.NodeSpec, user
 		apply = preflight.Prepare
 	}
 	if err := apply(ctx, s.timeConsumer, prepared, s.cfg.Kernel.Type); err != nil {
+		s.clearAppliedFirewall()
 		if !node.SourcePolicy.Enabled() && (node.HasRelayFirewall() || node.IsRelayLanding() && node.Relay.EntryNodeID > 0) {
 			text := []rune(nlog.Sanitize(fmt.Sprintf("落地防火墙核对失败，保留原规则并重试：%v", err)))
 			if len(text) > 300 {
@@ -83,6 +126,9 @@ func (s *Service) updateFirewall(ctx context.Context, node *model.NodeSpec, user
 	}
 	s.firewallNotice.Store(nil)
 	s.firewallFailureHash = ""
+	if !prepare {
+		s.recordAppliedFirewall(node)
+	}
 	return true
 }
 
@@ -137,6 +183,7 @@ func (s *Service) stopKernelFor(cause error) {
 	} else {
 		s.kernel.Stop()
 	}
+	s.clearAppliedFirewall()
 	if s.firewall == nil {
 		return
 	}

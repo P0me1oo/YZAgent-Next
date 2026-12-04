@@ -55,10 +55,14 @@ type Service struct {
 	source              controlplane.Source
 	sink                controlplane.Sink
 	kernel              kernel.Kernel
-	firewall            firewall.Controller
-	firewallNotice      atomic.Pointer[string]
-	lastFirewallRetry   time.Time
-	firewallFailureHash string
+	firewall                 firewall.Controller
+	firewallNotice           atomic.Pointer[string]
+	lastFirewallRetry        time.Time
+	firewallFailureHash      string
+	firewallApplied          bool
+	appliedFirewallConfig    *model.NodeSpec
+	appliedFirewallHash      string
+	appliedFirewallPolicyRev string
 	sourcePolicyState
 	tracker           *tracker.Tracker
 	limiter           *limiter.Limiter
@@ -1150,12 +1154,13 @@ func (s *Service) trackAndEnforce(ctx context.Context) bool {
 	}
 	s.retrySourceFirewall(ctx)
 	checkSource := s.lastConfig != nil && s.lastConfig.ManagesFirewall() && s.lastConfig.SourcePolicy.Enabled()
+	needsSourceApply := checkSource && (!s.firewallAppliedForCurrent() || s.firewallHasBackgroundError())
 	interval := 30 * time.Second
-	if checkSource {
+	if needsSourceApply {
 		interval = 5 * time.Second
 	}
-	checkLanding := s.lastConfig.ManagesFirewall() && s.lastConfig.IsRelayLanding()
-	if (checkSource || checkLanding || s.firewallNotice.Load() != nil) && s.kernel.IsRunning() && time.Since(s.lastFirewallRetry) >= interval {
+	checkLanding := s.lastConfig != nil && s.lastConfig.ManagesFirewall() && s.lastConfig.IsRelayLanding() && !checkSource
+	if (needsSourceApply || checkLanding || s.firewallNotice.Load() != nil) && s.kernel.IsRunning() && time.Since(s.lastFirewallRetry) >= interval {
 		s.lastFirewallRetry = time.Now()
 		s.applyFirewall(ctx, s.lastConfig, s.lastUsers)
 	}
