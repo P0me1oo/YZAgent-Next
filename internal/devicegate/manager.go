@@ -13,9 +13,28 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/deviceip"
 )
 
+const fastSourceShards = 64
+
 type sourceKey struct {
 	user int
 	ip   string
+}
+
+func fastSourceShardIndex(key sourceKey) uint32 {
+	h := uint32(key.user)*2654435761 ^ 2166136261
+	for i := 0; i < len(key.ip); i++ {
+		h ^= uint32(key.ip[i])
+		h *= 16777619
+	}
+	return h & (fastSourceShards - 1)
+}
+
+type fastMeta struct {
+	ready           bool
+	closing         bool
+	ctx             context.Context
+	users           map[int]bool
+	exclusionFilter *deviceip.Filter
 }
 
 type sourceState struct {
@@ -23,16 +42,115 @@ type sourceState struct {
 	leaseSequence     uint64 // 面板核验身份；与本地用于乱序保护的序号分开。
 	key               sourceKey
 	lease             string
-	connected         time.Time
-	sequence          uint64
-	revoked           bool
-	permits           map[*Permit]struct{}
+	connectSeq        atomic.Uint64
+	connectedNano     atomic.Int64
+	revoked           atomic.Bool
+	retired           atomic.Bool
+	refs              atomic.Int64
+	permitsMu         sync.Mutex
+	head              *Permit
 	confirmedAt       int64
 	expiresAt         int64
 	confirmedSequence uint64
 	omissionSequence  uint64
 	deadline          time.Time
+	deadlineRef       atomic.Pointer[time.Time]
 	expiry            *time.Timer
+}
+
+func storeMaxUint64(dst *atomic.Uint64, val uint64) {
+	for {
+		cur := dst.Load()
+		if val <= cur || dst.CompareAndSwap(cur, val) {
+			return
+		}
+	}
+}
+
+func (s *sourceState) tryIncActive() bool {
+	for {
+		cur := s.refs.Load()
+		if cur <= 0 {
+			return false
+		}
+		if s.refs.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
+func (s *sourceState) tryDecNotLast() bool {
+	for {
+		cur := s.refs.Load()
+		if cur <= 1 {
+			return false
+		}
+		if s.refs.CompareAndSwap(cur, cur-1) {
+			return true
+		}
+	}
+}
+
+func (s *sourceState) validDeadlineAt(now time.Time) bool {
+	deadline := s.deadlineRef.Load()
+	return deadline != nil && now.Before(*deadline)
+}
+
+func (s *sourceState) attachPermit(p *Permit, now time.Time) bool {
+	s.permitsMu.Lock()
+	if s.revoked.Load() || s.retired.Load() || !s.validDeadlineAt(now) {
+		s.permitsMu.Unlock()
+		return false
+	}
+	p.inList = true
+	p.next = s.head
+	if s.head != nil {
+		s.head.prev = p
+	}
+	s.head = p
+	s.permitsMu.Unlock()
+	return true
+}
+
+func (s *sourceState) attachPermitLocked(p *Permit) {
+	s.permitsMu.Lock()
+	p.inList = true
+	p.next = s.head
+	if s.head != nil {
+		s.head.prev = p
+	}
+	s.head = p
+	s.permitsMu.Unlock()
+}
+
+func (s *sourceState) detachPermit(p *Permit) {
+	s.permitsMu.Lock()
+	if p.inList {
+		if p.prev != nil {
+			p.prev.next = p.next
+		} else {
+			s.head = p.next
+		}
+		if p.next != nil {
+			p.next.prev = p.prev
+		}
+		p.prev, p.next, p.inList = nil, nil, false
+	}
+	s.permitsMu.Unlock()
+}
+
+func (s *sourceState) drainPermits() []*Permit {
+	s.permitsMu.Lock()
+	var out []*Permit
+	for p := s.head; p != nil; {
+		next := p.next
+		p.prev, p.next, p.inList = nil, nil, false
+		out = append(out, p)
+		p = next
+	}
+	s.head = nil
+	s.permitsMu.Unlock()
+	return out
 }
 
 type flight struct {
@@ -66,6 +184,8 @@ type Manager struct {
 	exclusionFilter    *deviceip.Filter
 	remote             Remote
 	enabled            atomic.Bool
+	fastMeta           atomic.Pointer[fastMeta]
+	fastSources        [fastSourceShards]atomic.Pointer[map[sourceKey]*sourceState]
 	mu                 sync.Mutex
 	syncMu             chan struct{}
 	run                string
@@ -73,7 +193,7 @@ type Manager struct {
 	users              map[int]bool
 	permissionBarriers map[int]uint64
 	closing            bool
-	seq                uint64
+	seq                atomic.Uint64
 	ctx                context.Context
 	cancel             context.CancelFunc
 	sources            map[sourceKey]*sourceState
@@ -101,6 +221,60 @@ func New(remote Remote, onError func(error)) *Manager {
 		flights: make(map[sourceKey]*flight), revoked: make(map[string]revokedLease), retired: make(map[string]retiredSource), onError: onError}
 }
 
+func (m *Manager) publishFastLocked() {
+	m.fastMeta.Store(&fastMeta{
+		ready:           m.ready,
+		closing:         m.closing,
+		ctx:             m.ctx,
+		users:           m.users,
+		exclusionFilter: m.exclusionFilter,
+	})
+}
+
+func (m *Manager) lookupFastSource(key sourceKey) *sourceState {
+	ptr := m.fastSources[fastSourceShardIndex(key)].Load()
+	if ptr == nil {
+		return nil
+	}
+	return (*ptr)[key]
+}
+
+func (m *Manager) putFastSourceLocked(source *sourceState) {
+	idx := fastSourceShardIndex(source.key)
+	old := m.fastSources[idx].Load()
+	size := 1
+	if old != nil {
+		size += len(*old)
+	}
+	next := make(map[sourceKey]*sourceState, size)
+	if old != nil {
+		for k, v := range *old {
+			next[k] = v
+		}
+	}
+	next[source.key] = source
+	m.fastSources[idx].Store(&next)
+}
+
+func (m *Manager) deleteFastSourceLocked(key sourceKey, expected *sourceState) {
+	idx := fastSourceShardIndex(key)
+	old := m.fastSources[idx].Load()
+	if old == nil || (*old)[key] != expected {
+		return
+	}
+	if len(*old) <= 1 {
+		m.fastSources[idx].Store(nil)
+		return
+	}
+	next := make(map[sourceKey]*sourceState, len(*old)-1)
+	for k, v := range *old {
+		if k != key {
+			next[k] = v
+		}
+	}
+	m.fastSources[idx].Store(&next)
+}
+
 func (m *Manager) Enabled() bool { return m != nil && m.enabled.Load() }
 
 func (m *Manager) Start(ctx context.Context) error {
@@ -110,6 +284,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.mu.Lock()
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	m.enabled.Store(true)
+	m.publishFastLocked()
 	m.mu.Unlock()
 	err := m.begin(ctx)
 	m.loopWG.Go(func() {
@@ -182,9 +357,55 @@ func (m *Manager) begin(ctx context.Context) error {
 	}
 	m.mu.Lock()
 	m.ready = !m.closing
+	m.publishFastLocked()
 	m.invalidateBaselineLocked()
 	m.mu.Unlock()
 	return nil
+}
+
+// tryAcquireFast 在来源已有生效引用时无锁完成复用，不获取管理器互斥锁，也不分配超时上下文。
+func (m *Manager) tryAcquireFast(userID int, ip string) (*Permit, error, bool) {
+	meta := m.fastMeta.Load()
+	if meta == nil || !meta.ready || meta.closing || meta.ctx == nil || meta.ctx.Err() != nil {
+		return nil, nil, false
+	}
+	if meta.users != nil && !meta.users[userID] {
+		return nil, ErrRevoked, true
+	}
+	if meta.exclusionFilter != nil && meta.exclusionFilter.CountKey(ip) == "" {
+		return nil, nil, true
+	}
+	key := sourceKey{user: userID, ip: ip}
+	source := m.lookupFastSource(key)
+	now := time.Now()
+	if source == nil || source.revoked.Load() || source.retired.Load() || !source.validDeadlineAt(now) {
+		return nil, nil, false
+	}
+	if !source.tryIncActive() {
+		return nil, nil, false
+	}
+	p := &Permit{manager: m, source: source}
+	if !source.attachPermit(p, now) {
+		m.releaseRef(source)
+		return nil, nil, false
+	}
+	metaAfter := m.fastMeta.Load()
+	if metaAfter == nil || !metaAfter.ready || metaAfter.closing || metaAfter.ctx == nil || metaAfter.ctx.Err() != nil {
+		p.Release()
+		return nil, ErrNotReady, true
+	}
+	if metaAfter.users != nil && !metaAfter.users[userID] {
+		p.Release()
+		return nil, ErrRevoked, true
+	}
+	if metaAfter.exclusionFilter != nil && metaAfter.exclusionFilter.CountKey(ip) == "" {
+		p.Release()
+		return nil, nil, true
+	}
+	seq := m.seq.Add(1)
+	storeMaxUint64(&source.connectSeq, seq)
+	source.connectedNano.Store(now.UnixNano())
+	return p, nil, true
 }
 
 // Acquire 优先复用已核验且未到期的许可，账号与节点权限仍由本地用户名单约束。
@@ -192,18 +413,32 @@ func (m *Manager) Acquire(ctx context.Context, userID int, rawIP string) (*Permi
 	if !m.Enabled() || userID <= 0 {
 		return nil, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	ip := deviceip.PublicAddress(rawIP)
 	if ip == "" {
 		return nil, nil
 	}
+	if p, err, ok := m.tryAcquireFast(userID, ip); ok {
+		return p, err
+	}
 	key := sourceKey{user: userID, ip: ip}
-	// 每个连接独立计算等待时限，重新申请也不能重置已消耗的时间。
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
+	var waitCtx context.Context
+	var cancel context.CancelFunc
+	defer func() {
+		if cancel != nil {
+			cancel()
+		}
+	}()
 	waiting := false
 	for {
 		m.mu.Lock()
-		if err := ctx.Err(); err != nil {
+		checkCtx := ctx
+		if waitCtx != nil {
+			checkCtx = waitCtx
+		}
+		if err := checkCtx.Err(); err != nil {
 			m.mu.Unlock()
 			return nil, err
 		}
@@ -220,10 +455,18 @@ func (m *Manager) Acquire(ctx context.Context, userID int, rawIP string) (*Permi
 			return nil, nil
 		}
 		if source := m.sources[key]; source != nil {
-			if !source.revoked && time.Now().Before(source.deadline) {
+			if !source.revoked.Load() && time.Now().Before(source.deadline) {
 				p := m.permitLocked(source)
 				m.mu.Unlock()
 				return p, nil
+			}
+		}
+		// 每个需要等待核验的连接独立计算等待时限，重新申请也不能重置已消耗的时间。
+		if waitCtx == nil {
+			waitCtx, cancel = context.WithTimeout(ctx, 8*time.Second)
+			if err := waitCtx.Err(); err != nil {
+				m.mu.Unlock()
+				return nil, err
 			}
 		}
 		if !waiting {
@@ -234,9 +477,9 @@ func (m *Manager) Acquire(ctx context.Context, userID int, rawIP string) (*Permi
 		}
 		current := m.flights[key]
 		if current == nil {
-			m.seq++
-			requestCtx, cancel := context.WithTimeout(m.ctx, 8*time.Second)
-			current = &flight{sequence: m.seq, done: make(chan struct{}), cancel: cancel,
+			seq := m.seq.Add(1)
+			requestCtx, reqCancel := context.WithTimeout(m.ctx, 8*time.Second)
+			current = &flight{sequence: seq, done: make(chan struct{}), cancel: reqCancel,
 				waiters: make(map[*admissionWaiter]struct{})}
 			m.flights[key] = current
 			m.changedLocked()
@@ -244,12 +487,12 @@ func (m *Manager) Acquire(ctx context.Context, userID int, rawIP string) (*Permi
 			m.callWG.Add(1)
 			go m.admit(requestCtx, key, run, current)
 		}
-		waiter := &admissionWaiter{ctx: ctx}
+		waiter := &admissionWaiter{ctx: waitCtx}
 		current.waiters[waiter] = struct{}{}
 		m.mu.Unlock()
 
 		select {
-		case <-ctx.Done():
+		case <-waitCtx.Done():
 		case <-m.ctx.Done():
 		case <-current.done:
 		}
@@ -264,7 +507,7 @@ func (m *Manager) Acquire(ctx context.Context, userID int, rawIP string) (*Permi
 		permit, err, abandoned := waiter.permit, current.err, current.abandoned
 		stopped := m.closing || m.ctx.Err() != nil
 		m.mu.Unlock()
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := waitCtx.Err(); ctxErr != nil {
 			permit.Release()
 			return nil, ctxErr
 		}
@@ -304,7 +547,7 @@ func (m *Manager) admit(ctx context.Context, key sourceKey, run string, current 
 	if err == nil {
 		// 核验返回到分配连接之间可能发生到期或撤销，不能据迟到结果重建空许可。
 		source := m.sources[key]
-		if source == nil || source.lease != reply.Lease || source.revoked || !time.Now().Before(source.deadline) {
+		if source == nil || source.lease != reply.Lease || source.revoked.Load() || !time.Now().Before(source.deadline) {
 			err = ErrRevoked
 		}
 	}
@@ -334,14 +577,29 @@ func validLease(value string) bool {
 }
 
 func (m *Manager) permitLocked(source *sourceState) *Permit {
-	if len(source.permits) == 0 {
+	if source.refs.Add(1) == 1 {
 		m.changedLocked()
 	}
-	m.seq++
-	source.sequence, source.connected = m.seq, time.Now()
+	seq := m.seq.Add(1)
+	storeMaxUint64(&source.connectSeq, seq)
+	source.connectedNano.Store(time.Now().UnixNano())
 	p := &Permit{manager: m, source: source}
-	source.permits[p] = struct{}{}
+	source.attachPermitLocked(p)
 	return p
+}
+
+func (m *Manager) releaseRef(source *sourceState) {
+	if source.tryDecNotLast() {
+		return
+	}
+	m.mu.Lock()
+	if source.refs.Add(-1) == 0 && m.sources[source.key] == source {
+		m.changedLocked()
+		if source.revoked.Load() || m.closing || !time.Now().Before(source.deadline) {
+			m.removeSourceLocked(source)
+		}
+	}
+	m.mu.Unlock()
 }
 
 func (m *Manager) Snapshot() Snapshot {
@@ -355,8 +613,8 @@ func (m *Manager) snapshotLocked() Snapshot {
 }
 
 func (m *Manager) userSnapshotLocked(user int) Snapshot {
-	m.seq++
-	snapshot := Snapshot{Run: m.run, Sequence: m.seq, Pending: []uint64{}, Sources: []Source{}, Retired: []Revocation{}}
+	seq := m.seq.Add(1)
+	snapshot := Snapshot{Run: m.run, Sequence: seq, Pending: []uint64{}, Sources: []Source{}, Retired: []Revocation{}}
 	snapshot.change, snapshot.generation = m.change, m.generation
 	snapshot.LeaseCache = 1
 	for _, retired := range m.retired {
@@ -371,13 +629,15 @@ func (m *Manager) userSnapshotLocked(user int) Snapshot {
 		}
 		snapshot.Pending = append(snapshot.Pending, f.sequence)
 	}
+	nowNano := time.Now().UnixNano()
 	for _, s := range m.sources {
 		if user != 0 && s.key.user != user {
 			continue
 		}
-		if len(s.permits) > 0 {
+		if s.refs.Load() > 0 {
+			ageMS := max(int64(0), (nowNano-s.connectedNano.Load())/int64(time.Millisecond))
 			snapshot.Sources = append(snapshot.Sources, Source{UserID: s.key.user, IP: s.key.ip, Lease: s.lease,
-				ConnectSequence: s.sequence, AgeMS: max(0, time.Since(s.connected).Milliseconds())})
+				ConnectSequence: s.connectSeq.Load(), AgeMS: ageMS})
 		}
 	}
 	sort.Slice(snapshot.Pending, func(i, j int) bool { return snapshot.Pending[i] < snapshot.Pending[j] })
@@ -417,6 +677,7 @@ func (m *Manager) loseSession(run string) {
 		return
 	}
 	m.ready, m.run = false, ""
+	m.publishFastLocked()
 	m.invalidateBaselineLocked()
 	m.mu.Unlock()
 	m.closeAll()
@@ -474,22 +735,20 @@ func (m *Manager) revokeLocked(items []Revocation, sequence uint64) []*Permit {
 			(source != nil && source.lease == item.Lease && sequence < source.confirmedSequence)) {
 			continue
 		}
-		m.seq++
-		m.revoked[item.Lease] = revokedLease{until: now.Add(leaseGrace + time.Minute), barrier: m.seq,
+		seq := m.seq.Add(1)
+		m.revoked[item.Lease] = revokedLease{until: now.Add(leaseGrace + time.Minute), barrier: seq,
 			sequence: max(sequence, previous.sequence)}
 		if source == nil || source.lease != item.Lease {
 			m.retireLocked(item)
 			continue
 		}
-		source.revoked = true
+		source.revoked.Store(true)
 		if source.expiry != nil {
 			source.expiry.Stop()
 		}
-		if len(source.permits) == 0 {
+		permits = append(permits, source.drainPermits()...)
+		if source.refs.Load() == 0 {
 			m.removeSourceLocked(source)
-		}
-		for permit := range source.permits {
-			permits = append(permits, permit)
 		}
 	}
 	return permits
@@ -499,15 +758,13 @@ func (m *Manager) closeAll() {
 	var permits []*Permit
 	m.mu.Lock()
 	for _, source := range m.sources {
-		source.revoked = true
+		source.revoked.Store(true)
 		if source.expiry != nil {
 			source.expiry.Stop()
 		}
-		if len(source.permits) == 0 {
+		permits = append(permits, source.drainPermits()...)
+		if source.refs.Load() == 0 {
 			m.removeSourceLocked(source)
-		}
-		for permit := range source.permits {
-			permits = append(permits, permit)
 		}
 	}
 	m.mu.Unlock()
@@ -531,6 +788,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 	m.stopOnce.Do(func() {
 		m.mu.Lock()
 		m.closing, m.ready = true, false
+		m.publishFastLocked()
 		cancel := m.cancel
 		m.mu.Unlock()
 		if cancel != nil {
@@ -554,8 +812,11 @@ func (m *Manager) Stop(ctx context.Context) error {
 type Permit struct {
 	manager  *Manager
 	source   *sourceState
+	prev     *Permit
+	next     *Permit
+	inList   bool
 	mu       sync.Mutex
-	closing  bool
+	closing  atomic.Bool
 	close    func()
 	released atomic.Bool
 }
@@ -566,7 +827,7 @@ func (p *Permit) Bind(close func()) {
 		return
 	}
 	p.mu.Lock()
-	closing := p.closing || p.released.Load()
+	closing := p.closing.Load() || p.released.Load() || p.source.revoked.Load() || p.source.retired.Load()
 	if !closing {
 		p.close = close
 	}
@@ -578,7 +839,7 @@ func (p *Permit) Bind(close func()) {
 
 func (p *Permit) revoke() {
 	p.mu.Lock()
-	p.closing = true
+	p.closing.Store(true)
 	close := p.close
 	p.close = nil
 	p.mu.Unlock()
@@ -591,32 +852,22 @@ func (p *Permit) Valid() bool {
 	if p == nil {
 		return true
 	}
-	p.mu.Lock()
-	valid := !p.closing && !p.released.Load()
-	p.mu.Unlock()
-	if !valid {
+	if p.closing.Load() || p.released.Load() {
 		return false
 	}
-	m := p.manager
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return !p.source.revoked && time.Now().Before(p.source.deadline)
+	s := p.source
+	if s.revoked.Load() || s.retired.Load() {
+		return false
+	}
+	return s.validDeadlineAt(time.Now())
 }
 
 func (p *Permit) Release() {
 	if p == nil || !p.released.CompareAndSwap(false, true) {
 		return
 	}
-	m := p.manager
-	m.mu.Lock()
-	delete(p.source.permits, p)
-	if len(p.source.permits) == 0 && m.sources[p.source.key] == p.source {
-		m.changedLocked()
-		if p.source.revoked || m.closing || !time.Now().Before(p.source.deadline) {
-			m.removeSourceLocked(p.source)
-		}
-	}
-	m.mu.Unlock()
+	p.source.detachPermit(p)
+	p.manager.releaseRef(p.source)
 }
 
 // NewConnection 用于共享同一授权的隧道，仅新建内部连接时更新时间，收发数据不会续期排序。
@@ -627,13 +878,9 @@ func (p *Permit) NewConnection() bool {
 	if !p.Valid() {
 		return false
 	}
-	m := p.manager
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if p.released.Load() || p.source.revoked || m.sources[p.source.key] != p.source || !time.Now().Before(p.source.deadline) {
-		return false
-	}
-	m.seq++
-	p.source.sequence, p.source.connected = m.seq, time.Now()
-	return true
+	s := p.source
+	seq := p.manager.seq.Add(1)
+	storeMaxUint64(&s.connectSeq, seq)
+	s.connectedNano.Store(time.Now().UnixNano())
+	return p.Valid()
 }

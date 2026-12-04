@@ -72,9 +72,9 @@ func (u *userStats) removeConn(sourceIP string) {
 
 // distinctIPs returns the number of distinct IPs currently connected.
 func (u *userStats) distinctIPs() int {
-	u.mu.Lock()
+	u.mu.RLock()
 	n := len(u.ips)
-	u.mu.Unlock()
+	u.mu.RUnlock()
 	return n
 }
 
@@ -92,11 +92,11 @@ func (u *userStats) ipSnapshot() map[string]struct{} {
 	for k := range cp {
 		delete(cp, k)
 	}
-	u.mu.Lock()
+	u.mu.RLock()
 	for ip := range u.ips {
 		cp[ip] = struct{}{}
 	}
-	u.mu.Unlock()
+	u.mu.RUnlock()
 	return cp
 }
 
@@ -112,8 +112,8 @@ func releaseIPSnapshot(m map[string]struct{}) {
 
 // aliveIPList returns the set of alive IPs as a boolean map (for reporting).
 func (u *userStats) aliveIPList() map[string]bool {
-	u.mu.Lock()
-	defer u.mu.Unlock()
+	u.mu.RLock()
+	defer u.mu.RUnlock()
 	if len(u.ips) == 0 {
 		return nil
 	}
@@ -141,6 +141,22 @@ func (u *userStats) aliveIPList() map[string]bool {
 //   - Hooking into sing's ReadCounter/WriteCounter for zero-copy byte counting
 //   - Close callback to decrement IP refcounts
 //   - Per-connection rate limit token accumulation (amortized WaitN)
+const connShardCount = 32
+
+type connShard struct {
+	mu    sync.RWMutex
+	conns map[string]net.Conn
+}
+
+func connShardIndex(id string) uint32 {
+	var h uint32 = 2166136261
+	for i := 0; i < len(id); i++ {
+		h ^= uint32(id[i])
+		h *= 16777619
+	}
+	return h & (connShardCount - 1)
+}
+
 type ConnTracker struct {
 	probe           probeauth.Gate
 	probeNames      map[string]bool
@@ -150,9 +166,9 @@ type ConnTracker struct {
 	deviceGate      atomic.Pointer[devicegate.Manager]
 	traffic         *trafficTotals
 	usersMu         sync.RWMutex
-	users           map[int]*userStats  // userID → stats
-	uuidMap         map[string]int      // UUID → userID (for lookup in RoutedConnection)
-	connMap         map[string]net.Conn // connID → conn (only for force-close support)
+	users           map[int]*userStats // userID → stats
+	uuidMap         map[string]int     // UUID → userID (for lookup in RoutedConnection)
+	connShards      [connShardCount]connShard
 	identities      map[string]relayIdentity
 	relayLoadKeys   map[string]int
 	relayNodes      map[string]int
@@ -190,14 +206,17 @@ func NewConnTracker(_ int) *ConnTracker {
 		traffic:       newTrafficTotals(),
 		users:         make(map[int]*userStats),
 		uuidMap:       make(map[string]int),
-		connMap:       make(map[string]net.Conn),
 		globalDevices: make(map[int]map[string]bool),
 	}
 }
 
 // SetSpeedLimitFunc configures the per-user speed limit lookup.
 func (t *ConnTracker) SetSpeedLimitFunc(fn func(uuid string) *rate.Limiter) {
-	t.speedLimitFunc.Store(&fn)
+	if fn == nil {
+		t.speedLimitFunc.Store(nil)
+	} else {
+		t.speedLimitFunc.Store(&fn)
+	}
 	t.RefreshSpeedLimits()
 }
 
@@ -206,11 +225,16 @@ func (t *ConnTracker) RefreshSpeedLimits() {
 	fn := t.speedLimitFunc.Load()
 	t.usersMu.RLock()
 	defer t.usersMu.RUnlock()
+	seen := make(map[int]struct{}, len(t.users))
 	for name, uid := range t.uuidMap {
+		if _, done := seen[uid]; done {
+			continue
+		}
 		us := t.users[uid]
 		if us == nil {
 			continue
 		}
+		seen[uid] = struct{}{}
 		if fn == nil {
 			us.rate.Store(nil)
 			continue
@@ -361,8 +385,10 @@ func (t *ConnTracker) RoutedConnection(
 	connID := t.nextID()
 
 	var lim *rate.Limiter
-	if slf := t.speedLimitFunc.Load(); slf != nil {
-		lim = (*slf)(uuid)
+	if us == nil {
+		if slf := t.speedLimitFunc.Load(); slf != nil && *slf != nil {
+			lim = (*slf)(uuid)
+		}
 	}
 
 	wrapped := &trackedConn{
@@ -378,23 +404,26 @@ func (t *ConnTracker) RoutedConnection(
 		relay:        relay,
 		relaySource:  t.trackRelaySource(uid, outbound, sourceIP),
 	}
-	t.usersMu.Lock()
-	t.connMap[connID] = wrapped
-	t.usersMu.Unlock()
-	registered := t.relayAccess.Register(connID, metadata.User, func() { _ = wrapped.Close() })
-	if !registered {
-		_ = wrapped.Close()
+	t.storeConnRef(connID, wrapped)
+	registered := true
+	if t.relayAccess.Enabled() {
+		registered = t.relayAccess.Register(connID, metadata.User, wrapped.closeVoid)
+		if !registered {
+			_ = wrapped.Close()
+		}
 	}
-	permit.Bind(func() { _ = wrapped.Close() })
+	if permit != nil {
+		permit.Bind(wrapped.closeVoid)
+	}
 	if registered && permit.Valid() {
 		t.recordBlock(ctx, uid, metadata, outbound, "tcp")
 	}
 	return wrapped
 }
 
-// RoutedPacketConnection wraps UDP with per-user counting (UDP not in connMap).
-// Note: UDP connections are NOT stored in connMap because connMap is typed as
-// map[string]net.Conn, but PacketConn is a different interface. Force-close
+// RoutedPacketConnection wraps UDP with per-user counting (UDP not in connShards).
+// Note: UDP connections are NOT stored in connShards because connShards is typed
+// as map[string]net.Conn, whereas PacketConn is a different interface. Force-close
 // for UDP connections is handled directly via trackedPacketConn.Close().
 func (t *ConnTracker) RoutedPacketConnection(
 	ctx context.Context, conn N.PacketConn,
@@ -460,8 +489,10 @@ func (t *ConnTracker) RoutedPacketConnection(
 	connID := t.nextID()
 
 	var lim *rate.Limiter
-	if slf := t.speedLimitFunc.Load(); slf != nil {
-		lim = (*slf)(uuid)
+	if us == nil {
+		if slf := t.speedLimitFunc.Load(); slf != nil && *slf != nil {
+			lim = (*slf)(uuid)
+		}
 	}
 
 	wrapped := &trackedPacketConn{
@@ -477,11 +508,16 @@ func (t *ConnTracker) RoutedPacketConnection(
 		relay:        relay,
 		relaySource:  t.trackRelaySource(uid, outbound, sourceIP),
 	}
-	registered := t.relayAccess.Register(connID, metadata.User, func() { _ = wrapped.Close() })
-	if !registered {
-		_ = wrapped.Close()
+	registered := true
+	if t.relayAccess.Enabled() {
+		registered = t.relayAccess.Register(connID, metadata.User, wrapped.closeVoid)
+		if !registered {
+			_ = wrapped.Close()
+		}
 	}
-	permit.Bind(func() { _ = wrapped.Close() })
+	if permit != nil {
+		permit.Bind(wrapped.closeVoid)
+	}
 	if registered && permit.Valid() {
 		t.recordBlock(ctx, uid, metadata, outbound, "udp")
 	}
@@ -720,9 +756,9 @@ func (t *ConnTracker) GetUserTraffic() (traffic map[int][2]int64, aliveIPs map[i
 			aliveIPs[uid] = ips
 		}
 
-		us.mu.Lock()
+		us.mu.RLock()
 		connCount += us.connCount
-		us.mu.Unlock()
+		us.mu.RUnlock()
 	}
 	t.usersMu.RUnlock()
 	return
@@ -730,9 +766,10 @@ func (t *ConnTracker) GetUserTraffic() (traffic map[int][2]int64, aliveIPs map[i
 
 // CloseByID force-closes a connection by its ID.
 func (t *ConnTracker) CloseByID(id string) bool {
-	t.usersMu.RLock()
-	conn, ok := t.connMap[id]
-	t.usersMu.RUnlock()
+	shard := &t.connShards[connShardIndex(id)]
+	shard.mu.RLock()
+	conn, ok := shard.conns[id]
+	shard.mu.RUnlock()
 	if !ok {
 		return false
 	}
@@ -755,95 +792,49 @@ func (t *ConnTracker) ActiveCount() int {
 	t.usersMu.RLock()
 	total := 0
 	for _, us := range t.users {
-		us.mu.Lock()
+		us.mu.RLock()
 		total += us.connCount
-		us.mu.Unlock()
+		us.mu.RUnlock()
 	}
 	t.usersMu.RUnlock()
 	return total
 }
 
-// removeConnRef removes the connection reference from connMap on close.
+func (t *ConnTracker) storeConnRef(connID string, conn net.Conn) {
+	shard := &t.connShards[connShardIndex(connID)]
+	shard.mu.Lock()
+	if shard.conns == nil {
+		shard.conns = make(map[string]net.Conn)
+	}
+	shard.conns[connID] = conn
+	shard.mu.Unlock()
+}
+
+// removeConnRef removes the TCP connection reference from its shard on close.
 func (t *ConnTracker) removeConnRef(connID string) {
 	t.relayAccess.Remove(connID)
-	t.usersMu.Lock()
-	delete(t.connMap, connID)
-	t.usersMu.Unlock()
+	shard := &t.connShards[connShardIndex(connID)]
+	shard.mu.Lock()
+	delete(shard.conns, connID)
+	shard.mu.Unlock()
 }
 
 // ─── trackedConn (TCP) ──────────────────────────────────────────────────────
 
-// RateLimitedWriter wraps a Writer with non-blocking rate limiting.
-// Uses AllowN for instant checks and context-aware waiting when needed.
-type RateLimitedWriter struct {
-	writer  io.Writer
-	limiter *rate.Limiter
-	ctx     context.Context
+var rateTimerPool = sync.Pool{}
+
+func acquireRateTimer(d time.Duration) *time.Timer {
+	if v := rateTimerPool.Get(); v != nil {
+		t := v.(*time.Timer)
+		t.Reset(d)
+		return t
+	}
+	return time.NewTimer(d)
 }
 
-// Write implements io.Writer with rate limiting.
-func (w *RateLimitedWriter) Write(b []byte) (int, error) {
-	// Truncate to burst size
-	if burst := w.limiter.Burst(); len(b) > burst {
-		b = b[:burst]
-	}
-
-	// Fast path: check if tokens available (non-blocking)
-	if w.limiter.AllowN(time.Now(), len(b)) {
-		return w.writer.Write(b)
-	}
-
-	// Slow path: wait for tokens with context cancellation support
-	resv := w.limiter.ReserveN(time.Now(), len(b))
-	if delay := resv.Delay(); delay > 0 {
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-			// Tokens available, proceed
-		case <-w.ctx.Done():
-			resv.Cancel()
-			return 0, w.ctx.Err()
-		}
-	}
-
-	return w.writer.Write(b)
-}
-
-// RateLimitedReadCloser wraps a Reader with non-blocking rate limiting.
-type RateLimitedReadCloser struct {
-	reader  io.Reader
-	limiter *rate.Limiter
-	ctx     context.Context
-}
-
-// Read implements io.Reader with rate limiting.
-func (r *RateLimitedReadCloser) Read(b []byte) (int, error) {
-	// Truncate to burst size
-	if burst := r.limiter.Burst(); len(b) > burst {
-		b = b[:burst]
-	}
-
-	n, err := r.reader.Read(b)
-	if n > 0 && r.limiter != nil {
-		// Fast path: check if tokens available
-		if !r.limiter.AllowN(time.Now(), n) {
-			// Slow path: wait with context cancellation
-			resv := r.limiter.ReserveN(time.Now(), n)
-			if delay := resv.Delay(); delay > 0 {
-				timer := time.NewTimer(delay)
-				defer timer.Stop()
-				select {
-				case <-timer.C:
-					// Tokens available
-				case <-r.ctx.Done():
-					resv.Cancel()
-					return n, r.ctx.Err()
-				}
-			}
-		}
-	}
-	return n, err
+func releaseRateTimer(t *time.Timer) {
+	t.Stop()
+	rateTimerPool.Put(t)
 }
 
 type trackedConn struct {
@@ -864,40 +855,46 @@ type trackedConn struct {
 
 // waitRate 按限速器等待 n 字节的额度；lim 为 nil 时不限速。
 func waitRate(ctx context.Context, lim *rate.Limiter, n int) error {
-	// UDP 数据包、零拷贝计数可能超过当前突发额度，分段申请避免无限等待。
-	if lim != nil && n > lim.Burst() {
-		for n > 0 {
-			chunk := min(n, lim.Burst())
-			if chunk <= 0 {
-				return fmt.Errorf("invalid rate limiter burst")
-			}
-			if err := waitRate(ctx, lim, chunk); err != nil {
+	if lim == nil || n <= 0 {
+		return nil
+	}
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			releaseRateTimer(timer)
+		}
+	}()
+	for n > 0 {
+		burst := lim.Burst()
+		if burst <= 0 {
+			return fmt.Errorf("invalid rate limiter burst")
+		}
+		chunk := min(n, burst)
+		now := time.Now()
+		resv := lim.ReserveN(now, chunk)
+		if !resv.OK() {
+			return fmt.Errorf("rate limiter burst changed during reservation")
+		}
+		if delay := resv.DelayFrom(now); delay > 0 {
+			if err := ctx.Err(); err != nil {
+				resv.CancelAt(now)
 				return err
 			}
-			n -= chunk
+			if timer == nil {
+				timer = acquireRateTimer(delay)
+			} else {
+				timer.Reset(delay)
+			}
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				resv.Cancel()
+				return ctx.Err()
+			}
 		}
-		return nil
+		n -= chunk
 	}
-	if lim == nil || n <= 0 || lim.AllowN(time.Now(), n) {
-		return nil
-	}
-	resv := lim.ReserveN(time.Now(), n)
-	if !resv.OK() {
-		return fmt.Errorf("rate limiter burst changed during reservation")
-	}
-	delay := resv.Delay()
-	if delay <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		resv.Cancel()
-		return ctx.Err()
-	}
+	return nil
 }
 
 // currentLimiter 返回本次收发使用的限速器。已知用户每次读取实时设置，
@@ -948,6 +945,10 @@ func (c *trackedConn) Write(b []byte) (int, error) {
 		c.us.download.Add(int64(n)) // 向入站写入 = 用户下载
 	}
 	return n, err
+}
+
+func (c *trackedConn) closeVoid() {
+	_ = c.Close()
 }
 
 func (c *trackedConn) Close() error {
@@ -1053,6 +1054,10 @@ func (c *trackedPacketConn) WritePacket(buffer *buf.Buffer, dest singM.Socksaddr
 	return err
 }
 
+func (c *trackedPacketConn) closeVoid() {
+	_ = c.Close()
+}
+
 func (c *trackedPacketConn) Close() error {
 	first := c.closed.CompareAndSwap(false, true)
 	if first {
@@ -1062,7 +1067,7 @@ func (c *trackedPacketConn) Close() error {
 		if c.relaySource != nil {
 			c.relaySource()
 		}
-		c.tracker.removeConnRef(c.connID)
+		c.tracker.relayAccess.Remove(c.connID)
 	}
 	err := c.PacketConn.Close()
 	if first {

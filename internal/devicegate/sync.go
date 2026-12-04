@@ -72,8 +72,8 @@ func (m *Manager) syncDue(ctx context.Context, now time.Time) error {
 	var snapshot Snapshot
 	if mode == "renew" || mode == "check" {
 		// A stable source set needs no enumeration, sorting or JSON allocation.
-		m.seq++
-		snapshot = Snapshot{Run: m.run, Sequence: m.seq, LeaseCache: 1, change: m.change, generation: m.generation}
+		seq := m.seq.Add(1)
+		snapshot = Snapshot{Run: m.run, Sequence: seq, LeaseCache: 1, change: m.change, generation: m.generation}
 	} else {
 		snapshot = m.snapshotLocked()
 	}

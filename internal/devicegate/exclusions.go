@@ -14,8 +14,8 @@ func (m *Manager) RetireExcluded(entries []string) {
 	var permits []*Permit
 	m.mu.Lock()
 	m.exclusionFilter = filter
-	m.seq++
-	m.exclusionBarrier = m.seq
+	m.publishFastLocked()
+	m.exclusionBarrier = m.seq.Add(1)
 	for key, flight := range m.flights {
 		if filter.CountKey(key.ip) == "" {
 			flight.abandoned = true
@@ -26,15 +26,13 @@ func (m *Manager) RetireExcluded(entries []string) {
 		if filter.CountKey(source.key.ip) != "" {
 			continue
 		}
-		source.revoked = true
+		source.revoked.Store(true)
 		if source.expiry != nil {
 			source.expiry.Stop()
 		}
-		if len(source.permits) == 0 {
+		permits = append(permits, source.drainPermits()...)
+		if source.refs.Load() == 0 {
 			m.removeSourceLocked(source)
-		}
-		for p := range source.permits {
-			permits = append(permits, p)
 		}
 	}
 	m.mu.Unlock()

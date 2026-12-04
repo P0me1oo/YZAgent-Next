@@ -66,7 +66,7 @@ func TestAdmissionIncludesOnlyCurrentUserStateWithoutSeparateSync(t *testing.T) 
 		if s == nil || s.Run != req.Run || s.Sequence < req.Sequence || !slices.Contains(s.Pending, req.Sequence) {
 			t.Fatal("申请遗漏完整状态或自己的待处理序号")
 		}
-		if len(s.Sources) != 1 || s.Sources[0].ConnectSequence != a.source.sequence || len(s.Retired) != 0 {
+		if len(s.Sources) != 1 || s.Sources[0].ConnectSequence != a.source.connectSeq.Load() || len(s.Retired) != 0 {
 			t.Fatal("申请必须携带当前用户的连接状态，并排除其他用户")
 		}
 		return combinedGrant(req, 3), nil

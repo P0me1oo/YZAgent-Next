@@ -124,6 +124,9 @@ func (t *SpeedTracker) UpdateBuckets() {
 // no limit applies. Creates limiter on-demand if not exists.
 // Thread-safe.
 func (t *SpeedTracker) GetLimiter(user string) *rate.Limiter {
+	if !t.hasLimits.Load() {
+		return nil
+	}
 	lim, limited := t.limiterFor(user)
 	if !limited {
 		return nil
@@ -140,10 +143,30 @@ func (t *SpeedTracker) GetStableLimiter(user string) *rate.Limiter {
 
 // limiterFor 返回用户的限速器（按需创建）以及该用户当前是否限速。
 func (t *SpeedTracker) limiterFor(user string) (*rate.Limiter, bool) {
-	// 查用户、建桶与更新桶使用同一把锁，避免首次连接把过期的不限速设置写回。
+	t.mu.RLock()
+	uid, exists := t.uuidMap[user]
+	if !exists {
+		t.mu.RUnlock()
+		return nil, false
+	}
+	if lim := t.buckets[uid]; lim != nil {
+		t.limiter.mu.RLock()
+		u, userExists := t.limiter.users[uid]
+		t.limiter.mu.RUnlock()
+		if !userExists {
+			t.mu.RUnlock()
+			return nil, false
+		}
+		limited := t.effective(uid, u.SpeedLimit) > 0
+		t.mu.RUnlock()
+		return lim, limited
+	}
+	t.mu.RUnlock()
+
+	// 首次建桶与更新桶使用同一把写锁，避免首次连接把过期的不限速设置写回。
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	uid, exists := t.uuidMap[user]
+	uid, exists = t.uuidMap[user]
 	if !exists {
 		return nil, false
 	}

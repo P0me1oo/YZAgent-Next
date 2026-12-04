@@ -38,16 +38,18 @@ func (m *Manager) retireLocked(item Revocation) {
 			item.Run = m.run
 		}
 	}
-	m.seq++
-	m.retired[item.Lease] = retiredSource{item: item, sequence: m.seq}
+	seq := m.seq.Add(1)
+	m.retired[item.Lease] = retiredSource{item: item, sequence: seq}
 	m.changedLocked()
 }
 
 func (m *Manager) removeSourceLocked(source *sourceState) {
+	source.retired.Store(true)
 	if source.expiry != nil {
 		source.expiry.Stop()
 	}
 	delete(m.sources, source.key)
+	m.deleteFastSourceLocked(source.key, source)
 	m.retireLocked(Revocation{UserID: source.key.user, IP: source.key.ip, Lease: source.lease,
 		Run: source.run, ConfirmedSequence: source.leaseSequence})
 }
@@ -75,11 +77,11 @@ func (m *Manager) installLeaseLocked(item Lease, deadline time.Time, sequence ui
 	key := sourceKey{user: item.UserID, ip: item.IP}
 	source := m.sources[key]
 	if source != nil {
-		if source.confirmedSequence > sequence || source.revoked {
+		if source.confirmedSequence > sequence || source.revoked.Load() {
 			return false
 		}
 		if source.lease != item.Lease {
-			if len(source.permits) > 0 {
+			if source.refs.Load() > 0 {
 				return false
 			}
 			m.removeSourceLocked(source)
@@ -92,14 +94,21 @@ func (m *Manager) installLeaseLocked(item Lease, deadline time.Time, sequence ui
 			return time.Now().Before(source.deadline)
 		}
 	}
+	created := false
 	if source == nil {
-		source = &sourceState{key: key, run: m.run, lease: item.Lease, permits: make(map[*Permit]struct{})}
+		source = &sourceState{key: key, run: m.run, lease: item.Lease}
 		m.sources[key] = source
+		created = true
 	}
 	source.confirmedAt, source.expiresAt, source.confirmedSequence = item.ConfirmedAt, item.ExpiresAt, sequence
 	source.leaseSequence = item.ConfirmedSequence
 	source.omissionSequence = sequence
 	source.deadline = deadline
+	deadlineCopy := deadline
+	source.deadlineRef.Store(&deadlineCopy)
+	if created {
+		m.putFastSourceLocked(source)
+	}
 	delete(m.retired, item.Lease)
 	if source.expiry != nil {
 		source.expiry.Stop()
@@ -113,10 +122,8 @@ func (m *Manager) expireSource(source *sourceState, deadline time.Time) {
 	var permits []*Permit
 	m.mu.Lock()
 	if m.sources[source.key] == source && source.deadline.Equal(deadline) && !time.Now().Before(deadline) {
-		for permit := range source.permits {
-			permits = append(permits, permit)
-		}
-		if len(source.permits) == 0 {
+		permits = source.drainPermits()
+		if source.refs.Load() == 0 {
 			m.removeSourceLocked(source)
 		}
 	}
@@ -150,6 +157,7 @@ func (m *Manager) SetUsers(ids []int) {
 		}
 	}
 	m.users = users
+	m.publishFastLocked()
 	for _, source := range m.sources {
 		if !users[source.key.user] {
 			removed[source.key.user] = true
@@ -157,12 +165,12 @@ func (m *Manager) SetUsers(ids []int) {
 		}
 	}
 	if len(removed) > 0 {
-		m.seq++
+		seq := m.seq.Add(1)
 		if m.permissionBarriers == nil {
 			m.permissionBarriers = make(map[int]uint64)
 		}
 		for id := range removed {
-			m.permissionBarriers[id] = m.seq
+			m.permissionBarriers[id] = seq
 		}
 	}
 	permits := m.revokeLocked(revoked, 0)
@@ -214,7 +222,7 @@ func (m *Manager) acceptLeases(reply SyncReply, sequence uint64, started time.Ti
 			// 用本次收到的身份归还，不重建许可，也不沿用旧会话的编号。
 			item.Run, item.ConfirmedSequence = m.run, lease.ConfirmedSequence
 			idle = append(idle, item)
-		} else if source.lease == item.Lease && len(source.permits) == 0 &&
+		} else if source.lease == item.Lease && source.refs.Load() == 0 &&
 			source.confirmedSequence <= sequence && source.omissionSequence <= sequence {
 			idle = append(idle, item)
 		}
@@ -287,8 +295,8 @@ func (m *Manager) cachedAttempt(ctx context.Context, request AdmissionRequest) (
 		// 安装发生在当前所有已采样快照之后；在途的旧空列表不能删除刚授予的许可。
 		installed := m.run == request.Run && m.installLeaseLocked(item, deadline, snapshot.Sequence)
 		if installed {
-			m.seq++
-			m.sources[sourceKey{user: item.UserID, ip: item.IP}].omissionSequence = m.seq
+			seq := m.seq.Add(1)
+			m.sources[sourceKey{user: item.UserID, ip: item.IP}].omissionSequence = seq
 		}
 		m.mu.Unlock()
 		if !installed {

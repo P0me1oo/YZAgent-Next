@@ -263,3 +263,39 @@ func TestCloseAcknowledgmentDoesNotDiscardLaterRelease(t *testing.T) {
 		t.Fatal("旧确认丢掉了稍后关闭的来源")
 	}
 }
+
+func TestActiveLeaseHotPathAvoidsManagerMutex(t *testing.T) {
+	m := testManager(t, &testRemote{})
+	first := acquire(t, m, 1, "8.8.8.8")
+
+	// 在持有管理器互斥锁期间，已生效租约的复用、有效性校验、多路复用子连接更新和非末次释放均不应阻塞。
+	m.mu.Lock()
+	done := make(chan error, 1)
+	go func() {
+		second, err := m.Acquire(t.Context(), 1, "8.8.8.8")
+		if err != nil || second == nil {
+			done <- fmt.Errorf("快路径复用失败: %v", err)
+			return
+		}
+		if !second.Valid() || !second.NewConnection() {
+			second.Release()
+			done <- errors.New("快路径校验或子连接更新失败")
+			return
+		}
+		second.Release()
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		m.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		m.mu.Unlock()
+		t.Fatal("已生效租约热路径仍抢占了管理器锁 m.mu")
+	}
+	if !first.Valid() {
+		t.Fatal("首条连接许可应保持有效")
+	}
+}

@@ -194,3 +194,33 @@ func TestSpeedTrackerStableLimiterFollowsPlanChanges(t *testing.T) {
 		t.Fatal("未知用户不应返回限速器")
 	}
 }
+
+func TestSpeedTrackerGetLimiterFastPathWithoutWriteLock(t *testing.T) {
+	l := New()
+	st := NewSpeedTracker(l)
+	l.UpdateUsers([]model.UserSpec{{ID: 1, UUID: "u1", SpeedLimit: 0}})
+	st.UpdateBuckets()
+
+	// 无任何限速用户时，即使持有写锁，无锁快路径仍应直接返回 nil。
+	st.mu.Lock()
+	got := st.GetLimiter("u1")
+	st.mu.Unlock()
+	if got != nil {
+		t.Fatal("无限速用户快路径应无锁返回 nil")
+	}
+
+	// 已建桶的限速用户在持有读锁期间可并发通过读锁读取。
+	l.UpdateUsers([]model.UserSpec{{ID: 1, UUID: "u1", SpeedLimit: 10}})
+	st.UpdateBuckets()
+	first := st.GetLimiter("u1")
+	if first == nil {
+		t.Fatal("限速用户应返回令牌桶")
+	}
+	st.mu.RLock()
+	second := st.GetLimiter("u1")
+	stable := st.GetStableLimiter("u1")
+	st.mu.RUnlock()
+	if second != first || stable != first {
+		t.Fatal("已存在桶读取不应抢占写锁且应返回同一实例")
+	}
+}
