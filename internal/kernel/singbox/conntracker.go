@@ -162,7 +162,6 @@ type ConnTracker struct {
 	probeNames      map[string]bool
 	blockLog        *accesslog.Recorder
 	relayAccess     kernel.RelayAccess
-	deviceFilter    *deviceip.Filter
 	deviceGate      atomic.Pointer[devicegate.Manager]
 	traffic         *trafficTotals
 	usersMu         sync.RWMutex
@@ -202,7 +201,6 @@ const globalDeviceStateTTL = 2 * time.Minute
 // NewConnTracker creates a tracker.
 func NewConnTracker(_ int) *ConnTracker {
 	return &ConnTracker{
-		deviceFilter:  deviceip.DefaultFilter(),
 		traffic:       newTrafficTotals(),
 		users:         make(map[int]*userStats),
 		uuidMap:       make(map[string]int),
@@ -577,12 +575,12 @@ func (t *ConnTracker) checkConnGate(us *userStats, userID int, sourceIP string) 
 
 // checkDeviceGate rejects connections exceeding device limit.
 // Strategy: merge local + global state when fresh; local-only when stale.
-// 本地登记包含所有来源；非公网或名单内的来源不占名额，按当前名单现场筛选。
+// 本地登记包含所有来源；非公网来源不占名额。
 func (t *ConnTracker) checkDeviceGate(us *userStats, userID int, sourceIP string, limit int) bool {
 	if t.deviceGate.Load().Enabled() {
 		return false
 	}
-	newKey := t.deviceFilter.CountKey(sourceIP)
+	newKey := deviceip.Normalize(sourceIP)
 	if us == nil || limit <= 0 || newKey == "" {
 		return false
 	}
@@ -590,7 +588,7 @@ func (t *ConnTracker) checkDeviceGate(us *userStats, userID int, sourceIP string
 	us.mu.RLock()
 	localIPs := make(map[string]bool, len(us.ips))
 	for ip := range us.ips {
-		if key := t.deviceFilter.CountKey(ip); key != "" {
+		if key := deviceip.Normalize(ip); key != "" {
 			localIPs[key] = true
 		}
 	}
@@ -657,7 +655,7 @@ func (t *ConnTracker) acquireDevice(ctx context.Context, userID int, sourceIP st
 	}
 	var permit *devicegate.Permit
 	var err error
-	if t.deviceFilter.CountKey(sourceIP) != "" {
+	if deviceip.Normalize(sourceIP) != "" {
 		permit, err = gate.Acquire(ctx, userID, sourceIP)
 	}
 	if err == nil && us != nil {

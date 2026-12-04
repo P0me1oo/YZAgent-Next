@@ -40,7 +40,7 @@ func ProxyProtocolPrefixesForNode(node *model.NodeSpec) []netip.Prefix {
 }
 
 // ProxyProtocolPrefixes 将节点开关转换为核心已有的实例级信任策略。
-// 关闭不解析，开启允许所有 IPv4/IPv6 来源；统计排除名单不参与接收判断。
+// 关闭不解析，开启允许所有 IPv4/IPv6 来源。
 func ProxyProtocolPrefixes(setting *bool) []netip.Prefix {
 	if setting == nil || !*setting {
 		return nil

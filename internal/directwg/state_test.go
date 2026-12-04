@@ -24,7 +24,7 @@ func stateUser(t *testing.T) model.UserSpec {
 	}
 	return model.UserSpec{ID: 1, UUID: "dedicated-test-user", DeviceLimit: 1, WireGuard: &panel.WireGuardPeer{PublicKey: base64.StdEncoding.EncodeToString(k.PublicKey().Bytes()), Address: []string{"10.0.0.2/32"}}}
 }
-func TestIPAdmissionSharesQuotaAndExclusions(t *testing.T) {
+func TestIPAdmissionSharesQuota(t *testing.T) {
 	s := newState()
 	u := stateUser(t)
 	s.replaceUsers([]model.UserSpec{u})
@@ -37,10 +37,6 @@ func TestIPAdmissionSharesQuotaAndExclusions(t *testing.T) {
 	}
 	if !s.admit(key, netip.MustParseAddr("8.8.8.8"), true, now) {
 		t.Fatal("已有来源被重复计数")
-	}
-	s.filter.SetExcluded([]string{"1.1.1.1"})
-	if !s.admit(key, netip.MustParseAddr("1.1.1.1"), true, now) {
-		t.Fatal("排除来源被拒绝")
 	}
 	if s.admit(key, netip.MustParseAddr("9.9.9.9"), false, now) {
 		t.Fatal("空保活建立了未准入的来源")

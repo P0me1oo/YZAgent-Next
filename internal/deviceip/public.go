@@ -13,7 +13,7 @@ func Normalize(raw string) string {
 	return deviceKey(addr)
 }
 
-// PublicAddress 返回完整的公网来源地址，供面板在原始地址上应用排除名单。
+// PublicAddress 返回完整的公网来源地址；非公网地址返回空字符串。
 func PublicAddress(raw string) string {
 	addr, ok := publicAddr(raw)
 	if !ok {

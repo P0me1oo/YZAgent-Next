@@ -23,7 +23,6 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/devicegate"
-	"github.com/P0me1oo/YZ-Agent/internal/deviceip"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/P0me1oo/YZ-Agent/internal/systemwg"
@@ -66,31 +65,18 @@ type SingBox struct {
 	deviceLimitFunc func(string) (int, bool)
 
 	// connLimiter 做连接数和新建速率准入，同样转发给每个新建的 ConnTracker。
-	connLimiter      model.ConnLimiter
-	deviceGate       *devicegate.Manager
-	deviceFilter     *deviceip.Filter
-	ownsDeviceFilter bool
-	proxyTrust       *listener.ProxyProtocolTrust
-	proxyPrefixes    []netip.Prefix
-	proxyProtocol    *bool
+	connLimiter   model.ConnLimiter
+	deviceGate    *devicegate.Manager
+	proxyTrust    *listener.ProxyProtocolTrust
+	proxyPrefixes []netip.Prefix
+	proxyProtocol *bool
 }
 
 func New(cfg config.KernelConfig) *SingBox {
 	return &SingBox{
-		cfg: cfg, traffic: newTrafficTotals(), deviceFilter: deviceip.DefaultFilter(),
+		cfg: cfg, traffic: newTrafficTotals(),
 		proxyTrust: &listener.ProxyProtocolTrust{},
 	}
-}
-
-func (s *SingBox) SetDeviceIPExclude(entries []string) ([]string, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.ownsDeviceFilter {
-		s.deviceFilter = &deviceip.Filter{}
-		s.ownsDeviceFilter = true
-	}
-	invalid, changed := s.deviceFilter.SetExcluded(entries)
-	return invalid, changed
 }
 
 var _ kernel.Kernel = (*SingBox)(nil)
@@ -197,7 +183,6 @@ func (s *SingBox) startLocked(prepareCtx context.Context, nodeConfig *model.Node
 	tracker := NewConnTracker(0)
 	tracker.blockLog = s.blockLog
 	tracker.deviceGate.Store(s.deviceGate)
-	tracker.deviceFilter = s.deviceFilter
 	tracker.traffic = s.traffic
 	if previous := s.connTracker; previous != nil {
 		// 设备快照更新时整体替换 map，可共享只读快照；沿用时间戳以保留原过期语义。

@@ -11,7 +11,7 @@ import (
 
 func TestNextAccessPolicyMappingAndValidation(t *testing.T) {
 	var wire panel.NodeConfig
-	if err := json.Unmarshal([]byte(`{"access_policy_version":1,"accept_proxy_protocol":true,"trusted_proxy_ips":["192.0.2.1"],"device_ip_exclude":["8.8.8.8"]}`), &wire); err != nil {
+	if err := json.Unmarshal([]byte(`{"access_policy_version":1,"accept_proxy_protocol":true,"trusted_proxy_ips":["192.0.2.1"]}`), &wire); err != nil {
 		t.Fatal(err)
 	}
 	spec := NodeSpecFromPanel(&wire)

@@ -12,7 +12,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 )
 
-// 新旧配置均按布尔开关接收，不以统计排除名单决定信任范围。
+// 新旧配置均按布尔开关接收。
 func TestProxyProtocolBooleanSwitchControlsTrustedHeaders(t *testing.T) {
 	trust := &internet.ProxyProtocolTrust{}
 	ctx := internet.ContextWithProxyProtocolTrust(context.Background(), trust)
@@ -48,7 +48,7 @@ func TestProxyProtocolBooleanSwitchControlsTrustedHeaders(t *testing.T) {
 	for _, node := range []*model.NodeSpec{
 		{AcceptProxyProtocol: new(true)},
 		{AcceptProxyProtocol: new(false), NetworkSettings: map[string]any{"acceptProxyProtocol": true}},
-		{DeviceIPExclude: []string{"127.0.0.1"}},
+		{},
 		{NetworkSettings: map[string]any{"acceptProxyProtocol": true}},
 	} {
 		trust.Set(kernel.ProxyProtocolPrefixes(node.ProxyProtocolSetting()))

@@ -41,7 +41,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/accesslog"
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/devicegate"
-	"github.com/P0me1oo/YZ-Agent/internal/deviceip"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel/geodata"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
@@ -93,11 +92,9 @@ type Xray struct {
 	// connLimiter 做连接数和新建速率准入，每次重启后转发给新的 LimitDispatcher。
 	connLimiter        model.ConnLimiter
 	deviceGate         *devicegate.Manager
-	deviceFilter       *deviceip.Filter
 	proxyTrust         *internet.ProxyProtocolTrust
 	proxyProtocol      *bool
 	proxyPrefixes      []netip.Prefix
-	ownsDeviceFilter   bool
 	globalDevices      map[int][]string
 	globalDeviceUpdate time.Time
 
@@ -112,21 +109,8 @@ func New(cfg config.KernelConfig) *Xray {
 		cumTraffic:          make(map[int][2]int64),
 		cumRelayTraffic:     make(map[int][2]int64),
 		cumRelayUserTraffic: make(map[int]map[int][2]int64),
-		deviceFilter:        deviceip.DefaultFilter(),
 		proxyTrust:          &internet.ProxyProtocolTrust{},
 	}
-}
-
-// SetDeviceIPExclude 更新设备排除名单，不改变 PROXY 接收开关。
-func (x *Xray) SetDeviceIPExclude(entries []string) ([]string, bool) {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if !x.ownsDeviceFilter {
-		x.deviceFilter = &deviceip.Filter{}
-		x.ownsDeviceFilter = true
-	}
-	invalid, changed := x.deviceFilter.SetExcluded(entries)
-	return invalid, changed
 }
 
 func (x *Xray) Name() string { return "xray" }
@@ -229,7 +213,6 @@ func (x *Xray) startLockedContext(prepareCtx context.Context, nodeConfig *model.
 		}
 	}()
 	ctx = internet.ContextWithProxyProtocolTrust(ctx, x.proxyTrust)
-	ctx = context.WithValue(ctx, deviceFilterContextKey{}, x.deviceFilter)
 	ctx = context.WithValue(ctx, blockLogContextKey{}, x.blockLog)
 	ctx = singService.ContextWithDefaultRegistry(ctx)
 	singService.MustRegister[ntp.TimeService](ctx, timesync.Default())

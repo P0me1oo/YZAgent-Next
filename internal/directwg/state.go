@@ -41,7 +41,6 @@ type State struct {
 	byKey       map[string]int
 	byAddress   map[netip.Addr]int
 	totals      map[int][2]int64
-	filter      *deviceip.Filter
 	global      map[int][]string
 	globalAt    time.Time
 	speed       func(string) *rate.Limiter
@@ -51,7 +50,7 @@ type State struct {
 
 func newState() *State {
 	return &State{users: make(map[int]*userState), byKey: make(map[string]int),
-		byAddress: make(map[netip.Addr]int), totals: make(map[int][2]int64), filter: &deviceip.Filter{}}
+		byAddress: make(map[netip.Addr]int), totals: make(map[int][2]int64)}
 }
 
 func validAt(u *userState, now time.Time) bool {
@@ -160,7 +159,7 @@ func (s *State) admitLocked(key string, source netip.Addr, payload bool, now tim
 		return true
 	}
 	s.pruneSourcesLocked(u, now)
-	if s.deviceGate.Enabled() && s.filter.CountKey(raw) != "" {
+	if s.deviceGate.Enabled() && deviceip.Normalize(raw) != "" {
 		return s.admitManagedSourceLocked(u, raw, payload, now)
 	}
 	if !payload {
@@ -170,17 +169,17 @@ func (s *State) admitLocked(key string, source netip.Addr, payload bool, now tim
 		}
 		return false
 	}
-	counted := s.filter.CountKey(raw)
+	counted := deviceip.Normalize(raw)
 	if u.spec.DeviceLimit > 0 && counted != "" {
 		keys := make(map[string]bool)
 		for ip := range u.sources {
-			if k := s.filter.CountKey(ip); k != "" {
+			if k := deviceip.Normalize(ip); k != "" {
 				keys[k] = true
 			}
 		}
 		if now.Sub(s.globalAt) < globalTTL {
 			for _, ip := range s.global[u.spec.ID] {
-				if k := s.filter.CountKey(ip); k != "" {
+				if k := deviceip.Normalize(ip); k != "" {
 					keys[k] = true
 				}
 			}
@@ -278,7 +277,7 @@ func (s *State) track(id int, conn io.Closer, sources ...netip.Addr) (*userState
 	if len(sources) > 0 {
 		public = sources[0]
 	}
-	if s.deviceGate.Enabled() && s.filter.CountKey(public.String()) != "" {
+	if s.deviceGate.Enabled() && deviceip.Normalize(public.String()) != "" {
 		permit = u.sourcePermits[public.String()]
 		if permit == nil || !permit.Valid() {
 			s.mu.Unlock()

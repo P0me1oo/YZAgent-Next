@@ -176,7 +176,6 @@ func NodeSpecFromPanel(nc *panel.NodeConfig) *NodeSpec {
 		AcceptProxyProtocol: cloneBool(nc.AcceptProxyProtocol),
 		AutoFirewall:        cloneBool(nc.AutoFirewall),
 		Relay:               relay,
-		DeviceIPExclude:     append([]string(nil), nc.DeviceIPExclude...),
 		SourcePolicy:        sourcepolicy.Clone(nc.SourcePolicy),
 		WireGuard:           CloneWireGuardConfig(nc.WireGuard),
 	}

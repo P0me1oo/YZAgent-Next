@@ -21,21 +21,19 @@ func validateAccessPolicy(n *NodeSpec) error {
 	if n.GetProxyProtocol() && len(n.TrustedProxyIPs) == 0 {
 		return fmt.Errorf("PROXY 接收缺少可信来源")
 	}
-	for _, list := range [][]string{n.TrustedProxyIPs, n.DeviceIPExclude} {
-		if len(list) > 128 {
-			return fmt.Errorf("来源名单超过容量")
-		}
-		for _, value := range list {
-			if ip, err := netip.ParseAddr(value); err == nil {
-				if ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
-					return fmt.Errorf("来源 IP 无效")
-				}
-			} else if p, err := netip.ParsePrefix(value); err != nil || p.Bits() == 0 || p.Addr().Is4In6() || p.Addr().IsMulticast() {
-				return fmt.Errorf("来源网段无效")
+	if len(n.TrustedProxyIPs) > 128 {
+		return fmt.Errorf("来源名单超过容量")
+	}
+	for _, value := range n.TrustedProxyIPs {
+		if ip, err := netip.ParseAddr(value); err == nil {
+			if ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
+				return fmt.Errorf("来源 IP 无效")
 			}
+		} else if p, err := netip.ParsePrefix(value); err != nil || p.Bits() == 0 || p.Addr().Is4In6() || p.Addr().IsMulticast() {
+			return fmt.Errorf("来源网段无效")
 		}
 	}
-	if n.IsRelayLanding() && (n.SourcePolicy.Enabled() || n.GetProxyProtocol() || len(n.DeviceIPExclude) > 0) {
+	if n.IsRelayLanding() && (n.SourcePolicy.Enabled() || n.GetProxyProtocol()) {
 		return fmt.Errorf("内部中转来源策略须设置在入口")
 	}
 	if n.SourcePolicy != nil {

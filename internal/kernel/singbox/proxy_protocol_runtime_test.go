@@ -24,7 +24,6 @@ func TestProxyProtocolRuntime(t *testing.T) {
 				node.AcceptProxyProtocol = new(true)
 				user := runtimeUser(t, 2401)
 				core := New(config.KernelConfig{Type: "singbox", LogLevel: "fatal", ConfigDir: t.TempDir()})
-				core.SetDeviceIPExclude([]string{"127.0.0.1"})
 				cert := kernel.TLSCert{}
 				if protocol == "trojan" {
 					cert = runtimeCertificate(t)
@@ -72,38 +71,23 @@ func TestProxyProtocolRuntimePolicyLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	for step := range 2 {
-		invalid, changed := core.SetDeviceIPExclude([]string{"127.0.0.1"})
-		if len(invalid) != 0 || !changed {
-			t.Fatalf("名单更新失败: invalid=%v, changed=%v", invalid, changed)
-		}
-		if _, changed := core.SetDeviceIPExclude([]string{"127.0.0.1"}); changed {
-			t.Fatal("重复名单不应触发更新")
-		}
-		instance := core.box
 		conn := runtimeDial(t, client, echo)
 		runtimeExchange(t, conn)
-		core.SetDeviceIPExclude(nil)
-		if core.box != instance {
-			t.Fatal("更新统计排除名单重建了监听器")
-		}
 		runtimeExchange(t, conn)
-		withoutList := runtimeDial(t, client, echo)
-		runtimeExchange(t, withoutList)
-		withoutList.Close()
+		extra := runtimeDial(t, client, echo)
+		runtimeExchange(t, extra)
+		extra.Close()
 		conn.Close()
 		if step == 0 {
 			core.Stop()
-			core.SetDeviceIPExclude([]string{"127.0.0.1"})
 			if err := core.Start(t.Context(), node, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
 				t.Fatal(err)
 			}
 			recovered := runtimeDial(t, client, echo)
 			runtimeExchange(t, recovered)
 			recovered.Close()
-			core.SetDeviceIPExclude(nil)
 		}
 	}
-	core.SetDeviceIPExclude([]string{"127.0.0.1"})
 	reloaded := *node
 	reloaded.ServerPort = runtimeDualPort(t)
 	if err := core.Reload(t.Context(), &reloaded, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
@@ -121,7 +105,6 @@ func TestProxyProtocolRuntimeInstanceIsolation(t *testing.T) {
 		node := runtimeNode(t, "shadowsocks2022-128")
 		node.AcceptProxyProtocol = new(trusted)
 		core := New(config.KernelConfig{Type: "singbox", LogLevel: "fatal", ConfigDir: t.TempDir()})
-		core.SetDeviceIPExclude([]string{"127.0.0.1"})
 		if err := core.Start(t.Context(), node, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +129,6 @@ func TestProxyProtocolRuntimeSourcePolicy(t *testing.T) {
 	node.SourceBlockCIDRs = []string{"203.0.114.94/32"}
 	user := runtimeUser(t, 2404)
 	core := New(config.KernelConfig{Type: "singbox", LogLevel: "fatal", ConfigDir: t.TempDir()})
-	core.SetDeviceIPExclude([]string{"127.0.0.1"})
 	if err := core.Start(t.Context(), node, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
 		t.Fatal(err)
 	}

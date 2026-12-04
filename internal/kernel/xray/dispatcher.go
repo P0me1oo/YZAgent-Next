@@ -40,8 +40,6 @@ var origDispatcherFactory common.ConfigCreator
 // The Xray kernel reads it to configure limits and get connections.
 var globalLimitDispatcher atomic.Pointer[LimitDispatcher]
 
-type deviceFilterContextKey struct{}
-
 func init() {
 	configType := reflect.TypeOf((*xrayDispatcher.Config)(nil))
 	origDispatcherFactory = typeCreatorRegistry[configType]
@@ -62,11 +60,7 @@ func limitDispatcherFactory(ctx context.Context, config interface{}) (interface{
 		innerDisp:   inner,
 		coreContext: ctx,
 	}
-	ld.deviceFilter, _ = ctx.Value(deviceFilterContextKey{}).(*deviceip.Filter)
 	ld.blockLog, _ = ctx.Value(blockLogContextKey{}).(*accesslog.Recorder)
-	if ld.deviceFilter == nil {
-		ld.deviceFilter = deviceip.DefaultFilter()
-	}
 	globalLimitDispatcher.Store(ld)
 	nlog.Core().Debug("xray: limit dispatcher installed")
 	return ld, nil
@@ -89,7 +83,6 @@ type LimitDispatcher struct {
 	relayConnectionID atomic.Uint64
 	inner             interface{}        // original DefaultDispatcher (Feature + Dispatcher)
 	innerDisp         routing.Dispatcher // same object, typed as Dispatcher
-	deviceFilter      *deviceip.Filter
 	deviceGate        atomic.Pointer[devicegate.Manager]
 
 	// 限制和身份映射由读写锁保护，变更上限不迁移或清空已有连接。
@@ -174,10 +167,7 @@ func (s *relaySourceSet) connectionCount() int {
 }
 
 func (d *LimitDispatcher) countKey(raw string) string {
-	if d.deviceFilter != nil {
-		return d.deviceFilter.CountKey(raw)
-	}
-	return deviceip.CountKey(raw)
+	return deviceip.Normalize(raw)
 }
 
 // ipCounter 保存用户的实际连接引用数，不随是否设置设备上限而变化。

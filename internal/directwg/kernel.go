@@ -245,17 +245,6 @@ func (m *Managed) ClearGlobalDevices() {
 	m.state.mu.Unlock()
 	m.Kernel.ClearGlobalDevices()
 }
-func (m *Managed) SetDeviceIPExclude(entries []string) ([]string, bool) {
-	m.state.mu.Lock()
-	normalized, changed := m.state.filter.SetExcluded(entries)
-	m.state.mu.Unlock()
-	if v, ok := m.Kernel.(interface {
-		SetDeviceIPExclude([]string) ([]string, bool)
-	}); ok {
-		v.SetDeviceIPExclude(entries)
-	}
-	return normalized, changed
-}
 func (m *Managed) NeedsStableSpeedLimiter() bool {
 	v, ok := m.Kernel.(kernel.StableSpeedLimiterConsumer)
 	return ok && v.NeedsStableSpeedLimiter()

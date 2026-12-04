@@ -4,8 +4,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/P0me1oo/YZ-Agent/internal/deviceip"
 )
 
 func TestProcess_InitialTraffic(t *testing.T) {
@@ -246,9 +244,6 @@ func TestTrafficAccumulation(t *testing.T) {
 }
 
 func TestFlushAliveIPsPreservesPublicSourceAddresses(t *testing.T) {
-	deviceip.SetExcluded([]string{"203.0.114.0/24"})
-	t.Cleanup(func() { deviceip.SetExcluded(nil) })
-
 	tr := New()
 	tr.Process(map[int][2]int64{}, map[int]map[string]bool{
 		1: {"203.0.114.7": true, "::ffff:1.1.1.1": true, "1.1.1.1": true, "10.0.0.2": true, "2400:cb00:1:2::abcd": true},
@@ -259,12 +254,12 @@ func TestFlushAliveIPsPreservesPublicSourceAddresses(t *testing.T) {
 	flushed := tr.FlushAliveIPs()
 	slices.Sort(flushed[1])
 	if !slices.Equal(flushed[1], []string{"1.1.1.1", "203.0.114.7", "2400:cb00:1:2::abcd"}) || !slices.Equal(flushed[2], []string{"203.0.114.8"}) || len(flushed) != 2 {
-		t.Fatalf("设备上报应保留完整公网来源并由面板过滤，得到 %v", flushed)
+		t.Fatalf("设备上报应保留完整公网来源，得到 %v", flushed)
 	}
-	// 在线人数按全部来源统计，只走转发的用户也算在线。
+	// 在线人数按全部来源统计，内网或本机连接也算在线。
 	online := tr.CurrentOnline()
 	if online[1] != 5 || online[2] != 1 || online[3] != 1 {
-		t.Fatalf("在线人数应包含不计入设备数的来源，得到 %v", online)
+		t.Fatalf("在线人数应包含全部活跃来源，得到 %v", online)
 	}
 }
 

@@ -12,8 +12,8 @@ import (
 // snapshot is an immutable point-in-time view of tracker state.
 // It is swapped atomically so readers never block writers.
 type snapshot struct {
-	aliveIPs    map[int]map[string]bool // userID → set of source IPs（含不计入设备数的来源）
-	online      map[int]int             // userID → distinct IP count（含不计入设备数的来源）
+	aliveIPs    map[int]map[string]bool // userID → set of source IPs
+	online      map[int]int             // userID → distinct IP count
 	connCount   int
 	onlineCount int
 	inSpeed     int64 // 字节每秒

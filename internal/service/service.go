@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -563,7 +562,6 @@ func (s *Service) initialSetup(ctx context.Context) error {
 	s.metricsMu.Lock()
 	s.lastConfig = bootstrap.Config
 	s.metricsMu.Unlock()
-	s.applyDeviceIPExclude(bootstrap.Config)
 	s.applySchedulingTargets(bootstrap.Config)
 	s.lastConfigHash = computeConfigHash(bootstrap.Config)
 	s.updateUserState(bootstrap.Users)
@@ -874,8 +872,6 @@ func (s *Service) applyPullResult(ctx context.Context, result pullResult) {
 	s.wsResyncPending.Store(false)
 	s.applyDeviceSnapshot(result.deviceVersion, result.deviceUsers)
 	if result.config != nil {
-		// 名单和其他配置一样，只在顺序校验通过后由主循环应用。
-		s.applyDeviceIPExclude(result.config)
 		s.applySchedulingTargets(result.config)
 		if result.configHash != "" && result.configHash == s.lastConfigHash {
 			result.config = nil
@@ -1136,7 +1132,7 @@ func (s *Service) applyChanges(ctx context.Context, configChanged, usersChanged 
 	// If config changed, delegate to kernel.Reload. The kernel implementation
 	// decides whether to hot-swap users, reconstruct inbounds, or restart itself.
 	// 来源规则变更先停旧监听，避免重载过程中出现没有保护的监听窗口。
-	if s.kernel.IsRunning() && ((s.lastConfig.AccessPolicyVersion > 0 && s.appliedState.Config != nil && !slices.Equal(s.lastConfig.DeviceIPExclude, s.appliedState.Config.DeviceIPExclude)) || (s.lastConfig.ManagesFirewall() && s.lastConfig.SourcePolicy.Enabled()) ||
+	if s.kernel.IsRunning() && ((s.lastConfig.ManagesFirewall() && s.lastConfig.SourcePolicy.Enabled()) ||
 		(s.appliedState.Config != nil && s.appliedState.Config.ManagesFirewall() && s.appliedState.Config.SourcePolicy.Enabled()) ||
 		(s.appliedState.Config != nil && s.appliedState.Config.ManagesFirewall() != s.lastConfig.ManagesFirewall())) {
 		s.stopKernel()
@@ -1886,27 +1882,6 @@ func (s *Service) applySchedulingTargets(cfg *model.NodeSpec) {
 	}
 }
 
-// applyDeviceIPExclude 更新当前实例的前置服务器名单，不影响同进程其他节点。
-// 名单内来源只豁免设备计数，PROXY 信任由独立名单决定。
-func (s *Service) applyDeviceIPExclude(cfg *model.NodeSpec) {
-	setter, ok := s.kernel.(interface {
-		SetDeviceIPExclude([]string) ([]string, bool)
-	})
-	if !ok {
-		return
-	}
-	invalid, changed := setter.SetDeviceIPExclude(cfg.DeviceIPExclude)
-	if len(invalid) > 0 {
-		s.logger().Warn("device ip exclude list has invalid entries, skipped", "entries", invalid)
-	}
-	if changed {
-		if cfg.AccessPolicyVersion > 0 && s.deviceGate != nil {
-			s.deviceGate.RetireExcluded(cfg.DeviceIPExclude)
-		}
-		s.logger().Info("device ip exclude list updated", "entries", len(cfg.DeviceIPExclude)-len(invalid))
-	}
-}
-
 // computeConfigHash returns a deterministic hash of the node config.
 // It uses JSON marshaling to ensure all fields are captured, ensuring that
 // any configuration change correctly triggers a kernel reload.
@@ -1918,10 +1893,6 @@ func computeConfigHash(cfg *model.NodeSpec) string {
 	// We marshal the entire config to be safe. Node config updates are low-frequency,
 	// so the robustness of capturing all fields outweighs the micro-performance of manual hashing.
 	data, _ := json.Marshal(cfg)
-	if cfg.AccessPolicyVersion > 0 {
-		excluded, _ := json.Marshal(cfg.DeviceIPExclude)
-		h.Write(excluded)
-	}
 	h.Write(data)
 	return fmt.Sprintf("%x", h.Sum(nil))
 }

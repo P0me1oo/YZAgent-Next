@@ -67,15 +67,9 @@ func TestNodeProxyProtocolSwitchLifecycleAndIsolation(t *testing.T) {
 			node := runtimeNode(t, "vless")
 			node.AcceptProxyProtocol = new(true)
 			core := relayStartCore(t, kind, node, []model.UserSpec{user}, kernel.TLSCert{}, target.String())
-			setter := core.(interface {
-				SetDeviceIPExclude([]string) ([]string, bool)
-			})
 			other := runtimeNode(t, "vless")
 			other.AcceptProxyProtocol = new(false)
-			otherCore := relayStartCore(t, kind, other, []model.UserSpec{user}, kernel.TLSCert{}, target.String())
-			otherCore.(interface {
-				SetDeviceIPExclude([]string) ([]string, bool)
-			}).SetDeviceIPExclude([]string{"127.0.0.1"})
+			_ = relayStartCore(t, kind, other, []model.UserSpec{user}, kernel.TLSCert{}, target.String())
 			otherForwarded := *other
 			otherForwarded.ServerPort = proxyProtocolForwarder(t, other.ServerPort, 2, "203.0.114.97")
 			runtimeReject(t, runtimeClient(t, &otherForwarded, user), echo)
@@ -90,7 +84,6 @@ func TestNodeProxyProtocolSwitchLifecycleAndIsolation(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				setter.SetDeviceIPExclude([]string{"127.0.0.1"})
 				for _, version := range []byte{1, 2} {
 					t.Run(fmt.Sprintf("step%d/v%d", i, version), func(t *testing.T) {
 						forwarded := changed
@@ -102,14 +95,6 @@ func TestNodeProxyProtocolSwitchLifecycleAndIsolation(t *testing.T) {
 							runtimeReject(t, client, echo)
 						}
 					})
-				}
-				setter.SetDeviceIPExclude(nil)
-				withoutList := changed
-				withoutList.ServerPort = proxyProtocolForwarder(t, changed.ServerPort, 2, "203.0.114.97")
-				if enabled {
-					runtimeExchange(t, runtimeDial(t, runtimeClient(t, &withoutList, user), echo))
-				} else {
-					runtimeReject(t, runtimeClient(t, &withoutList, user), echo)
 				}
 				runtimeExchange(t, runtimeDial(t, runtimeClient(t, &changed, user), echo))
 				runtimeReject(t, runtimeClient(t, &otherForwarded, user), echo)
@@ -134,16 +119,9 @@ func TestNodeProxyProtocolLegacySwitch(t *testing.T) {
 			target := runtimeEcho(t)
 			echo := singM.ParseSocksaddr("198.51.100.10:80")
 			core := relayStartCore(t, kind, node, []model.UserSpec{user}, kernel.TLSCert{}, target.String())
-			setter := core.(interface {
-				SetDeviceIPExclude([]string) ([]string, bool)
-			})
 			forwarded := *node
 			forwarded.ServerPort = proxyProtocolForwarder(t, node.ServerPort, 2, "203.0.114.98")
 			client := runtimeClient(t, &forwarded, user)
-			runtimeExchange(t, runtimeDial(t, client, echo))
-			setter.SetDeviceIPExclude([]string{"127.0.0.1"})
-			runtimeExchange(t, runtimeDial(t, client, echo))
-			setter.SetDeviceIPExclude(nil)
 			runtimeExchange(t, runtimeDial(t, client, echo))
 			for _, setting := range []map[string]any{nil, {"acceptProxyProtocol": false}} {
 				changed := *node
@@ -151,7 +129,6 @@ func TestNodeProxyProtocolLegacySwitch(t *testing.T) {
 				if err := core.Reload(t.Context(), &changed, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
 					t.Fatal(err)
 				}
-				setter.SetDeviceIPExclude([]string{"127.0.0.1"})
 				for _, version := range []byte{1, 2} {
 					disabled := changed
 					disabled.ServerPort = proxyProtocolForwarder(t, changed.ServerPort, version, "203.0.114.98")

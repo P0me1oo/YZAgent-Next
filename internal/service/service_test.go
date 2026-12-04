@@ -10,7 +10,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/cert"
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/controlplane"
-	"github.com/P0me1oo/YZ-Agent/internal/deviceip"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/limiter"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
@@ -37,7 +36,6 @@ type fakeKernel struct {
 	speedLimitFunc  func(string) *rate.Limiter
 	deviceLimitFunc func(string) (int, bool)
 	connLimiter     model.ConnLimiter
-	deviceFilter    deviceip.Filter
 }
 
 type countingKernel struct {
@@ -65,10 +63,6 @@ func TestConnectionCountsReplacePreviousSnapshot(t *testing.T) {
 	if len(users) != 0 || len(relay) != 0 {
 		t.Fatalf("空快照应清除离线用户: users=%v relay=%v", users, relay)
 	}
-}
-
-func (f *fakeKernel) SetDeviceIPExclude(entries []string) ([]string, bool) {
-	return f.deviceFilter.SetExcluded(entries)
 }
 
 type certRenewalPollSource struct {

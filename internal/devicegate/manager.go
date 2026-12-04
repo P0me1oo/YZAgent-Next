@@ -30,11 +30,10 @@ func fastSourceShardIndex(key sourceKey) uint32 {
 }
 
 type fastMeta struct {
-	ready           bool
-	closing         bool
-	ctx             context.Context
-	users           map[int]bool
-	exclusionFilter *deviceip.Filter
+	ready   bool
+	closing bool
+	ctx     context.Context
+	users   map[int]bool
 }
 
 type sourceState struct {
@@ -180,8 +179,6 @@ type revokedLease struct {
 
 // Manager 持有实际连接的来源引用，只有关闭回调释放后才向面板确认来源离线。
 type Manager struct {
-	exclusionBarrier   uint64
-	exclusionFilter    *deviceip.Filter
 	remote             Remote
 	enabled            atomic.Bool
 	fastMeta           atomic.Pointer[fastMeta]
@@ -223,11 +220,10 @@ func New(remote Remote, onError func(error)) *Manager {
 
 func (m *Manager) publishFastLocked() {
 	m.fastMeta.Store(&fastMeta{
-		ready:           m.ready,
-		closing:         m.closing,
-		ctx:             m.ctx,
-		users:           m.users,
-		exclusionFilter: m.exclusionFilter,
+		ready:   m.ready,
+		closing: m.closing,
+		ctx:     m.ctx,
+		users:   m.users,
 	})
 }
 
@@ -372,9 +368,6 @@ func (m *Manager) tryAcquireFast(userID int, ip string) (*Permit, error, bool) {
 	if meta.users != nil && !meta.users[userID] {
 		return nil, ErrRevoked, true
 	}
-	if meta.exclusionFilter != nil && meta.exclusionFilter.CountKey(ip) == "" {
-		return nil, nil, true
-	}
 	key := sourceKey{user: userID, ip: ip}
 	source := m.lookupFastSource(key)
 	now := time.Now()
@@ -397,10 +390,6 @@ func (m *Manager) tryAcquireFast(userID int, ip string) (*Permit, error, bool) {
 	if metaAfter.users != nil && !metaAfter.users[userID] {
 		p.Release()
 		return nil, ErrRevoked, true
-	}
-	if metaAfter.exclusionFilter != nil && metaAfter.exclusionFilter.CountKey(ip) == "" {
-		p.Release()
-		return nil, nil, true
 	}
 	seq := m.seq.Add(1)
 	storeMaxUint64(&source.connectSeq, seq)
@@ -425,12 +414,6 @@ func (m *Manager) Acquire(ctx context.Context, userID int, rawIP string) (*Permi
 	}
 	key := sourceKey{user: userID, ip: ip}
 	var waitCtx context.Context
-	var cancel context.CancelFunc
-	defer func() {
-		if cancel != nil {
-			cancel()
-		}
-	}()
 	waiting := false
 	for {
 		m.mu.Lock()
@@ -450,10 +433,6 @@ func (m *Manager) Acquire(ctx context.Context, userID int, rawIP string) (*Permi
 			m.mu.Unlock()
 			return nil, ErrRevoked
 		}
-		if m.exclusionFilter != nil && m.exclusionFilter.CountKey(ip) == "" {
-			m.mu.Unlock()
-			return nil, nil
-		}
 		if source := m.sources[key]; source != nil {
 			if !source.revoked.Load() && time.Now().Before(source.deadline) {
 				p := m.permitLocked(source)
@@ -463,7 +442,9 @@ func (m *Manager) Acquire(ctx context.Context, userID int, rawIP string) (*Permi
 		}
 		// 每个需要等待核验的连接独立计算等待时限，重新申请也不能重置已消耗的时间。
 		if waitCtx == nil {
+			var cancel context.CancelFunc
 			waitCtx, cancel = context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
 			if err := waitCtx.Err(); err != nil {
 				m.mu.Unlock()
 				return nil, err
