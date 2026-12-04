@@ -200,6 +200,17 @@ func (c *Client) PublishState(ctx context.Context, state StatePayload) error {
 			c.realtime.lastFallback = time.Time{}
 			return nil
 		}
+		var remote *RemoteError
+		if errors.As(err, &remote) {
+			if remote.Code == http.StatusConflict {
+				c.realtime.version = StateVersion{}
+				c.realtime.lastFallback = time.Time{}
+			}
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		c.quarantineSocket(ws)
 	}
 	c.realtime.lastFallback = time.Now()
@@ -241,6 +252,13 @@ func (c *Client) reportRealtime(ctx context.Context, original map[string]interfa
 		cancel()
 		if err == nil && receipt.Accepted && receipt.ReportID == reportID {
 			return nil
+		}
+		var remote *RemoteError
+		if errors.As(err, &remote) {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		c.quarantineSocket(ws)
 	}

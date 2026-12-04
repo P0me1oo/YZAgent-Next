@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -262,4 +263,161 @@ func TestVersionGateRejectsOlderAndRetiredBaselines(t *testing.T) {
 			t.Fatal("旧版本重新生效")
 		}
 	}
+}
+
+func TestRealtimeRemoteErrorsKeepSocketHealthyAndResetSessionOnConflict(t *testing.T) {
+	var beginCalls atomic.Int32
+	var httpStateCalls atomic.Int32
+	var httpReportCalls atomic.Int32
+	var stateStep atomic.Int32
+	var reportStep atomic.Int32
+	upgrader := websocket.Upgrader{}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ws":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_ = conn.WriteJSON(wsMessage{Event: "auth.success"})
+			_ = conn.WriteJSON(wsMessage{Event: "sync.ready"})
+			for {
+				var msg wsMessage
+				if conn.ReadJSON(&msg) != nil {
+					return
+				}
+				var body map[string]interface{}
+				_ = json.Unmarshal(msg.Data, &body)
+				reqID, _ := body["request_id"].(string)
+				nodeID := int(body["node_id"].(float64))
+				switch msg.Event {
+				case "runtime.state":
+					switch stateStep.Add(1) {
+					case 1, 3:
+						epoch, _ := body["epoch"].(string)
+						seq := uint64(body["sequence"].(float64))
+						ack, _ := json.Marshal(RPCReceipt{
+							RequestID:    reqID,
+							NodeID:       nodeID,
+							StateVersion: StateVersion{Epoch: epoch, Sequence: seq},
+							Accepted:     true,
+						})
+						_ = conn.WriteJSON(wsMessage{Event: "state.ack", Data: ack})
+					case 2:
+						rej, _ := json.Marshal(RPCReceipt{RequestID: reqID, NodeID: nodeID, Code: http.StatusConflict})
+						_ = conn.WriteJSON(wsMessage{Event: "state.error", Data: rej})
+					default:
+						rej, _ := json.Marshal(RPCReceipt{RequestID: reqID, NodeID: nodeID, Code: http.StatusBadRequest})
+						_ = conn.WriteJSON(wsMessage{Event: "state.error", Data: rej})
+					}
+				case "report.traffic":
+					reportID, _ := body["report_id"].(string)
+					if reportStep.Add(1) == 1 {
+						rej, _ := json.Marshal(RPCReceipt{RequestID: reqID, NodeID: nodeID, ReportID: reportID, Code: http.StatusConflict})
+						_ = conn.WriteJSON(wsMessage{Event: "traffic.error", Data: rej})
+					} else {
+						ack, _ := json.Marshal(RPCReceipt{RequestID: reqID, NodeID: nodeID, ReportID: reportID, Accepted: true})
+						_ = conn.WriteJSON(wsMessage{Event: "traffic.ack", Data: ack})
+					}
+				}
+			}
+		case "/api/v2/server/realtime/begin":
+			n := beginCalls.Add(1)
+			epoch := "epoch-1"
+			if n > 1 {
+				epoch = "epoch-2"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": StateVersion{Epoch: epoch}})
+		case "/api/v2/server/realtime/state":
+			httpStateCalls.Add(1)
+			w.WriteHeader(http.StatusConflict)
+		case "/api/v2/server/report":
+			httpReportCalls.Add(1)
+			w.WriteHeader(http.StatusConflict)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	ready := make(chan struct{}, 1)
+	ws := NewWSClient("ws"+strings.TrimPrefix(server.URL, "http")+"/ws", "test-token", WSClientConfig{MachineID: 1}, nil, func(st WSStatusChange) {
+		if st.Connected {
+			select {
+			case ready <- struct{}{}:
+			default:
+			}
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); ws.Run(ctx) }()
+	select {
+	case <-ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("websocket not ready")
+	}
+
+	client := NewClient(config.PanelConfig{URL: server.URL, MachineID: 1, NodeID: 1, Token: "test-token"})
+	client.realtime.enabled.Store(true)
+	client.scopedAccounting.Store(true)
+	client.SetWebSocketProvider(func() *WSClient { return ws })
+
+	if err := client.PublishState(ctx, StatePayload{}); err != nil {
+		t.Fatalf("first PublishState failed: %v", err)
+	}
+
+	// 409 over WS must clear local session version without quarantining WS or hitting HTTP /state.
+	err := client.PublishState(ctx, StatePayload{})
+	var remote *RemoteError
+	if !errors.As(err, &remote) || remote.Code != http.StatusConflict {
+		t.Fatalf("expected 409 RemoteError, got %v", err)
+	}
+	if httpStateCalls.Load() != 0 {
+		t.Fatalf("409 over WS should not resend state via HTTP, got %d HTTP calls", httpStateCalls.Load())
+	}
+	if client.realtimeSocket() == nil || !client.StateDue() {
+		t.Fatal("healthy websocket was quarantined or StateDue throttled after 409")
+	}
+	if client.realtime.version.Epoch != "" {
+		t.Fatalf("expected local runtime session reset on 409, got %+v", client.realtime.version)
+	}
+
+	// Next PublishState re-handshakes begin and immediately uses the same healthy WS.
+	if err := client.PublishState(ctx, StatePayload{}); err != nil {
+		t.Fatalf("PublishState after 409 re-handshake failed: %v", err)
+	}
+	if beginCalls.Load() != 2 || client.realtime.version.Epoch != "epoch-2" {
+		t.Fatalf("expected second begin handshake to epoch-2, begins=%d version=%+v", beginCalls.Load(), client.realtime.version)
+	}
+
+	// Non-409 business error (400) also preserves socket health and skips HTTP resend.
+	err = client.PublishState(ctx, StatePayload{})
+	if !errors.As(err, &remote) || remote.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 RemoteError, got %v", err)
+	}
+	if httpStateCalls.Load() != 0 || client.realtimeSocket() == nil {
+		t.Fatal("400 over WS quarantined socket or resent via HTTP")
+	}
+
+	// Traffic business rejection over WS also preserves socket health and skips HTTP resend.
+	err = client.ReportScopedTraffic(ctx, "batch-conflict", map[int][2]int64{1: {10, 20}}, nil, nil, nil, nil)
+	if !errors.As(err, &remote) || remote.Code != http.StatusConflict {
+		t.Fatalf("expected traffic 409 RemoteError, got %v", err)
+	}
+	if httpReportCalls.Load() != 0 || client.realtimeSocket() == nil {
+		t.Fatal("traffic RemoteError over WS quarantined socket or resent via HTTP")
+	}
+	if err := client.ReportScopedTraffic(ctx, "batch-ok", map[int][2]int64{1: {30, 40}}, nil, nil, nil, nil); err != nil {
+		t.Fatalf("subsequent traffic report over same WS failed: %v", err)
+	}
+	if httpReportCalls.Load() != 0 {
+		t.Fatalf("expected traffic report to succeed over WS without HTTP fallback, got %d HTTP calls", httpReportCalls.Load())
+	}
+
+	cancel()
+	<-done
 }
