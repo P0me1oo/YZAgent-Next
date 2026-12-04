@@ -54,6 +54,46 @@ func TestMailboxRejectsIncompleteSnapshotWithoutAdvancingVersion(t *testing.T) {
 	}
 }
 
+func TestMailboxResyncPreservesSnapshotOrderAndClearsOnNewerSnapshot(t *testing.T) {
+	m := NewNodeMailbox()
+	m.MarkReady()
+
+	m.Apply(Event{
+		Type:    EventSyncSnapshot,
+		Version: panel.StateVersion{Epoch: "e1", Sequence: 1},
+		Config:  &model.NodeSpec{Protocol: "vless", ServerPort: 10001},
+		Users:   []model.UserSpec{{ID: 1}},
+	})
+	m.Apply(Event{Type: EventSyncSnapshotResync})
+	first := m.DrainIfReady()
+	if first == nil || first.Type != EventSyncSnapshot || first.Config.ServerPort != 10001 {
+		t.Fatalf("expected pending snapshot before trailing resync, got %+v", first)
+	}
+	second := m.DrainIfReady()
+	if second == nil || second.Type != EventSyncSnapshotResync {
+		t.Fatalf("expected trailing resync event, got %+v", second)
+	}
+	if m.DrainIfReady() != nil {
+		t.Fatal("unexpected extra event after draining resync")
+	}
+
+	// A newer complete snapshot supersedes an earlier expired transfer.
+	m.Apply(Event{Type: EventSyncSnapshotResync})
+	m.Apply(Event{
+		Type:    EventSyncSnapshot,
+		Version: panel.StateVersion{Epoch: "e1", Sequence: 2},
+		Config:  &model.NodeSpec{Protocol: "vless", ServerPort: 10002},
+		Users:   []model.UserSpec{{ID: 2}},
+	})
+	latest := m.DrainIfReady()
+	if latest == nil || latest.Type != EventSyncSnapshot || latest.Config.ServerPort != 10002 {
+		t.Fatalf("expected newer snapshot, got %+v", latest)
+	}
+	if m.DrainIfReady() != nil {
+		t.Fatal("newer snapshot should clear stale resync flag")
+	}
+}
+
 func TestMailboxPreservesConfigurationAndOwnsPendingLists(t *testing.T) {
 	for _, empty := range []bool{false, true} {
 		name := "nil"

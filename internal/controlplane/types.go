@@ -10,7 +10,8 @@ import (
 type EventType string
 
 const (
-	EventSyncSnapshot EventType = "sync.snapshot"
+	EventSyncSnapshot       EventType = panel.WSEventSyncSnapshot
+	EventSyncSnapshotResync EventType = panel.WSEventSyncSnapshotResync
 )
 
 type Event struct {

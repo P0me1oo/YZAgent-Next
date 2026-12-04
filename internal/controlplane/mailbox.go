@@ -10,6 +10,7 @@ import (
 type NodeMailbox struct {
 	mu       sync.Mutex
 	ready    bool
+	resync   bool
 	pending  *Event
 	version  panel.VersionGate
 	notifyCh chan struct{}
@@ -23,6 +24,13 @@ func (m *NodeMailbox) MarkReady() {
 	m.notify()
 }
 func (m *NodeMailbox) Apply(event Event) {
+	if event.Type == EventSyncSnapshotResync {
+		m.mu.Lock()
+		m.resync = true
+		m.mu.Unlock()
+		m.notify()
+		return
+	}
 	if event.Type != EventSyncSnapshot || event.Config == nil || event.Users == nil {
 		return
 	}
@@ -32,6 +40,7 @@ func (m *NodeMailbox) Apply(event Event) {
 		return
 	}
 	m.pending = &Event{Type: EventSyncSnapshot, Version: event.Version, Config: cloneNodeSpec(event.Config), Users: cloneUsers(event.Users)}
+	m.resync = false
 	m.mu.Unlock()
 	m.notify()
 }
@@ -48,9 +57,16 @@ func (m *NodeMailbox) DrainIfReady() *Event {
 	if !m.ready {
 		return nil
 	}
-	event := m.pending
-	m.pending = nil
-	return event
+	if m.pending != nil {
+		event := m.pending
+		m.pending = nil
+		return event
+	}
+	if m.resync {
+		m.resync = false
+		return &Event{Type: EventSyncSnapshotResync}
+	}
+	return nil
 }
 
 func cloneNodeSpec(spec *model.NodeSpec) *model.NodeSpec {

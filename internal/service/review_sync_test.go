@@ -47,6 +47,39 @@ func TestDiscardedSnapshotReconcilesThroughCurrentProtocol(t *testing.T) {
 	}
 }
 
+func TestExpiredSnapshotMailboxTriggersSingleNodeResync(t *testing.T) {
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		polls.Add(1)
+		fmt.Fprint(w, `{"data":{"control":{"epoch":"test","sequence":5,"node_id":1,"config":{"protocol":"vless","server_port":10005},"users":[{"id":5,"uuid":"user-5"}]}}}`)
+	}))
+	defer server.Close()
+
+	cp := controlplane.NewMachinePanelControlPlane(panel.NewClient(config.PanelConfig{URL: server.URL, MachineID: 3, NodeID: 1}), nil, nil)
+	s := newTestService(&fakeKernel{running: true})
+	s.source = cp
+	s.pullResults = make(chan pullResult, 1)
+	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 10001}
+	s.lastConfigHash = computeConfigHash(s.lastConfig)
+	s.machineMailbox = controlplane.NewNodeMailbox()
+	s.machineMailbox.MarkReady()
+	s.machineMailbox.Apply(controlplane.TranslateWSEvent(panel.WSEvent{
+		Type:   panel.WSEventSyncSnapshotResync,
+		NodeID: 1,
+	}))
+
+	s.drainMachineMailbox(t.Context())
+	select {
+	case result := <-s.pullResults:
+		s.applyPullResult(t.Context(), result)
+	case <-time.After(time.Second):
+		t.Fatal("分片过期未触发单节点重新对账")
+	}
+	if polls.Load() != 1 || s.lastConfig.ServerPort != 10005 || len(s.lastUsers) != 1 || s.lastUsers[0].ID != 5 {
+		t.Fatalf("单节点重同步结果异常: polls=%d port=%d users=%+v", polls.Load(), s.lastConfig.ServerPort, s.lastUsers)
+	}
+}
+
 func TestLegacyDomainChangeReconfiguresCertificateBeforeCoreReload(t *testing.T) {
 	s := newTestService(&fakeKernel{})
 	s.cfg.Cert = config.CertConfig{CertMode: "self", Domain: "a.example.test", CertDir: t.TempDir()}

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -84,28 +85,45 @@ type snapshotAssembler struct {
 	controlReserved int
 }
 
-func (a *snapshotAssembler) expire(now time.Time) bool {
+func (a *snapshotAssembler) evictNode(nodeID int) {
+	if nodeID <= 0 {
+		return
+	}
+	for id, p := range a.pending {
+		if p.nodeID == nodeID {
+			a.reserved -= p.manifest.Bytes
+			a.controlReserved -= len(p.control)
+			delete(a.pending, id)
+		}
+	}
+}
+
+func (a *snapshotAssembler) expire(now time.Time) []int {
 	for id, deadline := range a.completed {
 		if !now.Before(deadline) {
 			delete(a.completed, id)
 		}
 	}
-	expired := false
+	var expiredNodes []int
 	for id, p := range a.pending {
 		if !now.Before(p.deadline) {
 			a.reserved -= p.manifest.Bytes
 			a.controlReserved -= len(p.control)
 			delete(a.pending, id)
-			expired = true
+			if p.nodeID > 0 {
+				expiredNodes = append(expiredNodes, p.nodeID)
+			}
 		}
 	}
-	return expired
+	if len(expiredNodes) > 1 {
+		slices.Sort(expiredNodes)
+		expiredNodes = slices.Compact(expiredNodes)
+	}
+	return expiredNodes
 }
 
 func (a *snapshotAssembler) accept(chunk snapshotChunk, now time.Time) (json.RawMessage, []byte, error) {
-	if a.expire(now) {
-		return nil, nil, errors.New("chunked snapshot expired")
-	}
+	_ = a.expire(now)
 	if err := chunk.snapshotManifest.validate(); err != nil {
 		return nil, nil, err
 	}
@@ -123,7 +141,7 @@ func (a *snapshotAssembler) accept(chunk snapshotChunk, now time.Time) (json.Raw
 		if chunk.Index != 0 || len(chunk.Control) == 0 {
 			return nil, nil, errors.New("snapshot must begin with control and first chunk")
 		}
-		if len(a.pending) >= snapshotMaxPending || chunk.Bytes > snapshotMaxBytes-a.reserved || len(chunk.Control) > snapshotMaxControl-a.controlReserved {
+		if len(chunk.Control) > snapshotMaxControl {
 			return nil, nil, errors.New("chunked snapshot memory budget exceeded")
 		}
 		var header struct {
@@ -136,12 +154,17 @@ func (a *snapshotAssembler) accept(chunk snapshotChunk, now time.Time) (json.Raw
 		if err := json.Unmarshal(chunk.Control, &header); err != nil || header.Epoch == "" || header.NodeID <= 0 || header.Config.Protocol == "" {
 			return nil, nil, errors.New("invalid chunked snapshot control")
 		}
-		for _, other := range a.pending {
-			if other.nodeID == header.NodeID {
-				return nil, nil, errors.New("overlapping snapshots for the same node")
-			}
+		a.evictNode(header.NodeID)
+		if len(a.pending) >= snapshotMaxPending || chunk.Bytes > snapshotMaxBytes-a.reserved || len(chunk.Control) > snapshotMaxControl-a.controlReserved {
+			return nil, nil, errors.New("chunked snapshot memory budget exceeded")
 		}
-		p = &pendingSnapshot{manifest: chunk.snapshotManifest, control: chunk.Control, users: make([]byte, 0, chunk.Bytes), nodeID: header.NodeID, deadline: now.Add(snapshotTTL)}
+		p = &pendingSnapshot{
+			manifest: chunk.snapshotManifest,
+			control:  chunk.Control,
+			users:    make([]byte, 0, chunk.Bytes),
+			nodeID:   header.NodeID,
+			deadline: now.Add(snapshotTTL),
+		}
 		a.pending[chunk.ID] = p
 		a.reserved += chunk.Bytes
 		a.controlReserved += len(chunk.Control)
@@ -250,12 +273,12 @@ func (c *Client) fetchSnapshotUsers(ctx context.Context, manifest snapshotManife
 	return decodeSnapshotUsers(data)
 }
 
-func acceptSnapshotChunk(raw json.RawMessage, assembler *snapshotAssembler) (json.RawMessage, []byte, error) {
+func acceptSnapshotChunk(raw json.RawMessage, assembler *snapshotAssembler, now time.Time) (json.RawMessage, []byte, error) {
 	var chunk snapshotChunk
 	if err := json.Unmarshal(raw, &chunk); err != nil {
 		return nil, nil, err
 	}
-	return assembler.accept(chunk, time.Now())
+	return assembler.accept(chunk, now)
 }
 
 func decodeAssembledSnapshot(control json.RawMessage, users []byte) (WSEvent, error) {

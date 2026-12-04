@@ -658,7 +658,11 @@ func (s *Service) drainMachineMailbox(ctx context.Context) {
 	if s.machineMailbox == nil {
 		return
 	}
-	if event := s.machineMailbox.DrainIfReady(); event != nil {
+	for {
+		event := s.machineMailbox.DrainIfReady()
+		if event == nil {
+			return
+		}
 		s.handleWSEvent(ctx, *event)
 	}
 }
@@ -795,6 +799,9 @@ func (s *Service) handleWSEvent(ctx context.Context, event controlplane.Event) {
 			configHash: computeConfigHash(event.Config), userHash: computeUserHash(event.Users),
 			controlVersion: event.Version, generation: s.controlGeneration,
 		})
+
+	case controlplane.EventSyncSnapshotResync:
+		s.requestWSResync(ctx, "snapshot_expired")
 
 	default:
 		s.logger().Debug(fmt.Sprintf("unknown ws event: %v", event.Type))

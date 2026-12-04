@@ -21,12 +21,13 @@ import (
 
 // WSEvent types
 const (
-	WSEventMachineDeleted = "machine.deleted"
-	WSEventSyncSnapshot   = "sync.snapshot"
-	WSEventSyncNodes      = "sync.nodes"      // panel → machine: node list changed
-	WSEventSyncControl    = "sync.control"    // panel → machine: remote op / scan / log policy changed
-	WSEventSyncForwarding = "sync.forwarding" // panel → machine: forwarding policy changed
-	WSEventSyncTraffic    = "sync.traffic"    // panel → machine: server traffic policy changed
+	WSEventMachineDeleted     = "machine.deleted"
+	WSEventSyncSnapshot       = "sync.snapshot"
+	WSEventSyncSnapshotResync = "sync.snapshot.resync"
+	WSEventSyncNodes          = "sync.nodes"      // panel → machine: node list changed
+	WSEventSyncControl        = "sync.control"    // panel → machine: remote op / scan / log policy changed
+	WSEventSyncForwarding     = "sync.forwarding" // panel → machine: forwarding policy changed
+	WSEventSyncTraffic        = "sync.traffic"    // panel → machine: server traffic policy changed
 )
 
 // WSEvent is a parsed data event delivered to the service layer.
@@ -62,10 +63,11 @@ type syncDevicesPayload struct {
 }
 
 type wsEventJob struct {
-	assembled bool
-	msg       wsMessage
-	control   json.RawMessage
-	users     []byte
+	assembled    bool
+	resyncNodeID int
+	msg          wsMessage
+	control      json.RawMessage
+	users        []byte
 }
 
 // WSClientConfig holds WebSocket client tuning options.
@@ -85,6 +87,7 @@ type WSClient struct {
 	onStatus func(WSStatusChange)
 
 	cfg WSClientConfig
+	now func() time.Time
 
 	connected  atomic.Bool
 	generation atomic.Uint64
@@ -128,6 +131,13 @@ func NewWSClient(wsURL string, token string, cfg WSClientConfig, onEvent func(WS
 
 func (w *WSClient) IsConnected() bool  { return w.connected.Load() }
 func (w *WSClient) Generation() uint64 { return w.generation.Load() }
+
+func (w *WSClient) currentTime() time.Time {
+	if w.now != nil {
+		return w.now()
+	}
+	return time.Now()
+}
 
 func (w *WSClient) notifyStatus(connected bool) {
 	if w.onStatus != nil {
@@ -240,6 +250,12 @@ func (w *WSClient) connect(ctx context.Context) error {
 		defer close(workerDone)
 		deletionNotified := false
 		for job := range eventCh {
+			if job.resyncNodeID > 0 {
+				if w.onEvent != nil {
+					w.onEvent(WSEvent{Type: WSEventSyncSnapshotResync, NodeID: job.resyncNodeID})
+				}
+				continue
+			}
 			if job.assembled {
 				event, err := decodeAssembledSnapshot(job.control, job.users)
 				if err != nil {
@@ -309,12 +325,12 @@ func (w *WSClient) connect(ctx context.Context) error {
 				return
 			}
 			_ = conn.SetReadDeadline(time.Now().Add(w.cfg.HeartbeatTimeout))
-			if assembler.expire(time.Now()) {
-				select {
-				case errCh <- fmt.Errorf("incomplete snapshot expired"):
-				default:
+			now := w.currentTime()
+			for _, nodeID := range assembler.expire(now) {
+				nlog.Core().Warn("ws incomplete snapshot expired, scheduling node resync", "node_id", nodeID)
+				if !enqueueEvent(wsEventJob{resyncNodeID: nodeID}) {
+					return
 				}
-				return
 			}
 			switch msg.Event {
 			case "ping":
@@ -338,7 +354,7 @@ func (w *WSClient) connect(ctx context.Context) error {
 				w.receiveReceipt(msg)
 				continue
 			case "sync.snapshot.chunk":
-				control, users, err := acceptSnapshotChunk(msg.Data, assembler)
+				control, users, err := acceptSnapshotChunk(msg.Data, assembler, now)
 				if err != nil {
 					select {
 					case errCh <- err:
@@ -374,15 +390,7 @@ func (w *WSClient) connect(ctx context.Context) error {
 						}
 						return
 					}
-					for _, pending := range assembler.pending {
-						if pending.nodeID == header.NodeID {
-							select {
-							case errCh <- fmt.Errorf("snapshot replaced before pending chunks completed"):
-							default:
-							}
-							return
-						}
-					}
+					assembler.evictNode(header.NodeID)
 				}
 				if !enqueueEvent(wsEventJob{msg: msg}) {
 					return
