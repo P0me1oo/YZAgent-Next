@@ -1,5 +1,10 @@
 # 变更记录
 
+## v5.1.0 - 2026-12-05
+
+- 移除节点 `device_ip_exclude`（不计设备数的来源名单）支持，清理 `sing-box`、`xray`、直出 WireGuard、设备准入协调与在线跟踪中的来源豁免分支；所有已认证用户连接统一纳入跨节点设备名额核算与来源上报，可信反向代理继续通过 `accept_proxy_protocol` 与 `trusted_proxy_ips` 独立控制。
+- 升级说明：配套 YZboard-Next 0.64.0，请将面板与 Agent 一同更新；若从 `<= v4.0.0` 跨版本升级，仍须在同一维护窗口同步更新面板与 Agent 以匹配请求头接入认证及新版隐私策略协议。
+
 ## v5.0.0 - 2026-12-04
 
 - 面板接入通信（HTTP 与 WebSocket）统一改为请求头身份认证（`Authorization: Bearer`、`X-YZ-Machine-ID`、`X-YZ-Node-ID`），移除查询参数与请求体中的凭据字段，并支持 `gzip` 双向载荷压缩。

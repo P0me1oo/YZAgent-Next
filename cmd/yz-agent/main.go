@@ -30,7 +30,7 @@ import (
 )
 
 var (
-	version       = "v5.0.0"
+	version       = "v5.1.0"
 	buildTime     = "unknown"
 	commit        = "unknown"
 	processBootID = fmt.Sprintf("%x", randomBootID())
