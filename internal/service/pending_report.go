@@ -293,8 +293,14 @@ func (s *pendingReportStore) loadQueue() (*pendingBatch, *pendingBatch, pendingT
 			s.loadErr = err
 			return nil, nil, pendingTraffic{}, err
 		}
-		s.journalSeq = file.JournalSequence
-		if file.JournalSequence > 0 {
+		if file.JournalSequence == 0 {
+			return nil, nil, pendingTraffic{}, nil
+		}
+		if file.Batch != nil && (file.Batch.ID == "" || file.Batch.empty()) {
+			file.Batch = nil
+		}
+		empty := file.Batch == nil && file.DeferredLegacy == nil && file.Pending.empty()
+		if !empty {
 			checkpoint, err := json.Marshal(file)
 			if err == nil {
 				err = s.writeProtected(s.path, checkpoint)
@@ -304,10 +310,17 @@ func (s *pendingReportStore) loadQueue() (*pendingBatch, *pendingBatch, pendingT
 				return nil, nil, pendingTraffic{}, err
 			}
 		}
-		if file.Batch != nil && (file.Batch.ID == "" || file.Batch.empty()) {
-			file.Batch = nil
+		if err := os.RemoveAll(s.path + ".journal"); err != nil {
+			s.loadErr = err
+			return nil, nil, pendingTraffic{}, err
 		}
-		return file.Batch, file.DeferredLegacy, file.Pending, nil
+		s.journalDirReady = false
+		syncDir(filepath.Dir(s.path))
+		if empty {
+			s.journalSeq = file.JournalSequence
+			return nil, nil, pendingTraffic{}, nil
+		}
+		return s.initLoadedState(file)
 	}
 	if err != nil {
 		s.loadErr = err
@@ -335,12 +348,21 @@ func (s *pendingReportStore) loadQueue() (*pendingBatch, *pendingBatch, pendingT
 		s.loadErr = err
 		return nil, nil, pendingTraffic{}, err
 	}
+	if file.Batch != nil && (file.Batch.ID == "" || file.Batch.empty()) {
+		file.Batch = nil
+	}
+	return s.initLoadedState(file)
+}
+
+func (s *pendingReportStore) initLoadedState(file pendingReportFile) (*pendingBatch, *pendingBatch, pendingTraffic, error) {
 	s.journalSeq = file.JournalSequence
 	file.JournalSequence = 0
 	if err := s.batchCache.freeze(file.Batch); err != nil {
+		s.loadErr = err
 		return nil, nil, pendingTraffic{}, err
 	}
 	if err := s.deferredCache.freeze(file.DeferredLegacy); err != nil {
+		s.loadErr = err
 		return nil, nil, pendingTraffic{}, err
 	}
 	s.lastState = file
@@ -348,9 +370,6 @@ func (s *pendingReportStore) loadQueue() (*pendingBatch, *pendingBatch, pendingT
 	s.lastState.Batch, s.lastState.DeferredLegacy = s.batchCache.value, s.deferredCache.value
 	s.lastBatchHash, s.lastDeferredHash = s.batchCache.hash, s.deferredCache.hash
 	s.lastHash, s.saved = pendingStateHash(file, s.lastBatchHash, s.lastDeferredHash), true
-	if file.Batch != nil && (file.Batch.ID == "" || file.Batch.empty()) {
-		file.Batch = nil
-	}
 	return file.Batch, file.DeferredLegacy, file.Pending, nil
 }
 

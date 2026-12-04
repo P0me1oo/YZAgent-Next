@@ -27,17 +27,88 @@ func TestPendingTrafficRecoversAfterConfirmedClear(t *testing.T) {
 			}
 			if legacy {
 				store.saved = true // 旧版清空检查点后仍写入增量。
+				store.lastState = pendingReportFile{Version: pendingReportVersion, Identity: store.identity}
 			}
 			if err := store.save(nil, pending); err != nil {
 				t.Fatal(err)
 			}
+			var recovered *pendingReportStore
 			for range 2 {
-				_, restored, err := newPendingReportStore(cfg).load()
+				recovered = newPendingReportStore(cfg)
+				_, restored, err := recovered.load()
 				if err != nil || restored.Traffic[1] != pending.Traffic[1] {
 					t.Fatalf("重启后丢失未确认流量: %v, %v", restored, err)
 				}
+				if _, statErr := os.Stat(recovered.path + ".journal"); !os.IsNotExist(statErr) {
+					t.Fatalf("重放恢复后应清理增量日志目录, err=%v", statErr)
+				}
+				if !recovered.saved {
+					t.Fatal("重放恢复后未标记已保存状态")
+				}
+			}
+			if err := recovered.compact(); err != nil {
+				t.Fatalf("重放恢复后停机压缩失败: %v", err)
+			}
+			if _, statErr := os.Stat(recovered.path); statErr != nil {
+				t.Fatalf("停机压缩后检查点缺失: %v", statErr)
+			}
+			if err := recovered.save(nil, pendingTraffic{}); err != nil {
+				t.Fatalf("确认清空失败: %v", err)
+			}
+			if _, statErr := os.Stat(recovered.path); !os.IsNotExist(statErr) {
+				t.Fatalf("确认清空后仍残留检查点文件: %v", statErr)
 			}
 		})
+	}
+}
+
+func TestJournalOnlyBatchRecoveryInitializesCacheAndCleansUpOnAck(t *testing.T) {
+	dir := t.TempDir()
+	privacytest.Bind(t, dir)
+	cfg := pendingTestConfig(dir, 7)
+	writer := newPendingReportStore(cfg)
+	// Simulate journal-only state on disk without a base checkpoint file.
+	writer.saved = true
+	writer.lastState = pendingReportFile{Version: pendingReportVersion, Identity: writer.identity}
+	batch := &pendingBatch{
+		ID:             "journal-only-batch",
+		pendingTraffic: pendingTraffic{Traffic: map[int][2]int64{1: {100, 200}}},
+	}
+	pending := pendingTraffic{Traffic: map[int][2]int64{2: {30, 40}}}
+	if err := writer.save(batch, pending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(writer.path); !os.IsNotExist(err) {
+		t.Fatal("前置条件错误：不应存在主检查点")
+	}
+
+	recovered := newPendingReportStore(cfg)
+	gotBatch, gotPending, err := recovered.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotBatch == nil || gotBatch.ID != batch.ID || gotBatch.Traffic[1] != [2]int64{100, 200} || gotPending.Traffic[2] != [2]int64{30, 40} {
+		t.Fatalf("仅凭日志恢复内容不匹配: batch=%+v pending=%+v", gotBatch, gotPending)
+	}
+	if _, err := os.Stat(recovered.path + ".journal"); !os.IsNotExist(err) {
+		t.Fatalf("仅凭日志恢复后未删除 .journal 目录: %v", err)
+	}
+	if !recovered.saved || recovered.batchCache.value == nil || recovered.batchCache.value.ID != batch.ID {
+		t.Fatal("仅凭日志恢复后未同步已保存状态或批次缓存")
+	}
+	// Saving identical state must hit lastHash fast path without creating a new journal.
+	if err := recovered.save(gotBatch, gotPending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(recovered.path + ".journal"); !os.IsNotExist(err) {
+		t.Fatal("状态未变化却创建了新的增量日志")
+	}
+	// Acknowledging everything must remove the checkpoint from disk.
+	if err := recovered.save(nil, pendingTraffic{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(recovered.path); !os.IsNotExist(err) {
+		t.Fatal("队列清空后未删除检查点文件")
 	}
 }
 
