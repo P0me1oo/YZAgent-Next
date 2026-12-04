@@ -19,16 +19,11 @@ const machineAddressTimeout = 15 * time.Second
 // 返回面板识别到的公网地址；来源不是公网地址时为空字符串。
 // 控制请求走系统默认地址族，双栈服务器上面板只能看到其中一个，所以两种地址族要分开回报。
 func (c *Client) ReportMachineAddress(ctx context.Context, network string) (string, error) {
-	payload := make(map[string]interface{})
-	c.injectAuth(payload)
-	body, err := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v2/server/machine/address", bytes.NewReader([]byte("{}")))
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v2/server/machine/address", bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
+	c.setAuthHeaders(req.Header)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	dialer := &net.Dialer{Timeout: 10 * time.Second}

@@ -21,10 +21,10 @@ import (
 func snapshotFixture(data []byte, id string, node int) (snapshotManifest, []snapshotChunk) {
 	digest := sha256.Sum256(data)
 	manifest := snapshotManifest{ID: id, SHA256: fmt.Sprintf("%x", digest), Bytes: len(data), Chunks: (len(data) + snapshotChunkSize - 1) / snapshotChunkSize}
-	control := json.RawMessage(fmt.Sprintf(`{"epoch":"test-epoch","sequence":9007199254740993,"node_id":%d,"config":{"protocol":"vless","server_port":"443"},"users":[]}`, node))
+	control := json.RawMessage(fmt.Sprintf(`{"epoch":"test-epoch","sequence":9007199254740993,"node_id":%d,"config":{"protocol":"vless","server_port":443},"users":[]}`, node))
 	chunks := make([]snapshotChunk, manifest.Chunks)
 	for i := range chunks {
-		chunks[i] = snapshotChunk{snapshotManifest: manifest, Index: i, Chunk: data[i*snapshotChunkSize : min(len(data), (i+1)*snapshotChunkSize)]}
+		chunks[i] = snapshotChunk{snapshotManifest: manifest, Index: i, Chunk: string(data[i*snapshotChunkSize : min(len(data), (i+1)*snapshotChunkSize)])}
 		if i == 0 {
 			chunks[i].Control = control
 		}
@@ -33,7 +33,7 @@ func snapshotFixture(data []byte, id string, node int) (snapshotManifest, []snap
 }
 
 func TestSnapshotAssemblerInterleavingIsAtomic(t *testing.T) {
-	data := []byte(`[{"id":"1","uuid":"test","unused":"` + strings.Repeat("x", snapshotChunkSize) + `"}]`)
+	data := []byte(`[{"id":1,"uuid":"test","unused":"` + strings.Repeat("x", snapshotChunkSize) + `"}]`)
 	_, left := snapshotFixture(data, "left", 1)
 	_, right := snapshotFixture(data, "right", 2)
 	a := &snapshotAssembler{}
@@ -67,7 +67,7 @@ func TestSnapshotAssemblerRejectsRepeatedCompletedSnapshot(t *testing.T) {
 }
 
 func TestSnapshotAssemblerRejectsMalformedSequences(t *testing.T) {
-	data := []byte(`[{"id":"1","unused":"` + strings.Repeat("x", snapshotChunkSize) + `"}]`)
+	data := []byte(`[{"id":1,"unused":"` + strings.Repeat("x", snapshotChunkSize) + `"}]`)
 	for _, name := range []string{"out-of-order", "duplicate", "digest", "mixed", "expired", "budget", "control-budget", "wrong-size", "same-node"} {
 		t.Run(name, func(t *testing.T) {
 			_, chunks := snapshotFixture(data, "one", 1)
@@ -125,10 +125,10 @@ func TestSnapshotAssemblerRejectsMalformedSequences(t *testing.T) {
 }
 
 func TestChunkedHTTPBeyondLegacyResponseLimit(t *testing.T) {
-	data := []byte(`[{"id":"7","uuid":"dedicated-test","unused":"` + strings.Repeat("x", (32<<20)+1) + `"}]`)
+	data := []byte(`[{"id":7,"uuid":"dedicated-test","unused":"` + strings.Repeat("x", (32<<20)+1) + `"}]`)
 	manifest, chunks := snapshotFixture(data, "http-test", 3)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-YZ-Snapshot-Chunks") != "1" || r.URL.Query().Get("machine_id") != "2" || r.URL.Query().Get("node_id") != "3" || r.URL.Query().Get("token") != "test-only" {
+		if r.Header.Get("X-YZ-Snapshot-Chunks") != "1" || r.Header.Get("X-YZ-Machine-ID") != "2" || r.Header.Get("X-YZ-Node-ID") != "3" || r.Header.Get("Authorization") != "Bearer test-only" || r.URL.Query().Get("token") != "" {
 			t.Error("missing capability or per-node authentication")
 			w.WriteHeader(401)
 			return
@@ -156,7 +156,7 @@ func TestChunkedHTTPBeyondLegacyResponseLimit(t *testing.T) {
 }
 
 func TestChunkedWSSnapshotBeyondMessageLimit(t *testing.T) {
-	data := []byte(`[{"id":"1","uuid":"dedicated-test","unused":"` + strings.Repeat("x", (10<<20)+1) + `"}]`)
+	data := []byte(`[{"id":1,"uuid":"dedicated-test","unused":"` + strings.Repeat("x", (10<<20)+1) + `"}]`)
 	_, chunks := snapshotFixture(data, "ws-test", 1)
 	upgrader := websocket.Upgrader{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -243,13 +243,13 @@ func TestChunkedHTTPRejectsWrongIdentityAndDigestWithoutPartialUsers(t *testing.
 		t.Run(map[bool]string{false: "digest", true: "identity"}[wrongID], func(t *testing.T) {
 			manifest, chunks := snapshotFixture([]byte(`[{"id":7}]`), "expected", 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				id, body := manifest.ID, append([]byte{}, chunks[0].Chunk...)
+				id, body := manifest.ID, []byte(chunks[0].Chunk)
 				if wrongID {
 					id = "other"
 				} else {
 					body[len(body)-3] = '8'
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "index": 0, "data": body})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "index": 0, "data": string(body)})
 			}))
 			defer server.Close()
 			client := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1})
@@ -272,4 +272,55 @@ func TestChunkedHTTPSharedBudgetWaitCanBeCancelled(t *testing.T) {
 	if _, err := node.fetchSnapshotUsers(ctx, manifest); err != context.Canceled {
 		t.Fatal(err)
 	}
+}
+
+func TestWSSnapshotDecodeDoesNotBlockHeartbeatPong(t *testing.T) {
+	blockHandler := make(chan struct{})
+	handlerEntered := make(chan struct{})
+	pongReceived := make(chan struct{})
+	upgrader := websocket.Upgrader{EnableCompression: true}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.WriteJSON(wsMessage{Event: "auth.success"})
+		snapshotPayload := json.RawMessage(`{"epoch":"e1","sequence":1,"node_id":1,"config":{"protocol":"vless","server_port":443},"users":[{"id":1,"uuid":"u1"}]}`)
+		_ = conn.WriteJSON(wsMessage{Event: WSEventSyncSnapshot, Data: snapshotPayload})
+		<-handlerEntered
+		_ = conn.WriteJSON(wsMessage{Event: "ping"})
+		for {
+			var msg wsMessage
+			if err := conn.ReadJSON(&msg); err != nil {
+				return
+			}
+			if msg.Event == "pong" {
+				close(pongReceived)
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	ws := NewWSClient("ws"+strings.TrimPrefix(server.URL, "http"), "test", WSClientConfig{MachineID: 1}, func(e WSEvent) {
+		if e.Type == WSEventSyncSnapshot {
+			close(handlerEntered)
+			<-blockHandler
+		}
+	}, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ws.connect(ctx) }()
+
+	select {
+	case <-pongReceived:
+	case <-time.After(2 * time.Second):
+		close(blockHandler)
+		t.Fatal("WS reader blocked on snapshot callback instead of replying pong")
+	}
+	close(blockHandler)
+	cancel()
+	<-done
 }

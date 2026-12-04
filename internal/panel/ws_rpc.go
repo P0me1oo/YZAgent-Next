@@ -26,6 +26,7 @@ type RPCReceipt struct {
 	Code           int              `json:"code"`
 	Telemetry      *TelemetryDemand `json:"telemetry,omitempty"`
 	Result         json.RawMessage  `json:"result,omitempty"`
+	Raw            json.RawMessage  `json:"-"`
 }
 
 type RemoteError struct{ Code int }
@@ -106,12 +107,14 @@ func (w *WSClient) receiveReceipt(msg wsMessage) {
 	}
 	valid := (waiter.event == "report.traffic" && (msg.Event == "traffic.ack" || msg.Event == "traffic.error")) ||
 		((waiter.event == "runtime.state" || waiter.event == "machine.state") && (msg.Event == "state.ack" || msg.Event == "state.error"))
-	if waiter.event == "device.begin" || waiter.event == "device.admit" || waiter.event == "device.sync" {
+	if waiter.event == "device.begin" || waiter.event == "device.admit" || waiter.event == "device.sync" ||
+		waiter.event == "machine.traffic" || waiter.event == "machine.control" || waiter.event == "machine.forwarding" {
 		valid = msg.Event == waiter.event+".ack" || msg.Event == waiter.event+".error"
 	}
 	if !valid {
 		return
 	}
+	receipt.Raw = append(json.RawMessage(nil), msg.Data...)
 	result := wsReply{receipt: receipt}
 	if receipt.Code >= 400 {
 		result.err = &RemoteError{Code: receipt.Code}

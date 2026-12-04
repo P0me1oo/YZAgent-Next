@@ -3,9 +3,11 @@ package panel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/P0me1oo/YZ-Agent/internal/privacy"
 	"net/http"
+	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/binding"
 	"github.com/P0me1oo/YZ-Agent/internal/monitor"
@@ -85,7 +87,48 @@ func (c *Client) exchangeMachineControl(ctx context.Context, version, bootID str
 	if operation != nil {
 		payload["operation"] = operation
 	}
-	c.injectAuth(payload)
+	type controlResult struct {
+		Deletion           *binding.Proof      `json:"binding_deletion"`
+		HostMetricsVersion int                 `json:"host_metrics_version"`
+		HostMonitoring     *bool               `json:"host_monitoring"`
+		Privacy            *privacy.Policy     `json:"privacy,omitempty"`
+		AgentLog           *AgentLogCapability `json:"agent_log,omitempty"`
+		Command            *MachineOperation   `json:"command"`
+		RealityScan        *realityscan.Task   `json:"reality_scan"`
+	}
+	applyControlResult := func(result *controlResult) (*MachineOperation, *realityscan.Task, error) {
+		// Only machine/control negotiates this stream. Node telemetry receipts
+		// and legacy host monitoring switches belong to separate protocols.
+		c.hostMetricsEnabled.Store(result.HostMetricsVersion == 1)
+		if sampledAt != 0 && result.HostMetricsVersion == 1 {
+			c.lastHostSample.Store(sampledAt)
+		}
+		c.applyPrivacy(result.Privacy)
+		c.applyHostMonitoring(result.HostMonitoring)
+		if result.AgentLog != nil {
+			c.applyAgentLogPolicy(result.AgentLog)
+			c.notifyPolicyChanges()
+		}
+		return result.Command, result.RealityScan, nil
+	}
+	if ws := c.realtimeSocket(); ws != nil && c.nodeID == 0 {
+		ackCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		receipt, wsErr := ws.Request(ackCtx, "machine.control", 0, payload)
+		cancel()
+		if wsErr == nil && len(receipt.Raw) > 0 {
+			var result controlResult
+			if json.Unmarshal(receipt.Raw, &result) == nil && result.Deletion == nil {
+				return applyControlResult(&result)
+			}
+		} else if wsErr != nil {
+			var remote *RemoteError
+			if errors.As(wsErr, &remote) && remote.Code >= 400 && remote.Code < 500 &&
+				remote.Code != http.StatusForbidden && remote.Code != http.StatusNotFound {
+				return nil, nil, fmt.Errorf("machine control status %d", remote.Code)
+			}
+		}
+		c.quarantineSocket(ws)
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, nil, err
@@ -98,14 +141,7 @@ func (c *Client) exchangeMachineControl(ctx context.Context, version, bootID str
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil, fmt.Errorf("machine control status %d", resp.StatusCode)
 	}
-	var result struct {
-		Deletion           *binding.Proof    `json:"binding_deletion"`
-		HostMetricsVersion int               `json:"host_metrics_version"`
-		HostMonitoring     *bool             `json:"host_monitoring"`
-		Privacy            *privacy.Policy   `json:"privacy,omitempty"`
-		Command            *MachineOperation `json:"command"`
-		RealityScan        *realityscan.Task `json:"reality_scan"`
-	}
+	var result controlResult
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, nil, err
 	}
@@ -117,13 +153,5 @@ func (c *Client) exchangeMachineControl(ctx context.Context, version, bootID str
 		}
 		return nil, nil, nil
 	}
-	// Only machine/control negotiates this stream. Node telemetry receipts
-	// and legacy host monitoring switches belong to separate protocols.
-	c.hostMetricsEnabled.Store(result.HostMetricsVersion == 1)
-	if sampledAt != 0 && result.HostMetricsVersion == 1 {
-		c.lastHostSample.Store(sampledAt)
-	}
-	c.applyPrivacy(result.Privacy)
-	c.applyHostMonitoring(result.HostMonitoring)
-	return result.Command, result.RealityScan, nil
+	return applyControlResult(&result)
 }

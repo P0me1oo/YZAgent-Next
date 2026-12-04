@@ -43,6 +43,9 @@ func (o *Orchestrator) forwardingLoop(ctx context.Context, m *portforward.Manage
 	}
 	replies := make(chan reply, 1)
 	var requesting bool
+	var resyncPending bool
+	var saveFailed bool
+	exited := m.Exited()
 	for {
 		persist := false
 		select {
@@ -54,6 +57,26 @@ func (o *Orchestrator) forwardingLoop(ctx context.Context, m *portforward.Manage
 			persist = true
 			if !requesting {
 				timer.Reset(0)
+			} else {
+				resyncPending = true
+			}
+		case <-o.forwardingSyncWake:
+			if !requesting {
+				timer.Reset(0)
+			} else {
+				resyncPending = true
+			}
+			continue
+		case <-exited:
+			if len(policy.Rules) == 0 {
+				continue
+			}
+			// Reconcile crashed child processes immediately and report updated status.
+			persist = saveFailed
+			if !requesting {
+				timer.Reset(0)
+			} else {
+				resyncPending = true
 			}
 		case <-timer.C:
 			generation := o.trafficGeneration.Load()
@@ -76,11 +99,27 @@ func (o *Orchestrator) forwardingLoop(ctx context.Context, m *portforward.Manage
 			case r.err == nil:
 				policy = r.policy
 				persist = true
+				if ws := o.currentWebSocket(); ws != nil && ws.IsConnected() && !saveFailed {
+					healthy := true
+					for _, st := range statuses {
+						if st.State != "running" || st.Warning != "" {
+							healthy = false
+							break
+						}
+					}
+					if healthy {
+						next = 60 * time.Second
+					}
+				}
 			case errors.Is(r.err, panel.ErrForwardingUnauthorized):
 				policy = portforward.Policy{Version: 1}
 				persist = true
 			case errors.Is(r.err, panel.ErrForwardingUnsupported):
 				next = time.Minute
+			}
+			if resyncPending {
+				resyncPending = false
+				next = 0
 			}
 			timer.Reset(next)
 		}
@@ -89,6 +128,7 @@ func (o *Orchestrator) forwardingLoop(ctx context.Context, m *portforward.Manage
 		cancel()
 		if persist {
 			if err := m.Save(policy); err != nil {
+				saveFailed = true
 				o.logger().Error("cannot persist forwarding policy", "error", err)
 				if len(statuses) == 0 {
 					statuses = append(statuses, portforward.Status{ID: 0, State: "stopped"})
@@ -96,6 +136,11 @@ func (o *Orchestrator) forwardingLoop(ctx context.Context, m *portforward.Manage
 				for i := range statuses {
 					statuses[i].Warning = strings.TrimSpace(statuses[i].Warning + " 转发策略未能保存；重启后等待面板重新授权")
 				}
+				if !requesting {
+					timer.Reset(5 * time.Second)
+				}
+			} else {
+				saveFailed = false
 			}
 		}
 	}

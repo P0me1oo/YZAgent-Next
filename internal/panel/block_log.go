@@ -18,7 +18,6 @@ func (c *Client) ReportBlockLog(ctx context.Context, batch *accesslog.Batch) err
 		return errors.New("面板未启用路由拦截记录")
 	}
 	payload := map[string]interface{}{"batch_id": batch.ID, "records": batch.Records}
-	c.injectAuth(payload)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err

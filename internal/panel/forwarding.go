@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/portforward"
 )
@@ -16,8 +17,31 @@ var ErrForwardingUnauthorized = errors.New("forwarding authorization revoked")
 var ErrForwardingUnsupported = errors.New("panel does not support server forwarding")
 
 func (c *Client) ExchangeForwarding(ctx context.Context, status []portforward.Status) (portforward.Policy, error) {
-	payload := map[string]any{"forwarding_status": status}
-	c.injectAuth(payload)
+	payload := map[string]interface{}{"forwarding_status": status}
+	if ws := c.realtimeSocket(); ws != nil && c.nodeID == 0 {
+		ackCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		receipt, wsErr := ws.Request(ackCtx, "machine.forwarding", 0, payload)
+		cancel()
+		if wsErr == nil && len(receipt.Raw) > 0 {
+			var env struct {
+				Policy portforward.Policy `json:"policy"`
+			}
+			if err := json.Unmarshal(receipt.Raw, &env); err == nil {
+				return env.Policy, env.Policy.Validate()
+			}
+		} else if wsErr != nil {
+			var remote *RemoteError
+			if errors.As(wsErr, &remote) {
+				if remote.Code == http.StatusUnauthorized || remote.Code == http.StatusForbidden {
+					return portforward.Policy{}, ErrForwardingUnauthorized
+				}
+				if remote.Code == http.StatusNotFound {
+					return portforward.Policy{}, ErrForwardingUnsupported
+				}
+			}
+		}
+		c.quarantineSocket(ws)
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return portforward.Policy{}, err

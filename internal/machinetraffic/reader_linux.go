@@ -9,9 +9,55 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
+
+const interfaceCacheTTL = 30 * time.Second
+
+var cachedBootID = sync.OnceValues(func() (string, error) {
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(boot))
+	if id == "" {
+		return "", errors.New("empty boot_id")
+	}
+	return id, nil
+})
+
+type cachedInterfaceKey struct {
+	dev    uint64
+	ino    uint64
+	config string
+}
+
+type cachedInterfaceEntry struct {
+	names     []string
+	ifindices map[string]uint64
+	expiresAt time.Time
+}
+
+var (
+	ifaceCacheMu sync.Mutex
+	ifaceCache   = map[cachedInterfaceKey]cachedInterfaceEntry{}
+)
+
+func currentInterfaceCacheKey(names []string) (cachedInterfaceKey, bool) {
+	var st unix.Stat_t
+	if err := unix.Stat("/proc/self/ns/net", &st); err != nil {
+		return cachedInterfaceKey{}, false
+	}
+	return cachedInterfaceKey{
+		dev:    uint64(st.Dev),
+		ino:    uint64(st.Ino),
+		config: strings.Join(names, "\x00"),
+	}, true
+}
 
 // 默认路由只用来选择计费网卡；不发探测流量，也不修改系统路由。
 func defaultInterfaces() ([]string, error) {
@@ -86,45 +132,93 @@ func billingInterfaces(root string, names []string, linkByName func(string) (net
 	})
 }
 
+func readSysfsUint(path string) (uint64, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+}
+
+func readInterfaceCounters(boot string, resolved []string, expectedIfindex map[string]uint64) (Reading, map[string]uint64, error) {
+	r := Reading{Boot: boot, Counters: make(map[string]Counter, len(resolved))}
+	ifindices := make(map[string]uint64, len(resolved))
+	for _, name := range resolved {
+		base := filepath.Join("/sys/class/net", name)
+		index, err := readSysfsUint(filepath.Join(base, "ifindex"))
+		if err != nil {
+			return Reading{}, nil, err
+		}
+		if expectedIfindex != nil {
+			if want, ok := expectedIfindex[name]; ok && want != index {
+				return Reading{}, nil, errors.New("billing interface index changed")
+			}
+		}
+		rx, err := readSysfsUint(filepath.Join(base, "statistics/rx_bytes"))
+		if err != nil {
+			return Reading{}, nil, err
+		}
+		tx, err := readSysfsUint(filepath.Join(base, "statistics/tx_bytes"))
+		if err != nil {
+			return Reading{}, nil, err
+		}
+		ifindices[name] = index
+		r.Counters[name] = Counter{Identity: fmt.Sprint(index), RX: rx, TX: tx}
+	}
+	return r, ifindices, nil
+}
+
 func Read(names []string) (Reading, error) {
-	var err error
-	if len(names) == 0 {
-		names, err = defaultInterfaces()
+	boot, err := cachedBootID()
+	if err != nil {
+		return Reading{}, err
+	}
+	now := time.Now()
+	cacheKey, cacheable := currentInterfaceCacheKey(names)
+	if cacheable {
+		ifaceCacheMu.Lock()
+		entry, ok := ifaceCache[cacheKey]
+		if ok && now.Before(entry.expiresAt) {
+			cachedNames := append([]string(nil), entry.names...)
+			cachedIdx := entry.ifindices
+			ifaceCacheMu.Unlock()
+			if reading, _, readErr := readInterfaceCounters(boot, cachedNames, cachedIdx); readErr == nil {
+				return reading, nil
+			}
+			ifaceCacheMu.Lock()
+			delete(ifaceCache, cacheKey)
+			ifaceCacheMu.Unlock()
+		} else {
+			ifaceCacheMu.Unlock()
+		}
+	}
+
+	selected := names
+	if len(selected) == 0 {
+		selected, err = defaultInterfaces()
 		if err != nil {
 			return Reading{}, err
 		}
 	}
-	names, err = billingInterfaces("/sys/class/net", names, netlink.LinkByName)
+	resolved, err := billingInterfaces("/sys/class/net", selected, netlink.LinkByName)
 	if err != nil {
 		return Reading{}, err
 	}
-	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	reading, ifindices, err := readInterfaceCounters(boot, resolved, nil)
 	if err != nil {
 		return Reading{}, err
 	}
-	r := Reading{Boot: strings.TrimSpace(string(boot)), Counters: map[string]Counter{}}
-	readNumber := func(path string) (uint64, error) {
-		b, e := os.ReadFile(path)
-		if e != nil {
-			return 0, e
+	if cacheable {
+		ifaceCacheMu.Lock()
+		if len(ifaceCache) > 64 {
+			clear(ifaceCache)
 		}
-		return strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+		ifaceCache[cacheKey] = cachedInterfaceEntry{
+			names:     append([]string(nil), resolved...),
+			ifindices: ifindices,
+			expiresAt: now.Add(interfaceCacheTTL),
+		}
+		ifaceCacheMu.Unlock()
 	}
-	for _, name := range names {
-		base := filepath.Join("/sys/class/net", name)
-		index, e := readNumber(filepath.Join(base, "ifindex"))
-		if e != nil {
-			return Reading{}, e
-		}
-		rx, e := readNumber(filepath.Join(base, "statistics/rx_bytes"))
-		if e != nil {
-			return Reading{}, e
-		}
-		tx, e := readNumber(filepath.Join(base, "statistics/tx_bytes"))
-		if e != nil {
-			return Reading{}, e
-		}
-		r.Counters[name] = Counter{Identity: fmt.Sprint(index), RX: rx, TX: tx}
-	}
-	return r, nil
+	return reading, nil
 }

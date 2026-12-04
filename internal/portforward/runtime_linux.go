@@ -114,7 +114,17 @@ func (m *Manager) startRealm(ctx context.Context, r resolvedRule) (*realmProcess
 		return nil, errors.New("cannot start Realm process")
 	}
 	p := &realmProcess{rule: r, cmd: cmd, done: make(chan struct{})}
-	go func() { _ = cmd.Wait(); close(p.done) }()
+	exited := m.exited
+	go func() {
+		_ = cmd.Wait()
+		close(p.done)
+		if exited != nil {
+			select {
+			case exited <- struct{}{}:
+			default:
+			}
+		}
+	}()
 	timer := time.NewTimer(150 * time.Millisecond)
 	defer timer.Stop()
 	select {

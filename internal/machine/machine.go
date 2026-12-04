@@ -54,9 +54,11 @@ type Orchestrator struct {
 	trafficBlocked    atomic.Bool
 	trafficEnabled    atomic.Bool
 	trafficDecisionMu sync.Mutex
-	controlWake       chan struct{}
-	forwardingWake    chan struct{}
-	trafficGeneration atomic.Uint64
+	controlWake        chan struct{}
+	forwardingWake     chan struct{}
+	forwardingSyncWake chan struct{}
+	trafficSyncWake    chan struct{}
+	trafficGeneration  atomic.Uint64
 
 	// Per-node mailbox keyed by node_id. Shared WS events are aggregated here
 	// and each node service drains the latest state when ready.
@@ -101,15 +103,22 @@ func New(cfg *config.Config) *Orchestrator {
 		MachineID: cfg.Machine.MachineID,
 	}
 	return &Orchestrator{
-		cfg:            cfg,
-		forwardingWake: make(chan struct{}, 1),
-		controlWake:    make(chan struct{}, 1),
-		client:         panel.NewClient(panelCfg),
-		nodes:          make(map[int]*nodeHandle),
-		mailboxes:      make(map[int]*controlplane.NodeMailbox),
-		statuses:       make(map[int]chan<- controlplane.StatusChange),
-		nodeStatuses:   make(map[int]service.RuntimeStatus),
+		cfg:                cfg,
+		forwardingWake:     make(chan struct{}, 1),
+		forwardingSyncWake: make(chan struct{}, 1),
+		trafficSyncWake:    make(chan struct{}, 1),
+		controlWake:        make(chan struct{}, 1),
+		client:             panel.NewClient(panelCfg),
+		nodes:              make(map[int]*nodeHandle),
+		mailboxes:          make(map[int]*controlplane.NodeMailbox),
+		statuses:           make(map[int]chan<- controlplane.StatusChange),
+		nodeStatuses:       make(map[int]service.RuntimeStatus),
 	}
+}
+
+// Client returns the shared machine-level panel client.
+func (o *Orchestrator) Client() *panel.Client {
+	return o.client
 }
 
 // SetStatusHandler reports the aggregate state of all managed nodes.
@@ -156,15 +165,17 @@ func (o *Orchestrator) addressLoop(ctx context.Context) {
 func (o *Orchestrator) controlLoop(ctx context.Context) {
 	key := agentcli.RemoteKey(o.cfg.Panel.URL, o.cfg.Machine.MachineID)
 	scanner := realityscan.NewRunner()
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		default:
 		}
-		command, scan, err := o.client.ExchangeMachineControlCapabilities(ctx, o.agentVersion, o.bootID, agentcli.RemoteCapabilities(), agentcli.RemoteResult(key), scanner.Snapshot())
+		opReport := agentcli.RemoteResult(key)
+		scanReport := scanner.Snapshot()
+		command, scan, err := o.client.ExchangeMachineControlCapabilities(ctx, o.agentVersion, o.bootID, agentcli.RemoteCapabilities(), opReport, scanReport)
 		select {
 		case <-ctx.Done():
 			return
@@ -177,11 +188,33 @@ func (o *Orchestrator) controlLoop(ctx context.Context) {
 		if err == nil {
 			scanner.Accept(ctx, scan)
 		}
+		next := 5 * time.Second
+		if err == nil {
+			activeOp := command != nil || (opReport != nil && opReport.Status == "running")
+			activeScan := scan != nil || (scanReport != nil && scanReport.Status == "running")
+			if activeOp || activeScan {
+				next = 2 * time.Second
+			} else if ws := o.currentWebSocket(); ws != nil && ws.IsConnected() {
+				if o.client.HostMetricsEnabled() {
+					// Keep 10s host metrics fresh within the 30s delta window and 35s monitor lease over WS.
+					next = 15 * time.Second
+				} else {
+					next = 60 * time.Second
+				}
+			}
+		}
+		timer.Reset(next)
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		case <-o.controlWake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		}
 	}
 }
@@ -346,7 +379,9 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 		case <-stateTicker.C:
 			o.publishRuntimeState(ctx)
 		case <-wsDiscoveryTicker.C:
-			o.runJob(func() { o.tryStartWS(ctx) })
+			if ws := o.currentWebSocket(); ws == nil || !ws.IsConnected() {
+				o.runJob(func() { o.tryStartWS(ctx) })
+			}
 		}
 	}
 }
@@ -721,10 +756,28 @@ func (o *Orchestrator) currentWebSocket() *panel.WSClient {
 // onWSEvent routes a WS event to the correct node's channel.
 // sync.nodes is a machine-level event that triggers immediate rediscovery.
 func (o *Orchestrator) onWSEvent(event panel.WSEvent) {
-	if event.Type == panel.WSEventMachineDeleted {
+	if event.Type == panel.WSEventMachineDeleted || event.Type == panel.WSEventSyncControl {
 		select {
 		case o.controlWake <- struct{}{}:
 		default:
+		}
+		return
+	}
+	if event.Type == panel.WSEventSyncForwarding {
+		if o.forwardingSyncWake != nil {
+			select {
+			case o.forwardingSyncWake <- struct{}{}:
+			default:
+			}
+		}
+		return
+	}
+	if event.Type == panel.WSEventSyncTraffic {
+		if o.trafficSyncWake != nil {
+			select {
+			case o.trafficSyncWake <- struct{}{}:
+			default:
+			}
 		}
 		return
 	}
@@ -764,6 +817,16 @@ func (o *Orchestrator) onWSStatus(status panel.WSStatusChange) {
 	o.discoverySocket.Store(nil)
 	if o.runCtx != nil {
 		o.runJob(func() { o.rediscover(o.runCtx) })
+	}
+	if status.Connected {
+		for _, ch := range []chan struct{}{o.controlWake, o.forwardingSyncWake, o.trafficSyncWake} {
+			if ch != nil {
+				select {
+				case ch <- struct{}{}:
+				default:
+				}
+			}
+		}
 	}
 	change := controlplane.StatusChange{Connected: status.Connected, ReadCurrent: true}
 	o.eventsMu.RLock()

@@ -178,12 +178,9 @@ func TestDeviceHandoverWSUsesRPCAndFallsBackWithSameAdmissionAfterLostAck(t *tes
 				if !lostAck || r.URL.Path != "/api/v2/server/device-handover/admit" {
 					t.Error("不应回退到该 HTTP 接口")
 				}
-				if payload["machine_id"] != float64(3) || payload["token"] != "device-http-test-only" || payload["node_id"] != float64(7) {
+				if r.Header.Get("X-YZ-Machine-ID") != "3" || r.Header.Get("Authorization") != "Bearer device-http-test-only" || r.Header.Get("X-YZ-Node-ID") != "7" || payload["token"] != nil {
 					t.Error("HTTP 补偿遗漏鉴权")
 				}
-				delete(payload, "token")
-				delete(payload, "machine_id")
-				delete(payload, "node_id")
 				mu.Lock()
 				if !reflect.DeepEqual(admitted, payload) {
 					t.Error("通道切换改变了原申请，可能重复授予来源")

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -27,22 +28,25 @@ func TestDeletedBindingProcessWaitsAndAcceptsRebinding(t *testing.T) {
 	var deleteNew atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			MachineID int    `json:"machine_id"`
-			Token     string `json:"token"`
-			Nonce     string `json:"nonce"`
+			Nonce string `json:"nonce"`
 		}
 		json.NewDecoder(r.Body).Decode(&req)
-		if req.Token != token {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(403)
+			return
+		}
+		machineID, err := strconv.Atoi(strings.TrimSpace(r.Header.Get("X-YZ-Machine-ID")))
+		if err != nil || machineID < 1 {
 			w.WriteHeader(403)
 			return
 		}
 		switch r.URL.Path {
 		case "/api/v2/server/machine/nodes", "/api/v2/server/machine/control":
-			if req.Nonce != "" && (req.MachineID == 117 || deleteNew.Load()) {
+			if req.Nonce != "" && (machineID == 117 || deleteNew.Load()) {
 				key := sha256.Sum256([]byte(token))
 				mac := hmac.New(sha256.New, key[:])
-				fmt.Fprintf(mac, "yz-agent-machine-deleted-v1\n%d\n%s", req.MachineID, req.Nonce)
-				json.NewEncoder(w).Encode(map[string]any{"binding_deletion": map[string]any{"version": 1, "machine_id": req.MachineID, "state": "deleted", "nonce": req.Nonce, "proof": hex.EncodeToString(mac.Sum(nil))}})
+				fmt.Fprintf(mac, "yz-agent-machine-deleted-v1\n%d\n%s", machineID, req.Nonce)
+				json.NewEncoder(w).Encode(map[string]any{"binding_deletion": map[string]any{"version": 1, "machine_id": machineID, "state": "deleted", "nonce": req.Nonce, "proof": hex.EncodeToString(mac.Sum(nil))}})
 			} else {
 				fmt.Fprint(w, `{"nodes":[],"base_config":{"pull_interval":1,"push_interval":60}}`)
 			}

@@ -24,7 +24,7 @@ func TestSlowNodePreparationDoesNotDelayOtherNodesAndPrefetchIsReused(t *testing
 	requests := make(map[int]int)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v2/server/config" {
-			id, _ := strconv.Atoi(r.URL.Query().Get("node_id"))
+			id, _ := strconv.Atoi(r.Header.Get("X-YZ-Node-ID"))
 			mu.Lock()
 			requests[id]++
 			mu.Unlock()
@@ -39,7 +39,7 @@ func TestSlowNodePreparationDoesNotDelayOtherNodesAndPrefetchIsReused(t *testing
 			w.Header().Set("ETag", fmt.Sprintf(`"node-%d"`, id))
 			fmt.Fprintf(w, `{"protocol":"vless","server_port":%d}`, 10000+id)
 		} else if r.URL.Path == "/api/v2/server/realtime/sync" {
-			id, _ := strconv.Atoi(r.URL.Query().Get("node_id"))
+			id, _ := strconv.Atoi(r.Header.Get("X-YZ-Node-ID"))
 			fmt.Fprintf(w, `{"data":{"control":{"epoch":"test","sequence":1,"node_id":%d,"config":{"protocol":"vless","server_port":%d},"users":[]}}}`, id, 10000+id)
 		} else {
 			fmt.Fprint(w, `{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"settings":{"push_interval":60,"pull_interval":60},"websocket":{"enabled":false}}`)

@@ -87,9 +87,7 @@ func TestPrivateInstallAndDirectoryMigrationPreserveEncryptedSettings(t *testing
 	sum := sha256.Sum256(raw)
 	key := privacy.Key{ID: hex.EncodeToString(sum[:16]), Value: base64.StdEncoding.EncodeToString(raw)}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var auth map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&auth)
-		if auth["token"] != token {
+		if r.Header.Get("Authorization") != "Bearer "+token {
 			w.WriteHeader(403)
 			return
 		}

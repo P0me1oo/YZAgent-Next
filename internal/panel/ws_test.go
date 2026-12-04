@@ -20,6 +20,10 @@ func TestWSClient_ReconnectOnDisconnect(t *testing.T) {
 	connectCount := 0
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("token") != "" || r.Header.Get("Authorization") != "Bearer reconnect-token" || r.Header.Get("X-YZ-Machine-ID") != "1" {
+			http.Error(w, "unauthorized", http.StatusForbidden)
+			return
+		}
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -98,6 +102,10 @@ func TestWSClient_FallbackWhenNoServer(t *testing.T) {
 func TestMachineDeletedHintMatchesAuthenticatedSocketOnce(t *testing.T) {
 	upgrader := websocket.Upgrader{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("token") != "" || r.Header.Get("Authorization") != "Bearer fixture" || r.Header.Get("X-YZ-Machine-ID") == "" {
+			http.Error(w, "unauthorized", http.StatusForbidden)
+			return
+		}
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return

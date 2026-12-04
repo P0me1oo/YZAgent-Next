@@ -18,7 +18,7 @@ func TestBlockLogProtocolAuthCapabilityAndReceipt(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
 			t.Error(err)
 		}
-		if data["machine_id"] != float64(3) || data["node_id"] != float64(7) || data["token"] != "access-test-only" {
+		if r.Header.Get("X-YZ-Machine-ID") != "3" || r.Header.Get("X-YZ-Node-ID") != "7" || r.Header.Get("Authorization") != "Bearer access-test-only" || data["token"] != nil {
 			t.Error("请求认证身份错误")
 		}
 		if r.URL.Path == "/api/v2/server/handshake" {

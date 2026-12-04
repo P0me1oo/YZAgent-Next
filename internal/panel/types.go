@@ -33,17 +33,20 @@ func (s *StringOrArray) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("StringOrArray: expected string or []string, got %s", string(data))
 }
 
+// AgentLogCapability describes panel agent-log ingestion settings.
+type AgentLogCapability struct {
+	Version  int      `json:"version"`
+	Events   []string `json:"events"`
+	MinLevel string   `json:"min_level"`
+}
+
 // HandshakeResponse is the response from POST /api/v2/server/handshake
 type HandshakeResponse struct {
-	TrafficAccounting string          `json:"traffic_accounting"`
-	HostMonitoring    *bool           `json:"host_monitoring"`
-	Privacy           *privacy.Policy `json:"privacy,omitempty"`
-	AgentLog          struct {
-		Version  int      `json:"version"`
-		Events   []string `json:"events"`
-		MinLevel string   `json:"min_level"`
-	} `json:"agent_log"`
-	BlockLog struct {
+	TrafficAccounting string             `json:"traffic_accounting"`
+	HostMonitoring    *bool              `json:"host_monitoring"`
+	Privacy           *privacy.Policy    `json:"privacy,omitempty"`
+	AgentLog          AgentLogCapability `json:"agent_log"`
+	BlockLog          struct {
 		Version int `json:"version"`
 	} `json:"block_log"`
 	WebSocket WSConfig           `json:"websocket"`

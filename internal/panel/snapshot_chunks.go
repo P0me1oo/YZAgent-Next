@@ -62,7 +62,7 @@ func (m snapshotManifest) verify(data []byte) error {
 type snapshotChunk struct {
 	snapshotManifest
 	Index   int             `json:"index"`
-	Chunk   []byte          `json:"chunk"`
+	Chunk   string          `json:"chunk"`
 	Control json.RawMessage `json:"control,omitempty"`
 }
 
@@ -178,18 +178,17 @@ func decodeSnapshotUsers(data []byte) ([]User, error) {
 	if err != nil || first != json.Delim('[') {
 		return nil, errors.New("snapshot users must be an array")
 	}
-	users := []User{}
+	users := make([]User, 0, min(65536, len(data)/180+1))
+	var user User
+	var ptr *User
 	for decoder.More() {
-		var raw map[string]interface{}
-		if err := decoder.Decode(&raw); err != nil {
+		user = User{}
+		ptr = &user
+		if err := decoder.Decode(&ptr); err != nil {
 			return nil, err
 		}
-		if raw == nil {
+		if ptr == nil {
 			return nil, errors.New("invalid snapshot user")
-		}
-		var user User
-		if err := decodeWeakRaw(raw, &user); err != nil {
-			return nil, err
 		}
 		users = append(users, user)
 	}
@@ -229,13 +228,13 @@ func (c *Client) fetchSnapshotUsers(ctx context.Context, manifest snapshotManife
 		var chunk struct {
 			ID    string `json:"id"`
 			Index int    `json:"index"`
-			Data  []byte `json:"data"`
+			Data  string `json:"data"`
 		}
 		if response.StatusCode != http.StatusOK {
 			response.Body.Close()
 			return nil, &RemoteError{Code: response.StatusCode}
 		}
-		err = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&chunk)
+		err = json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(&chunk)
 		drainAndClose(response.Body)
 		if err != nil {
 			return nil, fmt.Errorf("decode snapshot chunk: %w", err)
@@ -251,33 +250,35 @@ func (c *Client) fetchSnapshotUsers(ctx context.Context, manifest snapshotManife
 	return decodeSnapshotUsers(data)
 }
 
-func (w *WSClient) handleSnapshotChunk(raw json.RawMessage, assembler *snapshotAssembler) error {
+func acceptSnapshotChunk(raw json.RawMessage, assembler *snapshotAssembler) (json.RawMessage, []byte, error) {
 	var chunk snapshotChunk
 	if err := json.Unmarshal(raw, &chunk); err != nil {
-		return err
+		return nil, nil, err
 	}
-	control, users, err := assembler.accept(chunk, time.Now())
-	if err != nil || control == nil {
-		return err
+	return assembler.accept(chunk, time.Now())
+}
+
+func decodeAssembledSnapshot(control json.RawMessage, users []byte) (WSEvent, error) {
+	var header struct {
+		StateVersion
+		NodeID int        `json:"node_id"`
+		Config NodeConfig `json:"config"`
 	}
-	var fields map[string]interface{}
-	if err := json.Unmarshal(control, &fields); err != nil {
-		return err
+	if err := json.NewDecoder(bytes.NewReader(control)).Decode(&header); err != nil {
+		return WSEvent{}, err
 	}
-	delete(fields, "users")
-	var snapshot ControlSnapshot
-	if err := decodeWeakRaw(fields, &snapshot); err != nil {
-		return err
+	if header.Epoch == "" || header.NodeID <= 0 || header.Config.Protocol == "" {
+		return WSEvent{}, errors.New("invalid chunked snapshot control")
 	}
-	if err := json.Unmarshal(control, &snapshot.StateVersion); err != nil {
-		return err
-	}
-	snapshot.Users, err = decodeSnapshotUsers(users)
+	decodedUsers, err := decodeSnapshotUsers(users)
 	if err != nil {
-		return err
+		return WSEvent{}, err
 	}
-	if w.onEvent != nil {
-		w.onEvent(WSEvent{Type: WSEventSyncSnapshot, Version: snapshot.StateVersion, NodeID: snapshot.NodeID, Config: &snapshot.Config, Users: snapshot.Users})
-	}
-	return nil
+	return WSEvent{
+		Type:    WSEventSyncSnapshot,
+		Version: header.StateVersion,
+		NodeID:  header.NodeID,
+		Config:  &header.Config,
+		Users:   decodedUsers,
+	}, nil
 }

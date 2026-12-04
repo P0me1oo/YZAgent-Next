@@ -1,9 +1,11 @@
 package panel
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -122,11 +124,14 @@ func TestGetConfig_Success(t *testing.T) {
 		if r.URL.Path != "/api/v2/server/config" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
-		if r.URL.Query().Get("token") != "test-token" {
-			t.Errorf("missing token in query")
+		if r.URL.RawQuery != "" {
+			t.Errorf("unexpected query parameters: %s", r.URL.RawQuery)
 		}
-		if r.URL.Query().Get("machine_id") != "3" || r.URL.Query().Get("node_id") != "1" {
-			t.Errorf("missing node_id in query")
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			t.Errorf("missing token in header")
+		}
+		if r.Header.Get("X-YZ-Machine-ID") != "3" || r.Header.Get("X-YZ-Node-ID") != "1" {
+			t.Errorf("missing machine_id or node_id in header")
 		}
 		w.Header().Set("ETag", `"etag-1"`)
 		json.NewEncoder(w).Encode(NodeConfig{
@@ -197,44 +202,78 @@ func TestGetConfig_ServerError(t *testing.T) {
 	}
 }
 
-func TestStringOrArrayDecodeHook(t *testing.T) {
-	// Test case: []interface{} -> StringOrArray
-	input := map[string]interface{}{
-		"padding_scheme": []interface{}{"stop=8", "0=30-30", "1=100-400"},
-	}
-
-	type TestConfig struct {
+func TestStringOrArrayUnmarshal_Array(t *testing.T) {
+	raw := []byte(`{"padding_scheme":["stop=8","0=30-30","1=100-400"]}`)
+	var cfg struct {
 		PaddingScheme StringOrArray `json:"padding_scheme"`
 	}
-
-	var cfg TestConfig
-	if err := decodeWeakRaw(input, &cfg); err != nil {
-		t.Fatalf("decodeWeakRaw failed: %v", err)
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
 	}
-
 	want := "stop=8\n0=30-30\n1=100-400"
 	if string(cfg.PaddingScheme) != want {
 		t.Errorf("got %q, want %q", cfg.PaddingScheme, want)
 	}
 }
 
-func TestStringOrArrayDecodeHook_String(t *testing.T) {
-	// Test case: string -> StringOrArray
-	input := map[string]interface{}{
-		"padding_scheme": "stop=8\n0=30-30",
-	}
-
-	type TestConfig struct {
+func TestStringOrArrayUnmarshal_String(t *testing.T) {
+	raw := []byte(`{"padding_scheme":"stop=8\n0=30-30"}`)
+	var cfg struct {
 		PaddingScheme StringOrArray `json:"padding_scheme"`
 	}
-
-	var cfg TestConfig
-	if err := decodeWeakRaw(input, &cfg); err != nil {
-		t.Fatalf("decodeWeakRaw failed: %v", err)
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
 	}
-
 	want := "stop=8\n0=30-30"
 	if string(cfg.PaddingScheme) != want {
 		t.Errorf("got %q, want %q", cfg.PaddingScheme, want)
+	}
+}
+
+func TestClientPooledGzipResponseAndRequestCompression(t *testing.T) {
+	sawGzipRequest := false
+	ts, client := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Encoding", "gzip")
+		if r.URL.Path == "/api/v2/server/config" {
+			if r.Header.Get("Accept-Encoding") != "gzip" {
+				t.Errorf("expected Accept-Encoding: gzip, got %q", r.Header.Get("Accept-Encoding"))
+			}
+			w.Header().Set("Content-Encoding", "gzip")
+			gw := gzip.NewWriter(w)
+			_ = json.NewEncoder(gw).Encode(NodeConfig{
+				Protocol:   "vless",
+				ServerPort: 443,
+				ServerKey:  strings.Repeat("k", 2048),
+			})
+			_ = gw.Close()
+			return
+		}
+		if r.Header.Get("Content-Encoding") == "gzip" {
+			sawGzipRequest = true
+			gr, err := gzip.NewReader(r.Body)
+			if err != nil {
+				t.Fatalf("gzip request read failed: %v", err)
+			}
+			_, _ = io.ReadAll(gr)
+			_ = gr.Close()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+	defer ts.Close()
+
+	cfg, err := client.GetConfig()
+	if err != nil || cfg == nil || cfg.ServerPort != 443 {
+		t.Fatalf("GetConfig over gzip failed: cfg=%v err=%v", cfg, err)
+	}
+	if !client.requestGzipEnabled() {
+		t.Fatal("expected RFC 7694 Accept-Encoding: gzip discovery to enable request compression")
+	}
+	if err := client.postJSONContext(t.Context(), "/api/v2/server/machine/status", map[string]any{
+		"blob": strings.Repeat("compressible-payload-", 120),
+	}); err != nil {
+		t.Fatalf("compressed postJSONContext failed: %v", err)
+	}
+	if !sawGzipRequest {
+		t.Fatal("expected large POST body to be gzip-compressed")
 	}
 }

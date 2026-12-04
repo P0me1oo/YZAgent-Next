@@ -40,6 +40,7 @@ type pendingReportStore struct {
 	deferredCache    pendingBatchCache
 	lastBatchHash    [32]byte
 	lastDeferredHash [32]byte
+	journalDirReady  bool
 }
 
 const pendingReportVersion = 2
@@ -175,6 +176,7 @@ func (s *pendingReportStore) saveQueue(batch, deferred *pendingBatch, pending pe
 		if err := os.RemoveAll(s.path + ".journal"); err != nil {
 			return err
 		}
+		s.journalDirReady = false
 		if empty {
 			if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
@@ -197,10 +199,15 @@ func (s *pendingReportStore) saveQueue(batch, deferred *pendingBatch, pending pe
 			return err
 		}
 		journal := s.path + ".journal"
+		info, statErr := os.Stat(journal)
+		needParentSync := !s.journalDirReady || statErr != nil || !info.IsDir()
 		if err := os.MkdirAll(journal, 0o700); err != nil {
 			return err
 		}
-		syncDir(dir)
+		if needParentSync {
+			syncDir(dir)
+			s.journalDirReady = true
+		}
 		if err := s.writeProtected(filepath.Join(journal, fmt.Sprintf("%020d.json", record.Sequence)), encoded); err != nil {
 			return err
 		}
@@ -250,6 +257,7 @@ func (s *pendingReportStore) compact() error {
 	if err := os.RemoveAll(s.path + ".journal"); err != nil {
 		return err
 	}
+	s.journalDirReady = false
 	syncDir(filepath.Dir(s.path))
 	return nil
 }

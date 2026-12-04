@@ -261,13 +261,8 @@ func (c *Client) realtimeHTTP(ctx context.Context, method, path string, payload 
 	defer cancel()
 	var body []byte
 	if method != http.MethodGet {
-		copyPayload := make(map[string]interface{}, len(payload)+3)
-		for key, value := range payload {
-			copyPayload[key] = value
-		}
-		c.injectAuth(copyPayload)
 		var err error
-		body, err = json.Marshal(copyPayload)
+		body, err = json.Marshal(payload)
 		if err != nil {
 			return err
 		}
@@ -289,9 +284,10 @@ func (c *Client) realtimeHTTP(ctx context.Context, method, path string, payload 
 // ControlSnapshot 是两种通道共用的完整配置和用户基线。
 type ControlSnapshot struct {
 	StateVersion
-	NodeID int        `json:"node_id"`
-	Config NodeConfig `json:"config"`
-	Users  []User     `json:"users"`
+	NodeID        int               `json:"node_id"`
+	Config        NodeConfig        `json:"config"`
+	Users         []User            `json:"users"`
+	UsersSnapshot *snapshotManifest `json:"users_snapshot,omitempty"`
 }
 
 type ControlState struct {
@@ -301,45 +297,20 @@ type ControlState struct {
 
 func (c *Client) GetControlState(ctx context.Context) (*ControlState, error) {
 	var response struct {
-		Data json.RawMessage `json:"data"`
+		Data ControlState `json:"data"`
 	}
 	if err := c.realtimeHTTP(ctx, http.MethodGet, c.runtimePath("sync"), nil, &response); err != nil {
 		return nil, err
 	}
-	var raw struct {
-		Control map[string]interface{} `json:"control"`
-		Devices syncDevicesPayload     `json:"devices"`
-	}
-	if err := json.Unmarshal(response.Data, &raw); err != nil {
-		return nil, err
-	}
-	result := &ControlState{Devices: raw.Devices}
-	if err := decodeWeakRaw(raw.Control, &result.Control); err != nil {
-		return nil, err
-	}
-	var versions struct {
-		Control StateVersion `json:"control"`
-	}
-	if err := json.Unmarshal(response.Data, &versions); err != nil {
-		return nil, err
-	}
-	result.Control.StateVersion = versions.Control
+	result := &response.Data
 	if result.Control.Epoch == "" || result.Control.Config.Protocol == "" {
 		return nil, fmt.Errorf("invalid realtime control snapshot")
 	}
-	var chunked struct {
-		Control struct {
-			UsersSnapshot *snapshotManifest `json:"users_snapshot"`
-		} `json:"control"`
-	}
-	if err := json.Unmarshal(response.Data, &chunked); err != nil {
-		return nil, err
-	}
-	if chunked.Control.UsersSnapshot != nil {
+	if result.Control.UsersSnapshot != nil {
 		if result.Control.NodeID != c.nodeID {
 			return nil, errors.New("snapshot belongs to another node")
 		}
-		users, err := c.fetchSnapshotUsers(ctx, *chunked.Control.UsersSnapshot)
+		users, err := c.fetchSnapshotUsers(ctx, *result.Control.UsersSnapshot)
 		if err != nil {
 			return nil, err
 		}

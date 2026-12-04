@@ -40,18 +40,17 @@ func privacyFixtureWithPolicy(t *testing.T, policy *atomic.Bool) (string, string
 			w.WriteHeader(503)
 			return
 		}
-		var auth map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&auth)
-		if auth["token"] != token {
+		if r.Header.Get("Authorization") != "Bearer "+token {
 			w.WriteHeader(403)
 			return
 		}
-		enabled := auth["machine_id"] == float64(1)
+		machineOne := r.Header.Get("X-YZ-Machine-ID") == "1"
+		enabled := machineOne
 		if policy != nil {
 			enabled = enabled && policy.Load()
 		}
 		keys := []privacy.Key{}
-		if auth["machine_id"] == float64(1) {
+		if machineOne {
 			keys = append(keys, key)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"version": 1, "revision": 1, "enabled": enabled, "keys": keys}})

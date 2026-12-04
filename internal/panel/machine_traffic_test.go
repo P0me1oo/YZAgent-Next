@@ -29,8 +29,8 @@ func TestMachineTrafficProtocol(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if body.MachineID != 7 {
-			t.Error("machine identity missing")
+		if r.Header.Get("X-YZ-Machine-ID") != "7" || body.MachineID != 0 {
+			t.Errorf("unexpected machine identity header=%q body=%d", r.Header.Get("X-YZ-Machine-ID"), body.MachineID)
 		}
 		if body.Sample != nil {
 			reports = append(reports, *body.Sample)

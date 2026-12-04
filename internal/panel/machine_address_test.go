@@ -36,7 +36,7 @@ func TestReportMachineAddressUsesRequestedFamily(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if body["token"] != "machine-token" || body["machine_id"] != float64(7) {
+		if r.Header.Get("Authorization") != "Bearer machine-token" || r.Header.Get("X-YZ-Machine-ID") != "7" || body["token"] != nil {
 			t.Error("missing machine auth")
 		}
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)

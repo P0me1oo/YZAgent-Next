@@ -83,7 +83,20 @@ type Meter struct {
 	loaded      bool
 	lost        bool
 	writeFailed bool
+	savedInfo   os.FileInfo
 	confirmedAt time.Time
+}
+
+func sameMeterFile(path string, saved os.FileInfo) bool {
+	if saved == nil {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(info, saved) && info.Size() == saved.Size() &&
+		info.Mode() == saved.Mode() && info.ModTime().Equal(saved.ModTime())
 }
 
 func New(path string, reader Reader) *Meter {
@@ -97,6 +110,9 @@ func New(path string, reader Reader) *Meter {
 		if err == nil && m.state.Version == 1 && m.state.Policy.Epoch > 0 {
 			m.loaded = true
 			m.lost = m.state.BaselineLost || m.state.Sample.Error == "state_lost"
+			if info, statErr := os.Stat(path); statErr == nil {
+				m.savedInfo = info
+			}
 		} else {
 			m.lost = true
 		}
@@ -202,7 +218,14 @@ func (m *Meter) Tick(now time.Time) (Sample, bool) {
 	if !m.loaded {
 		return Sample{}, true
 	}
-	if now.Unix() >= p.PeriodEnd {
+	prevInit := m.state.Sample.Initialized
+	prevErr := m.state.Sample.Error
+	prevRX, prevTX := m.state.Sample.RX, m.state.Sample.TX
+	prevIfaces := append([]string(nil), m.state.Sample.Interfaces...)
+	prevBoot := m.state.Previous.Boot
+	prevLost := m.lost
+	rolled := now.Unix() >= p.PeriodEnd
+	if rolled {
 		start, end, _ := Period(now, p.ResetDay, p.Timezone)
 		p.ProxyUncertain = false
 		p.PeriodStart, p.PeriodEnd, p.Baseline, p.ProxyRX, p.ProxyTX = start, end, 0, 0, 0
@@ -213,7 +236,7 @@ func (m *Meter) Tick(now time.Time) (Sample, bool) {
 		}
 	}
 	s := &m.state.Sample
-	s.Sequence++
+	identityChanged := false
 	// 代理累计由面板接收节点报告时持久化，心跳仅确认模式和控制通道。
 	if p.Mode == "proxy" {
 		s.Error, s.Initialized, s.Interfaces = "", true, nil
@@ -225,12 +248,18 @@ func (m *Meter) Tick(now time.Time) (Sample, bool) {
 			s.Error = "interfaces_unavailable"
 		} else {
 			s.Error = ""
+			if len(reading.Counters) != len(m.state.Previous.Counters) {
+				identityChanged = true
+			}
 			names := make([]string, 0, len(reading.Counters))
 			for name, c := range reading.Counters {
 				names = append(names, name)
 				if m.state.Previous.Boot != "" {
 					prev, ok := m.state.Previous.Counters[name]
 					reset := !ok || reading.Boot != m.state.Previous.Boot || c.Identity != prev.Identity
+					if reset {
+						identityChanged = true
+					}
 					s.RX = add(s.RX, delta(c.RX, prev.RX, reset))
 					s.TX = add(s.TX, delta(c.TX, prev.TX, reset))
 				}
@@ -240,8 +269,20 @@ func (m *Meter) Tick(now time.Time) (Sample, bool) {
 			m.state.Previous = reading
 		}
 	}
-	if err := m.saveLocked(); err != nil {
-		s.Error = "state_write_failed"
+	substantiveChange := rolled ||
+		s.Initialized != prevInit ||
+		s.Error != prevErr ||
+		s.RX != prevRX ||
+		s.TX != prevTX ||
+		!slices.Equal(s.Interfaces, prevIfaces) ||
+		m.state.Previous.Boot != prevBoot ||
+		identityChanged ||
+		m.lost != prevLost
+	if substantiveChange || m.writeFailed || !sameMeterFile(m.path, m.savedInfo) {
+		s.Sequence++
+		if err := m.saveLocked(); err != nil {
+			s.Error = "state_write_failed"
+		}
 	}
 	return m.sampleLocked(), m.blockedLocked(now)
 }
@@ -297,28 +338,12 @@ func (m *Meter) saveLocked() (err error) {
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, "machine-traffic-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(f.Name(), m.path); err != nil {
+	if err = privacy.WriteRaw(m.path, data, 0600); err != nil {
+		m.savedInfo = nil
 		return fmt.Errorf("save machine traffic: %w", err)
 	}
-	if d, e := os.Open(dir); e == nil {
-		_ = d.Sync()
-		_ = d.Close()
+	if info, statErr := os.Stat(m.path); statErr == nil {
+		m.savedInfo = info
 	}
 	return nil
 }

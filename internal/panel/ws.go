@@ -2,13 +2,14 @@ package panel
 
 import (
 	"bytes"
+	"compress/flate"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
+	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -22,7 +23,10 @@ import (
 const (
 	WSEventMachineDeleted = "machine.deleted"
 	WSEventSyncSnapshot   = "sync.snapshot"
-	WSEventSyncNodes      = "sync.nodes" // panel → machine: node list changed
+	WSEventSyncNodes      = "sync.nodes"      // panel → machine: node list changed
+	WSEventSyncControl    = "sync.control"    // panel → machine: remote op / scan / log policy changed
+	WSEventSyncForwarding = "sync.forwarding" // panel → machine: forwarding policy changed
+	WSEventSyncTraffic    = "sync.traffic"    // panel → machine: server traffic policy changed
 )
 
 // WSEvent is a parsed data event delivered to the service layer.
@@ -49,64 +53,19 @@ type wsMessage struct {
 	Timestamp int64           `json:"timestamp,omitempty"`
 }
 
-// Payload structures for data events.
-type deviceIPList []string
-
-func (l *deviceIPList) UnmarshalJSON(data []byte) error {
-	var list []string
-	if err := json.Unmarshal(data, &list); err == nil {
-		*l = list
-		return nil
-	}
-
-	// PHP encodes arrays with non-contiguous numeric keys as JSON objects.
-	// Accept that legacy shape and restore the original numeric-key order.
-	var keyed map[string]string
-	if err := json.Unmarshal(data, &keyed); err != nil {
-		return fmt.Errorf("decode device IP list: %w", err)
-	}
-	keys := make([]string, 0, len(keyed))
-	for key := range keyed {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		left, leftErr := strconv.Atoi(keys[i])
-		right, rightErr := strconv.Atoi(keys[j])
-		if leftErr == nil && rightErr == nil {
-			return left < right
-		}
-		return keys[i] < keys[j]
-	})
-	list = make([]string, 0, len(keys))
-	for _, key := range keys {
-		list = append(list, keyed[key])
-	}
-	*l = list
-	return nil
-}
-
-type deviceUsers map[int]deviceIPList
-
-func (u *deviceUsers) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("[]")) {
-		*u = deviceUsers{}
-		return nil
-	}
-	var users map[int]deviceIPList
-	if err := json.Unmarshal(data, &users); err != nil {
-		return fmt.Errorf("decode device users: %w", err)
-	}
-	*u = users
-	return nil
-}
-
 // syncDevicesPayload carries global device state from panel.
 type syncDevicesPayload struct {
 	StateVersion
-	Users     deviceUsers `json:"users"`
-	Timestamp int64       `json:"timestamp"`
-	NodeID    int         `json:"node_id"`
+	Users     map[int][]string `json:"users"`
+	Timestamp int64            `json:"timestamp"`
+	NodeID    int              `json:"node_id"`
+}
+
+type wsEventJob struct {
+	assembled bool
+	msg       wsMessage
+	control   json.RawMessage
+	users     []byte
 }
 
 // WSClientConfig holds WebSocket client tuning options.
@@ -225,22 +184,29 @@ func (w *WSClient) connect(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("parse ws url: %w", err)
 	}
-	q := u.Query()
-	q.Set("token", w.token)
 	if w.cfg.MachineID <= 0 {
 		return errors.New("WebSocket 连接需要机器编号")
 	}
-	q.Set("machine_id", strconv.Itoa(w.cfg.MachineID))
+	q := u.Query()
 	q.Set("snapshot_chunks", "1")
 	u.RawQuery = q.Encode()
 
-	// URL 含认证信息，日志只记录连接状态。
-	dialer := websocket.Dialer{HandshakeTimeout: w.cfg.HandshakeTimeout}
-	conn, _, err := dialer.DialContext(ctx, u.String(), nil)
+	headers := http.Header{}
+	if w.token != "" {
+		headers.Set("Authorization", "Bearer "+w.token)
+	}
+	headers.Set("X-YZ-Machine-ID", strconv.Itoa(w.cfg.MachineID))
+
+	dialer := websocket.Dialer{
+		HandshakeTimeout:  w.cfg.HandshakeTimeout,
+		EnableCompression: true,
+	}
+	conn, _, err := dialer.DialContext(ctx, u.String(), headers)
 	if err != nil {
 		return fmt.Errorf("dial: %w", panelRequestError(err, "GET", "WebSocket"))
 	}
 	defer conn.Close()
+	_ = conn.SetCompressionLevel(flate.BestSpeed)
 	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopCancel()
 	conn.SetReadLimit(10 << 20)
@@ -262,50 +228,43 @@ func (w *WSClient) connect(ctx context.Context) error {
 	w.queuedBytes = 0
 	w.mu.Unlock()
 	_ = conn.SetReadDeadline(time.Now().Add(w.cfg.HeartbeatTimeout))
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	done := make(chan struct{})
+	workerDone := make(chan struct{})
+	workerAbort := make(chan struct{})
+	eventCh := make(chan wsEventJob, 64)
+
+	// Decode snapshots and run service event callbacks off the WebSocket reader goroutine
+	// so large user lists never block ping heartbeats or RPC receipts.
 	go func() {
-		defer close(done)
-		assembler := &snapshotAssembler{}
+		defer close(workerDone)
 		deletionNotified := false
-		for {
-			var msg wsMessage
-			if err := conn.ReadJSON(&msg); err != nil {
-				errCh <- err
-				return
-			}
-			_ = conn.SetReadDeadline(time.Now().Add(w.cfg.HeartbeatTimeout))
-			if assembler.expire(time.Now()) {
-				errCh <- fmt.Errorf("incomplete snapshot expired")
-				return
-			}
-			if msg.Event == "sync.snapshot.chunk" {
-				if err := w.handleSnapshotChunk(msg.Data, assembler); err != nil {
-					errCh <- err
+		for job := range eventCh {
+			if job.assembled {
+				event, err := decodeAssembledSnapshot(job.control, job.users)
+				if err != nil {
+					select {
+					case errCh <- err:
+					default:
+					}
+					close(workerAbort)
+					_ = conn.Close()
 					return
+				}
+				if w.onEvent != nil {
+					w.onEvent(event)
 				}
 				continue
 			}
-			if msg.Event == "sync.ready" && len(assembler.pending) != 0 {
-				errCh <- fmt.Errorf("snapshot synchronization completed with missing chunks")
-				return
-			}
-			if msg.Event == WSEventSyncSnapshot && len(assembler.pending) != 0 {
-				var header struct {
-					NodeID int `json:"node_id"`
+			msg := job.msg
+			switch msg.Event {
+			case "sync.ready":
+				if !w.connected.Load() {
+					w.generation.Add(1)
+					w.connected.Store(true)
+					w.notifyStatus(true)
 				}
-				if err := json.Unmarshal(msg.Data, &header); err != nil {
-					errCh <- err
-					return
-				}
-				for _, pending := range assembler.pending {
-					if pending.nodeID == header.NodeID {
-						errCh <- fmt.Errorf("snapshot replaced before pending chunks completed")
-						return
-					}
-				}
-			}
-			if msg.Event == WSEventMachineDeleted {
+			case WSEventMachineDeleted:
 				var notice struct {
 					MachineID int `json:"machine_id"`
 				}
@@ -315,21 +274,134 @@ func (w *WSClient) connect(ctx context.Context) error {
 						w.onEvent(WSEvent{Type: WSEventMachineDeleted})
 					}
 				}
-				continue
+			case WSEventSyncSnapshot, WSEventSyncNodes:
+				w.handleDataEvent(msg)
+			case WSEventSyncControl, WSEventSyncForwarding, WSEventSyncTraffic:
+				if w.onEvent != nil {
+					w.onEvent(WSEvent{Type: msg.Event})
+				}
 			}
-			w.handleMessage(msg)
-			if msg.Event == "ping" {
+		}
+	}()
+
+	enqueueEvent := func(job wsEventJob) bool {
+		select {
+		case eventCh <- job:
+			return true
+		case <-workerAbort:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+
+	go func() {
+		defer close(done)
+		defer close(eventCh)
+		assembler := &snapshotAssembler{}
+		for {
+			var msg wsMessage
+			if err := conn.ReadJSON(&msg); err != nil {
+				select {
+				case errCh <- err:
+				default:
+				}
+				return
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(w.cfg.HeartbeatTimeout))
+			if assembler.expire(time.Now()) {
+				select {
+				case errCh <- fmt.Errorf("incomplete snapshot expired"):
+				default:
+				}
+				return
+			}
+			switch msg.Event {
+			case "ping":
+				nlog.Core().Debug("ws received ping")
 				select {
 				case pongCh <- struct{}{}:
 				default:
 					// 已排队的心跳足以确认存活，重复 ping 合并，读循环继续接收确认。
 				}
+				continue
+			case "auth.success":
+				nlog.Core().Debug("ws auth confirmed")
+				continue
+			case "traffic.ack", "traffic.error", "state.ack", "state.error",
+				"machine.traffic.ack", "machine.traffic.error",
+				"machine.control.ack", "machine.control.error",
+				"machine.forwarding.ack", "machine.forwarding.error",
+				"device.begin.ack", "device.begin.error",
+				"device.admit.ack", "device.admit.error",
+				"device.sync.ack", "device.sync.error":
+				w.receiveReceipt(msg)
+				continue
+			case "sync.snapshot.chunk":
+				control, users, err := acceptSnapshotChunk(msg.Data, assembler)
+				if err != nil {
+					select {
+					case errCh <- err:
+					default:
+					}
+					return
+				}
+				if control != nil && !enqueueEvent(wsEventJob{assembled: true, control: control, users: users}) {
+					return
+				}
+				continue
+			case "sync.ready":
+				if len(assembler.pending) != 0 {
+					select {
+					case errCh <- fmt.Errorf("snapshot synchronization completed with missing chunks"):
+					default:
+					}
+					return
+				}
+				if !enqueueEvent(wsEventJob{msg: msg}) {
+					return
+				}
+				continue
+			case WSEventSyncSnapshot:
+				if len(assembler.pending) != 0 {
+					var header struct {
+						NodeID int `json:"node_id"`
+					}
+					if err := json.Unmarshal(msg.Data, &header); err != nil {
+						select {
+						case errCh <- err:
+						default:
+						}
+						return
+					}
+					for _, pending := range assembler.pending {
+						if pending.nodeID == header.NodeID {
+							select {
+							case errCh <- fmt.Errorf("snapshot replaced before pending chunks completed"):
+							default:
+							}
+							return
+						}
+					}
+				}
+				if !enqueueEvent(wsEventJob{msg: msg}) {
+					return
+				}
+				continue
+			case WSEventMachineDeleted, WSEventSyncNodes, WSEventSyncControl, WSEventSyncForwarding, WSEventSyncTraffic:
+				if !enqueueEvent(wsEventJob{msg: msg}) {
+					return
+				}
+				continue
+			default:
+				nlog.Core().Debug("ws unknown event", "event", msg.Event)
 			}
 		}
 	}()
 	defer func() {
 		_ = conn.Close()
 		<-done
+		<-workerDone
 		w.mu.Lock()
 		w.writeCh = nil
 		w.controlCh = nil
@@ -347,8 +419,10 @@ func (w *WSClient) connect(ctx context.Context) error {
 	write := func(msg wsMessage) error {
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if msg.encoded != nil {
+			conn.EnableWriteCompression(len(msg.encoded) >= httpCompressThreshold)
 			return conn.WriteMessage(websocket.TextMessage, msg.encoded)
 		}
+		conn.EnableWriteCompression(false)
 		return conn.WriteJSON(msg)
 	}
 	writeQueued := func(msg wsMessage) error {
@@ -388,74 +462,37 @@ func (w *WSClient) connect(ctx context.Context) error {
 	}
 }
 
-func (w *WSClient) handleMessage(msg wsMessage) {
-	switch msg.Event {
-	case "ping":
-		// Server ping — handled by the pong timer reset above
-		nlog.Core().Debug("ws received ping")
-
-	case "auth.success":
-		nlog.Core().Debug("ws auth confirmed")
-
-	case "sync.ready":
-		if !w.connected.Load() {
-			w.generation.Add(1)
-			w.connected.Store(true)
-			w.notifyStatus(true)
-		}
-
-	case "traffic.ack", "traffic.error", "state.ack", "state.error":
-		w.receiveReceipt(msg)
-	case "device.begin.ack", "device.begin.error", "device.admit.ack", "device.admit.error", "device.sync.ack", "device.sync.error":
-		w.receiveReceipt(msg)
-
-	case WSEventSyncSnapshot:
-		w.handleDataEvent(msg)
-
-	case WSEventSyncNodes:
-		w.handleDataEvent(msg)
-
-	default:
-		nlog.Core().Debug("ws unknown event", "event", msg.Event)
-	}
-}
-
 func (w *WSClient) handleDataEvent(msg wsMessage) {
 	var event WSEvent
 	event.Type = msg.Event
-	if err := json.Unmarshal(msg.Data, &event.Version); err != nil {
-		return
-	}
-
-	// Helper to unmarshal and decode with weak Typing
-	decodeData := func(data []byte, target interface{}) error {
-		var raw map[string]interface{}
-		if err := json.Unmarshal(data, &raw); err != nil {
-			return err
-		}
-		return decodeWeakRaw(raw, target)
-	}
 
 	switch msg.Event {
 	case WSEventSyncSnapshot:
 		var p struct {
-			NodeID int        `json:"node_id"`
-			Config NodeConfig `json:"config"`
-			Users  []User     `json:"users"`
+			StateVersion
+			NodeID int             `json:"node_id"`
+			Config NodeConfig      `json:"config"`
+			Users  json.RawMessage `json:"users"`
 		}
-		if err := decodeData(msg.Data, &p); err != nil || p.Config.Protocol == "" {
+		if err := json.NewDecoder(bytes.NewReader(msg.Data)).Decode(&p); err != nil || p.Config.Protocol == "" {
 			return
 		}
+		event.Version = p.StateVersion
 		event.NodeID = p.NodeID
 		event.Config = &p.Config
-		event.Users = p.Users
-		if event.Users == nil {
+		if len(bytes.TrimSpace(p.Users)) == 0 || bytes.Equal(bytes.TrimSpace(p.Users), []byte("null")) {
 			event.Users = []User{}
+		} else {
+			users, err := decodeSnapshotUsers(p.Users)
+			if err != nil {
+				return
+			}
+			event.Users = users
 		}
 
 	case WSEventSyncNodes:
+		_ = json.Unmarshal(msg.Data, &event.Version)
 		nlog.Core().Info("ws sync nodes event received (machine node list changed)")
-
 	}
 
 	if w.onEvent != nil {

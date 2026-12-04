@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -20,7 +19,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/binding"
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
-	"github.com/go-viper/mapstructure/v2"
 )
 
 // Client authenticates each Next request with the machine identity.
@@ -48,10 +46,14 @@ type Client struct {
 	agentLog         atomic.Bool
 	agentLogEvents   atomic.Bool
 	agentLogMinLevel atomic.Int32
+	handshakeAt      atomic.Int64
+	policyMu         sync.Mutex
+	policySubs       map[chan struct{}]struct{}
 	apiFailure       atomic.Uint64
 	realtime         realtimeClient
 	deviceHandover   atomic.Bool
 	deviceHandoverWS atomic.Bool
+	requestGzip      atomic.Bool
 }
 
 // NewClient creates a new panel API client.
@@ -116,7 +118,6 @@ func (c *Client) HandshakeContext(ctx context.Context) (*HandshakeResponse, erro
 	if runtime.GOOS == "linux" {
 		payload["wireguard_relay"] = 1
 	}
-	c.injectAuth(payload)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -157,41 +158,58 @@ func (c *Client) HandshakeContext(ctx context.Context) (*HandshakeResponse, erro
 	c.applyHostMonitoring(hs.HostMonitoring)
 	c.realtime.enabled.Store(hs.Realtime.Version == 1 && hs.Realtime.TrafficAck)
 	c.blockLog.Store(hs.BlockLog.Version == 1)
-	c.agentLog.Store(hs.AgentLog.Version == 1)
-	c.agentLogEvents.Store(hs.AgentLog.Version == 1 && containsXrayCrash(hs.AgentLog.Events))
-	c.agentLogMinLevel.Store(agentLogLevel(hs.AgentLog.MinLevel))
+	c.applyAgentLogPolicy(&hs.AgentLog)
 	c.deviceHandover.Store(hs.Realtime.DeviceHandover == 1)
 	c.deviceHandoverWS.Store(hs.Realtime.DeviceHandover == 1 && hs.Realtime.DeviceHandoverWS == 1)
+	c.handshakeAt.Store(time.Now().UnixNano())
+	c.notifyPolicyChanges()
 	return &hs, nil
 }
 
-// decodeWeakRaw decodes an interface (from JSON map) into a struct using weak type conversion.
-func decodeWeakRaw(input map[string]interface{}, output interface{}) error {
-	config := &mapstructure.DecoderConfig{
-		Metadata:         nil,
-		Result:           output,
-		WeaklyTypedInput: true,
-		TagName:          "json",
-		DecodeHook: mapstructure.ComposeDecodeHookFunc(
-			func(f, t reflect.Type, v interface{}) (interface{}, error) {
-				// Handle []interface{} -> StringOrArray
-				if t == reflect.TypeOf(StringOrArray("")) && f.Kind() == reflect.Slice {
-					arr, _ := v.([]interface{})
-					var strs []string
-					for _, x := range arr {
-						if s, ok := x.(string); ok {
-							strs = append(strs, s)
-						}
-					}
-					return StringOrArray(strings.Join(strs, "\n")), nil
-				}
-				return v, nil
-			},
-			mapstructure.StringToSliceHookFunc(","),
-		),
+func (c *Client) HandshakeReady() bool {
+	return c.handshakeAt.Load() > 0
+}
+
+func (c *Client) LastHandshakeAt() time.Time {
+	ns := c.handshakeAt.Load()
+	if ns <= 0 {
+		return time.Time{}
 	}
-	decoder, _ := mapstructure.NewDecoder(config)
-	return decoder.Decode(input)
+	return time.Unix(0, ns)
+}
+
+func (c *Client) RealtimeConnected() bool {
+	return c.realtimeSocket() != nil
+}
+
+func (c *Client) HostMetricsEnabled() bool {
+	return c.hostMetricsEnabled.Load()
+}
+
+func (c *Client) SubscribePolicyChanges() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	c.policyMu.Lock()
+	if c.policySubs == nil {
+		c.policySubs = make(map[chan struct{}]struct{})
+	}
+	c.policySubs[ch] = struct{}{}
+	c.policyMu.Unlock()
+	return ch, func() {
+		c.policyMu.Lock()
+		delete(c.policySubs, ch)
+		c.policyMu.Unlock()
+	}
+}
+
+func (c *Client) notifyPolicyChanges() {
+	c.policyMu.Lock()
+	defer c.policyMu.Unlock()
+	for ch := range c.policySubs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // GetConfig fetches node configuration. Returns nil if not modified (304).
@@ -217,15 +235,9 @@ func (c *Client) GetConfigContext(ctx context.Context) (*NodeConfig, error) {
 		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, body)
 	}
 
-	var raw map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return nil, fmt.Errorf("decode raw config: %w", err)
-	}
-
 	var cfg NodeConfig
-	// Use mapstructure for weak type conversion (string -> int, bool -> string, etc.)
-	if err := decodeWeakRaw(raw, &cfg); err != nil {
-		return nil, fmt.Errorf("weak decode config: %w", err)
+	if err := json.NewDecoder(resp.Body).Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("decode config: %w", err)
 	}
 
 	// Basic validation
@@ -289,29 +301,19 @@ func (c *Client) ReportMachineStatusContext(ctx context.Context, cpu float64, me
 	return c.postJSONContext(ctx, "/api/v2/server/machine/status", payload)
 }
 
-// injectAuth writes authentication fields into a payload map.
-func (c *Client) injectAuth(m map[string]interface{}) {
-	m["token"] = c.token
-	m["machine_id"] = c.machineID
-	if c.nodeID > 0 {
-		m["node_id"] = c.nodeID
+func (c *Client) setAuthHeaders(h http.Header) {
+	if c.token != "" {
+		h.Set("Authorization", "Bearer "+c.token)
 	}
-}
-
-// authQuery builds URL query parameters for GET requests.
-func (c *Client) authQuery() url.Values {
-	q := url.Values{}
-	q.Set("token", c.token)
-	q.Set("machine_id", strconv.Itoa(c.machineID))
-	if c.nodeID > 0 {
-		q.Set("node_id", strconv.Itoa(c.nodeID))
+	if c.machineID > 0 {
+		h.Set("X-YZ-Machine-ID", strconv.Itoa(c.machineID))
 	}
-	return q
+	if c.nodeID > 0 {
+		h.Set("X-YZ-Node-ID", strconv.Itoa(c.nodeID))
+	}
 }
 
 func (c *Client) postJSONContext(ctx context.Context, path string, payload map[string]interface{}) error {
-	c.injectAuth(payload)
-
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshal: %w", err)
@@ -335,37 +337,57 @@ func (c *Client) doRequest(method, path string, body []byte, ifNoneMatch string)
 	return c.doRequestContext(context.Background(), method, path, body, ifNoneMatch)
 }
 
+func (c *Client) requestGzipEnabled() bool {
+	if c.requestGzip.Load() {
+		return true
+	}
+	return c.hostMonitoringParent != nil && c.hostMonitoringParent.requestGzip.Load()
+}
+
+func (c *Client) enableRequestGzip() {
+	c.requestGzip.Store(true)
+	if c.hostMonitoringParent != nil {
+		c.hostMonitoringParent.requestGzip.Store(true)
+	}
+}
+
 func (c *Client) doRequestContext(ctx context.Context, method, path string, body []byte, ifNoneMatch string) (*http.Response, error) {
 	fullURL := c.baseURL + path
 
 	var bodyReader io.Reader
-	if method == "GET" {
-		u, err := url.Parse(fullURL)
-		if err != nil {
-			return nil, panelRequestError(err, method, path)
+	var gzBuf *bytes.Buffer
+	compressedReq := false
+	if method != "GET" {
+		if body != nil {
+			if len(body) >= httpCompressThreshold && c.requestGzipEnabled() {
+				if buf, err := compressGzipPayload(body); err == nil {
+					gzBuf = buf
+					bodyReader = bytes.NewReader(gzBuf.Bytes())
+					compressedReq = true
+				} else {
+					bodyReader = bytes.NewReader(body)
+				}
+			} else {
+				bodyReader = bytes.NewReader(body)
+			}
+		} else {
+			bodyReader = bytes.NewReader([]byte("{}"))
 		}
-		query := u.Query()
-		for key, values := range c.authQuery() {
-			query[key] = values
-		}
-		u.RawQuery = query.Encode()
-		fullURL = u.String()
-	} else if body != nil {
-		bodyReader = bytes.NewReader(body)
-	} else {
-		authOnly := make(map[string]interface{})
-		c.injectAuth(authOnly)
-		merged, _ := json.Marshal(authOnly)
-		bodyReader = bytes.NewReader(merged)
 	}
+	defer releaseCompressBuffer(gzBuf)
 
 	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 	if err != nil {
 		return nil, panelRequestError(err, method, path)
 	}
 
+	c.setAuthHeaders(req.Header)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Encoding", "gzip")
+	if compressedReq {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
 	if method == http.MethodGet {
 		req.Header.Set("X-YZ-Snapshot-Chunks", "1")
 	}
@@ -382,6 +404,9 @@ func (c *Client) doRequestContext(ctx context.Context, method, path string, body
 		c.apiFailure.Add(1)
 		return nil, panelRequestError(err, method, path)
 	}
+	if headerSupportsGzip(resp.Header.Get("Accept-Encoding")) {
+		c.enableRequestGzip()
+	}
 	const maxPanelResponse = 32 << 20
 	if resp.ContentLength > maxPanelResponse {
 		resp.Body.Close()
@@ -389,6 +414,18 @@ func (c *Client) doRequestContext(ctx context.Context, method, path string, body
 		return nil, errors.New("面板响应超过大小限制")
 	}
 	resp.Body = &boundedPanelBody{body: resp.Body, remaining: maxPanelResponse}
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") {
+		decompressed, err := wrapGzipResponseBody(resp.Body)
+		if err != nil {
+			resp.Body.Close()
+			c.apiFailure.Add(1)
+			return nil, fmt.Errorf("解压面板响应失败: %w", err)
+		}
+		resp.Body = &boundedPanelBody{body: decompressed, remaining: maxPanelResponse}
+		resp.Header.Del("Content-Encoding")
+		resp.Header.Del("Content-Length")
+		resp.ContentLength = -1
+	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
 		c.apiSuccess.Add(1)

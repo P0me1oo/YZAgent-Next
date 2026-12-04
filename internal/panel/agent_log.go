@@ -17,6 +17,15 @@ type AgentLogBatch struct {
 
 func (c *Client) AgentLogEnabled() bool { return c.agentLog.Load() && c.runtimeLogsReady() }
 
+func (c *Client) applyAgentLogPolicy(cap *AgentLogCapability) {
+	if cap == nil {
+		return
+	}
+	c.agentLog.Store(cap.Version == 1)
+	c.agentLogEvents.Store(cap.Version == 1 && containsXrayCrash(cap.Events))
+	c.agentLogMinLevel.Store(agentLogLevel(cap.MinLevel))
+}
+
 // 未声明或不能识别的最低等级沿用旧能力，避免旧面板或扩展字段导致日志丢失。
 func agentLogLevel(level string) int32 {
 	switch level {
@@ -61,7 +70,6 @@ func (c *Client) ReportAgentLog(ctx context.Context, batch *AgentLogBatch) error
 		}
 	}
 	payload := map[string]any{"batch_id": batch.ID, "records": records}
-	c.injectAuth(payload)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err

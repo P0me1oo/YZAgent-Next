@@ -39,17 +39,32 @@ type collector struct {
 	savedRevision   uint64
 	savedProtection string
 	savedInfo       os.FileInfo
+	wake            chan struct{}
 }
 
 func (c *collector) add(event nlog.Event) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if len(c.queue) >= capacity {
 		c.dropped++
+		c.mu.Unlock()
 		return
 	}
 	c.queue = append(c.queue, event)
 	c.revision++
+	wake := c.wake
+	c.mu.Unlock()
+	if wake != nil {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (c *collector) isIdle() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pending == nil && len(c.queue) == 0 && c.dropped == 0 && c.revision == c.savedRevision
 }
 func (c *collector) next() *panel.AgentLogBatch {
 	c.mu.Lock()
@@ -289,10 +304,17 @@ func (c *collector) flush(ctx context.Context, client *panel.Client) {
 	c.saveWithDiagnostic()
 }
 
-func (c *collector) saveWithDiagnostic() {
-	c.failures.Local(c.logger, "Agent 日志缓存保存失败", c.save())
+func (c *collector) saveWithDiagnostic() error {
+	err := c.save()
+	c.failures.Local(c.logger, "Agent 日志缓存保存失败", err)
+	return err
 }
+
 func Start(ctx context.Context, cfg *config.Config) func() {
+	return StartWithClient(ctx, cfg, nil)
+}
+
+func StartWithClient(ctx context.Context, cfg *config.Config, shared *panel.Client) func() {
 	if cfg.IsStandalone() {
 		return func() {}
 	}
@@ -302,15 +324,21 @@ func Start(ctx context.Context, cfg *config.Config) func() {
 		panelCfg.Token = cfg.Machine.Token
 		panelCfg.NodeID = 0
 	}
-	client := panel.NewClient(panelCfg)
+	client := shared
+	isShared := shared != nil
+	if client == nil {
+		client = panel.NewClient(panelCfg)
+	}
 	prefix := fmt.Sprintf("agent-log:node:%d", panelCfg.NodeID)
 	if panelCfg.MachineID > 0 {
 		prefix = fmt.Sprintf("agent-log:machine:%d", panelCfg.MachineID)
 	}
 	c := &collector{
-		logger: nlog.Scoped(cfg.LogScope(), panelCfg.NodeID, prefix),
-		scope:  cfg.LogScope(), key: cfg.RuntimeLogState(),
+		logger:      nlog.Scoped(cfg.LogScope(), panelCfg.NodeID, prefix),
+		scope:       cfg.LogScope(),
+		key:         cfg.RuntimeLogState(),
 		acceptLevel: client.AgentLogLevelAllowed,
+		wake:        make(chan struct{}, 1),
 	}
 	if cfg.Kernel.ConfigDir != "" {
 		c.path = privacy.StatePath(cfg.Kernel.ConfigDir, privacy.PendingState, fmt.Sprintf("agent-%x.json", sha256.Sum256([]byte(cfg.LogScope()))))
@@ -322,40 +350,93 @@ func Start(ctx context.Context, cfg *config.Config) func() {
 			return client.AgentLogLevelAllowed(event.Level)
 		}, c.add)
 	}
+	policyCh, unsubPolicy := client.SubscribePolicyChanges()
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		lastHandshake := time.Time{}
+		defer unsubPolicy()
+		if isShared && !client.HandshakeReady() {
+			// Wait briefly for the machine orchestrator's initial handshake so
+			// startup does not fire duplicate /handshake requests.
+			waitTimer := time.NewTimer(1500 * time.Millisecond)
+			select {
+			case <-run.Done():
+				waitTimer.Stop()
+				return
+			case <-policyCh:
+				waitTimer.Stop()
+			case <-waitTimer.C:
+			}
+		}
+		lastHandshakeAttempt := time.Time{}
+		saveFailed := false
+		if restoreErr == nil && c.path != "" {
+			// Ensure initial disk state is synced if restore loaded queued items.
+			saveFailed = c.saveWithDiagnostic() != nil
+		}
+		timer := time.NewTimer(0)
+		defer timer.Stop()
+		first := true
 		for {
-			if time.Since(lastHandshake) >= time.Minute {
+			if !first {
+				wait := 5 * time.Second
+				if restoreErr == nil && !saveFailed && c.isIdle() && (!isShared || client.HandshakeReady()) {
+					wait = 60 * time.Second
+				}
+				timer.Reset(wait)
+				select {
+				case <-run.Done():
+					return
+				case <-policyCh:
+				case <-c.wake:
+					// Coalesce log bursts briefly before building a fixed batch.
+					coalesce := time.NewTimer(500 * time.Millisecond)
+					select {
+					case <-run.Done():
+						coalesce.Stop()
+						return
+					case <-coalesce.C:
+					}
+				case <-timer.C:
+				}
+			}
+			first = false
+
+			needHandshake := false
+			if isShared {
+				if !client.HandshakeReady() {
+					needHandshake = time.Since(lastHandshakeAttempt) >= 15*time.Second
+				} else if !client.RealtimeConnected() && time.Since(client.LastHandshakeAt()) >= 5*time.Minute && time.Since(lastHandshakeAttempt) >= time.Minute {
+					needHandshake = true
+				}
+			} else if time.Since(lastHandshakeAttempt) >= time.Minute {
+				needHandshake = true
+			}
+			if needHandshake {
 				handshake, stop := context.WithTimeout(run, 10*time.Second)
 				_, err := client.HandshakeContext(handshake)
 				if run.Err() == nil {
 					c.failures.Local(c.logger, "Agent 日志握手失败", err)
 				}
 				stop()
-				c.enabled = err == nil && client.AgentLogEnabled()
-				lastHandshake = time.Now()
+				lastHandshakeAttempt = time.Now()
 			}
+			c.enabled = client.HandshakeReady() && client.AgentLogEnabled()
+
 			if restoreErr != nil {
 				// 恢复失败通常早于首次策略确认；握手后才能输出且不能覆盖原文件。
 				c.failures.Local(c.logger, "Agent 日志缓存恢复失败，保留原文件", restoreErr)
-			} else if c.enabled {
+				continue
+			}
+			if c.enabled {
 				flush, stop := context.WithTimeout(run, 10*time.Second)
 				c.flush(flush, client)
 				stop()
 			}
 			// 即使面板暂时不可用也保存队列，不能等网络恢复后才落盘。
-			if restoreErr == nil {
-				c.saveWithDiagnostic()
-			}
-			select {
-			case <-run.Done():
-				return
-			case <-ticker.C:
+			if !c.isIdle() || saveFailed {
+				saveFailed = c.saveWithDiagnostic() != nil
 			}
 		}
 	}()
@@ -371,6 +452,6 @@ func Start(ctx context.Context, cfg *config.Config) func() {
 			c.flush(flush, client)
 			stop()
 		}
-		c.saveWithDiagnostic()
+		_ = c.saveWithDiagnostic()
 	}
 }

@@ -3,8 +3,10 @@ package panel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/machinetraffic"
 )
@@ -14,7 +16,25 @@ func (c *Client) ExchangeMachineTraffic(ctx context.Context, sample *machinetraf
 	if sample != nil {
 		payload["sample"] = sample
 	}
-	c.injectAuth(payload)
+	if ws := c.realtimeSocket(); ws != nil && c.nodeID == 0 {
+		ackCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		receipt, wsErr := ws.Request(ackCtx, "machine.traffic", 0, payload)
+		cancel()
+		if wsErr == nil && len(receipt.Raw) > 0 {
+			var result struct {
+				Traffic *machinetraffic.Policy `json:"traffic"`
+			}
+			if json.Unmarshal(receipt.Raw, &result) == nil && result.Traffic != nil {
+				return result.Traffic, nil
+			}
+		} else if wsErr != nil {
+			var remote *RemoteError
+			if errors.As(wsErr, &remote) && remote.Code == http.StatusBadRequest {
+				return nil, fmt.Errorf("machine traffic status %d", remote.Code)
+			}
+		}
+		c.quarantineSocket(ws)
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err

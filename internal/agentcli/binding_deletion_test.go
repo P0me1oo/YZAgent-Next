@@ -23,12 +23,10 @@ func TestConfigInitReplacesDeletedEncryptedBindingWithoutChangingLiveFiles(t *te
 			token, newToken := rand.Text(), rand.Text()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
-					MachineID int    `json:"machine_id"`
-					Token     string `json:"token"`
-					Nonce     string `json:"nonce"`
+					Nonce string `json:"nonce"`
 				}
 				json.NewDecoder(r.Body).Decode(&req)
-				if req.Token != token || req.MachineID != 117 || r.URL.Path != "/api/v2/server/machine/nodes" {
+				if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("X-YZ-Machine-ID") != "117" || r.URL.Path != "/api/v2/server/machine/nodes" {
 					w.WriteHeader(403)
 					return
 				}

@@ -26,7 +26,7 @@ func TestDeviceHandoverBusyRetryPreservesPayload(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
 				}
-				if body["token"] != "retry-test-only" {
+				if r.Header.Get("Authorization") != "Bearer retry-test-only" || body["token"] != nil {
 					t.Error("设备请求鉴权遗漏")
 				}
 				if calls.Add(1) == 1 {
@@ -152,7 +152,7 @@ func TestDeviceHandoverHTTPPreservesMachineNodeAuthAndEmptySnapshot(t *testing.T
 		if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
 			t.Error(err)
 		}
-		if string(data["machine_id"]) != "3" || string(data["node_id"]) != "7" || string(data["token"]) != `"handover-test-only"` {
+		if r.Header.Get("X-YZ-Machine-ID") != "3" || r.Header.Get("X-YZ-Node-ID") != "7" || r.Header.Get("Authorization") != "Bearer handover-test-only" || data["token"] != nil {
 			t.Error("设备请求没有保留机器与节点鉴权")
 		}
 		w.Header().Set("Content-Type", "application/json")

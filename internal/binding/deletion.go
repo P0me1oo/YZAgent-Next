@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -77,12 +78,14 @@ func Deleted(ctx context.Context, panelURL string, id int, token string) (bool, 
 	if nonce == "" || id <= 0 || token == "" {
 		return false, nil
 	}
-	body, _ := json.Marshal(map[string]any{"machine_id": id, "token": token, "nonce": nonce})
+	body, _ := json.Marshal(map[string]any{"nonce": nonce})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		strings.TrimRight(panelURL, "/")+"/api/v2/server/machine/nodes", bytes.NewReader(body))
 	if err != nil {
 		return false, err
 	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-YZ-Machine-ID", strconv.Itoa(id))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	client := &http.Client{Timeout: 5 * time.Second,

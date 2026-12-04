@@ -1,6 +1,7 @@
 package portforward
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -27,10 +28,17 @@ type Manager struct {
 	now          func() time.Time
 	nftCheckedAt time.Time
 	natCheckedAt time.Time
-	natPolicy    [32]byte
-	natState     []byte
-	natError     error
-	closed       bool
+	natPolicy     [32]byte
+	natState      []byte
+	natError      error
+	savedRaw      []byte
+	savedInfo     os.FileInfo
+	cleanedEmpty  bool
+	appliedPolicy [32]byte
+	appliedClean  bool
+	activeNFT     map[int]resolvedRule
+	exited        chan struct{}
+	closed        bool
 }
 
 func New(dir, identity string, targets ...TargetPermission) (*Manager, error) {
@@ -46,7 +54,23 @@ func New(dir, identity string, targets ...TargetPermission) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{dir: dir, table: fmt.Sprintf("yz_pf_%x", sum[:8]), realms: map[int]*realmProcess{}, lock: lock, lookup: resolve, run: runCommand, targets: cloneTargetPermissions(targets), resolved: map[int]resolutionRecord{}, now: time.Now}, nil
+	return &Manager{
+		dir:       dir,
+		table:     fmt.Sprintf("yz_pf_%x", sum[:8]),
+		realms:    map[int]*realmProcess{},
+		activeNFT: map[int]resolvedRule{},
+		exited:    make(chan struct{}, 1),
+		lock:      lock,
+		lookup:    resolve,
+		run:       runCommand,
+		targets:   cloneTargetPermissions(targets),
+		resolved:  map[int]resolutionRecord{},
+		now:       time.Now,
+	}, nil
+}
+
+func (m *Manager) Exited() <-chan struct{} {
+	return m.exited
 }
 func (m *Manager) Load() (Policy, error) {
 	var p Policy
@@ -71,10 +95,29 @@ func (m *Manager) Save(p Policy) error {
 		return err
 	}
 	path := filepath.Join(m.dir, "policy.json")
-	if current, e := os.ReadFile(path); e == nil && string(current) == string(raw) {
-		return nil
+	info, statErr := os.Stat(path)
+	if statErr == nil && info.Mode().IsRegular() {
+		if m.savedInfo != nil && bytes.Equal(raw, m.savedRaw) &&
+			os.SameFile(info, m.savedInfo) && info.Size() == m.savedInfo.Size() &&
+			info.Mode() == m.savedInfo.Mode() && info.ModTime().Equal(m.savedInfo.ModTime()) {
+			return nil
+		}
+		if m.savedInfo == nil {
+			if current, e := os.ReadFile(path); e == nil && bytes.Equal(current, raw) {
+				m.savedRaw = append([]byte(nil), raw...)
+				m.savedInfo = info
+				return nil
+			}
+		}
 	}
-	return writeAtomic(path, raw)
+	if err := writeAtomic(path, raw); err != nil {
+		return err
+	}
+	if nextInfo, e := os.Stat(path); e == nil {
+		m.savedRaw = append([]byte(nil), raw...)
+		m.savedInfo = nextInfo
+	}
+	return nil
 }
 func writeAtomic(path string, raw []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".forwarding-*")
@@ -96,10 +139,61 @@ func writeAtomic(path string, raw []byte) error {
 	}
 	return os.Rename(name, path)
 }
+func (m *Manager) unchangedAndHealthy(p Policy, fingerprint [32]byte, now time.Time) bool {
+	realmCount, nftCount := 0, 0
+	for _, r := range p.Rules {
+		rec, ok := m.resolved[r.ID]
+		if !ok || rec.policy != fingerprint || rec.rule.Rule != r || now.Sub(rec.checkedAt) >= resolutionRefresh {
+			return false
+		}
+		if r.Mode == "realm" {
+			realmCount++
+			proc := m.realms[r.ID]
+			if proc == nil || !proc.alive() || proc.rule != rec.rule {
+				return false
+			}
+		} else if r.Mode == "nftables" {
+			nftCount++
+			if m.nftHash == "" || m.activeNFT[r.ID] != rec.rule {
+				return false
+			}
+		}
+	}
+	if realmCount != len(m.realms) || nftCount != len(m.activeNFT) {
+		return false
+	}
+	if realmCount > 0 && (m.natCheckedAt.IsZero() || now.Sub(m.natCheckedAt) >= natCheckInterval || m.natError != nil) {
+		return false
+	}
+	if nftCount > 0 && (m.nftCheckedAt.IsZero() || now.Sub(m.nftCheckedAt) >= natCheckInterval) {
+		return false
+	}
+	return true
+}
+
 func (m *Manager) Apply(ctx context.Context, p Policy) []Status {
 	if err := p.Validate(); err != nil {
+		m.appliedClean = false
 		return []Status{{ID: 0, State: "failed", Error: err.Error()}}
 	}
+	if len(p.Rules) == 0 && m.cleanedEmpty && len(m.realms) == 0 && m.nftHash == "" {
+		if len(m.resolved) != 0 {
+			m.resolved = map[int]resolutionRecord{}
+		}
+		return []Status{}
+	}
+	rawPolicy, _ := json.Marshal(p)
+	fingerprint := sha256.Sum256(rawPolicy)
+	now := m.now()
+	if len(p.Rules) > 0 && m.appliedClean && fingerprint == m.appliedPolicy && m.unchangedAndHealthy(p, fingerprint, now) {
+		statuses := make([]Status, len(p.Rules))
+		for i, r := range p.Rules {
+			statuses[i] = Status{ID: r.ID, State: "running"}
+		}
+		sort.Slice(statuses, func(i, j int) bool { return statuses[i].ID < statuses[j].ID })
+		return statuses
+	}
+	m.cleanedEmpty = false
 	local := map[netip.Addr]bool{}
 	addresses, _ := net.InterfaceAddrs()
 	for _, a := range addresses {
@@ -127,6 +221,10 @@ func (m *Manager) Apply(ctx context.Context, p Policy) []Status {
 		if r.Mode == "realm" && m.realms[r.ID] != nil {
 			continue
 		}
+		if r.Mode == "nftables" && m.nftHash != "" && m.activeNFT[r.ID] == rr {
+			nftRules = append(nftRules, rr)
+			continue
+		}
 		err := checkPort(r)
 
 		if err == nil && r.Mode == "nftables" {
@@ -142,6 +240,8 @@ func (m *Manager) Apply(ctx context.Context, p Policy) []Status {
 		if cleanupErr := m.applyNFT(ctx, nil); cleanupErr != nil {
 			err = errors.Join(err, fmt.Errorf("previous forwarding cleanup failed: %w", cleanupErr))
 		}
+		m.activeNFT = map[int]resolvedRule{}
+		m.appliedClean = false
 		for i := range statuses {
 			statuses[i].State, statuses[i].Error = "failed", err.Error()
 		}
@@ -151,6 +251,11 @@ func (m *Manager) Apply(ctx context.Context, p Policy) []Status {
 		}
 		return statuses
 	}
+	nextActiveNFT := make(map[int]resolvedRule, len(nftRules))
+	for _, rr := range nftRules {
+		nextActiveNFT[rr.ID] = rr
+	}
+	m.activeNFT = nextActiveNFT
 	for i, rule := range p.Rules {
 		if rule.Mode != "realm" || statuses[i].State != "running" || m.realms[rule.ID] != nil {
 			continue
@@ -163,6 +268,25 @@ func (m *Manager) Apply(ctx context.Context, p Policy) []Status {
 		}
 	}
 	sort.Slice(statuses, func(i, j int) bool { return statuses[i].ID < statuses[j].ID })
+	if len(p.Rules) == 0 && len(m.realms) == 0 && m.nftHash == "" {
+		m.cleanedEmpty = true
+		m.appliedClean = false
+	} else {
+		allHealthy := len(p.Rules) > 0
+		for _, st := range statuses {
+			if st.State != "running" || st.Warning != "" {
+				allHealthy = false
+				break
+			}
+		}
+		m.appliedPolicy = fingerprint
+		m.appliedClean = allHealthy
+	}
+	// Drain any exit notifications generated by processes we just stopped intentionally.
+	select {
+	case <-m.exited:
+	default:
+	}
 	return statuses
 }
 func (m *Manager) Close() error {

@@ -152,6 +152,7 @@ type Service struct {
 	reportSeq          atomic.Uint64
 	// pendingStore 把待确认的报告写入磁盘，进程重启后继续上报；独立运行时为 nil。
 	pendingStore *pendingReportStore
+	persistWake  chan struct{}
 	status       func(RuntimeStatus)
 	timeConsumer string
 	// certRenewed 由主循环读取，证书应用不依赖面板轮询是否成功。
@@ -308,6 +309,7 @@ func newService(cfg *config.Config, cp controlplane.ControlPlane) *Service {
 		reportBoot:   newReportBootID(),
 		timeConsumer: fmt.Sprintf("%s/node/%d", cfg.InstanceID, cfg.Panel.NodeID),
 		pendingStore: newPendingReportStore(cfg),
+		persistWake:  make(chan struct{}, 1),
 	}
 }
 
@@ -401,9 +403,22 @@ func (s *Service) Run(ctx context.Context) (runErr error) {
 		s.notifyStatus(RuntimeRunning)
 	}
 
+	persistCtx, stopPersister := context.WithCancel(context.Background())
+	persistDone := make(chan struct{})
+	go func() {
+		defer close(persistDone)
+		s.runPendingPersister(persistCtx)
+	}()
+	stopBackgroundPersister := sync.OnceFunc(func() {
+		stopPersister()
+		<-persistDone
+	})
+	defer stopBackgroundPersister()
+
 	for {
 		select {
 		case <-ctx.Done():
+			stopBackgroundPersister()
 			s.stopKernelFor(context.Cause(ctx))
 			s.pushReportSync()
 			return nil
@@ -1168,7 +1183,7 @@ func (s *Service) trackAndEnforce(ctx context.Context) bool {
 	if s.appliedState.Config != nil && (len(s.lastUsers) > 0 || s.lastConfig.IsRelayLanding() || s.lastConfig.Protocol == "balancer" || independentProbe(s.lastConfig)) && !s.kernel.IsRunning() {
 		s.failRuntime("内核意外停止", s.lastConfig, s.lastUsers, fmt.Errorf("内核已不在运行"))
 	}
-	connCount, userCount, err := s.collectTraffic(ctx)
+	connCount, userCount, err := s.collectTrafficSample(ctx)
 	if err != nil {
 		s.logger().Debug("get user traffic failed", "error", err)
 		return false
@@ -1221,8 +1236,20 @@ func (s *Service) setMeterRole(ctx context.Context, next *model.NodeSpec) error 
 	return nil
 }
 
-// collectTraffic 只采样，不启动内核；停止节点和进程退出也需要读取最终累计值。
+// collectTraffic 采样并同步落盘；用于角色切换、退出排空及直接测试调用。
 func (s *Service) collectTraffic(ctx context.Context) (connCount, userCount int, err error) {
+	connCount, userCount, err = s.collectTrafficSample(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	if persistErr := s.persistPending(); persistErr == nil {
+		s.retireConfirmedIfPersisted()
+	}
+	return connCount, userCount, nil
+}
+
+// collectTrafficSample 只在内存中采样内核计数并通知后台合并落盘，避免每秒主循环阻塞于加密与 fsync。
+func (s *Service) collectTrafficSample(ctx context.Context) (connCount, userCount int, err error) {
 	defer func() { s.meterReadFailed.Store(err != nil) }()
 	var traffic map[int][2]int64
 	ids, compact := s.userUsageDemand()
@@ -1261,17 +1288,57 @@ func (s *Service) collectTraffic(ctx context.Context) (connCount, userCount int,
 		s.trackRelayAlive(ctx)
 		s.trackConnectionCounts(ctx)
 	}
-	// 每次采样都保存；面板不可用、退避或请求仍在途时也不能只留在内存里。
-	if err := s.persistPending(); err == nil {
+	s.retireConfirmedIfPersisted()
+	if s.pendingStore != nil && s.persistWake != nil {
 		s.reportMu.Lock()
-		if s.retryReport == nil {
-			if retire, ok := s.kernel.(kernel.TrafficRetirer); ok {
-				s.tracker.RetireConfirmed(retire.RetireTraffic)
+		dirty := !s.pendingPersisted || s.tracker.PendingRevision() != s.persistedRevision || s.meterWriteFailed.Load()
+		s.reportMu.Unlock()
+		if dirty {
+			select {
+			case s.persistWake <- struct{}{}:
+			default:
 			}
 		}
-		s.reportMu.Unlock()
 	}
 	return connCount, len(traffic), nil
+}
+
+func (s *Service) retireConfirmedIfPersisted() {
+	s.reportMu.Lock()
+	defer s.reportMu.Unlock()
+	if s.retryReport != nil {
+		return
+	}
+	if s.pendingStore != nil && (!s.pendingPersisted || s.tracker.PendingRevision() != s.persistedRevision) {
+		return
+	}
+	if retire, ok := s.kernel.(kernel.TrafficRetirer); ok {
+		s.tracker.RetireConfirmed(retire.RetireTraffic)
+	}
+}
+
+func (s *Service) runPendingPersister(ctx context.Context) {
+	if s.pendingStore == nil {
+		<-ctx.Done()
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.persistWake:
+		}
+		// Coalesce 1-second samples into periodic background writes off the main loop.
+		// Outbound report batches always persist synchronously before network send.
+		timer := time.NewTimer(5 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		_ = s.persistPending()
+	}
 }
 
 // pushReportAsync 在后台发送报告，避免慢 HTTP 阻塞主循环；同一时间只允许一个推送。
@@ -1294,7 +1361,9 @@ func (s *Service) pushReportAsync() {
 		return
 	}
 
-	batch := s.takeReportBatch()
+	// Assemble batch in memory without blocking the main event loop on disk fsync;
+	// sendReportContext persists s.retryReport synchronously on the worker goroutine before sending.
+	batch := s.takeReportBatchWithPersist(false)
 	if batch == nil {
 		s.pushActive.Store(false)
 		return
@@ -1358,12 +1427,13 @@ func (s *Service) pushReportSync() {
 
 	s.reportMu.Lock()
 	hasRetry := s.retryReport != nil
+	hasDeferred := s.deferredLegacy != nil
 	s.reportMu.Unlock()
 	batchCount := 1
 	if hasRetry {
 		batchCount++
 	}
-	if s.deferredLegacy != nil {
+	if hasDeferred {
 		batchCount++
 	}
 	for range batchCount {
@@ -1412,12 +1482,18 @@ func (s *Service) pushFinalBatch(ctx context.Context, batch *reportBatch) bool {
 // 新批次在发出前先连同编号写入磁盘：即使发送成功后进程立即退出，重启后
 // 原样重发的批次也会被面板按编号去重。
 func (s *Service) takeReportBatch() *reportBatch {
+	return s.takeReportBatchWithPersist(true)
+}
+
+func (s *Service) takeReportBatchWithPersist(persistNow bool) *reportBatch {
 	s.reportMu.Lock()
 	defer s.reportMu.Unlock()
 	if s.retryReport == nil && s.deferredLegacy != nil {
 		s.retryReport = restoredReport(s.deferredLegacy)
 		s.deferredLegacy = nil
-		_ = s.persistBatchLocked(s.retryReport)
+		if persistNow {
+			_ = s.persistBatchLocked(s.retryReport)
+		}
 	}
 	if s.retryReport != nil {
 		return s.retryReport
@@ -1439,7 +1515,9 @@ func (s *Service) takeReportBatch() *reportBatch {
 	}}
 	// 在发出请求前登记批次，期间的采样保存必须包含这个未确认批次。
 	s.retryReport = batch
-	_ = s.persistBatchLocked(batch)
+	if persistNow {
+		_ = s.persistBatchLocked(batch)
+	}
 	return batch
 }
 

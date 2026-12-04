@@ -99,7 +99,7 @@ func TestRemoteKeyUsesAuthenticatedPostAndNeverFollowsRedirects(t *testing.T) {
 		}
 		var payload map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&payload)
-		if payload["token"] != token || payload["machine_id"] != float64(7) {
+		if payload["token"] != nil || r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("X-YZ-Machine-ID") != "7" {
 			w.WriteHeader(403)
 			return
 		}

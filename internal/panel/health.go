@@ -17,7 +17,6 @@ func (c *Client) ReportHealth(ctx context.Context, result *healthcheck.Result) e
 		return fmt.Errorf("runtime session not ready")
 	}
 	payload := map[string]any{"epoch": epoch, "health": result}
-	c.injectAuth(payload)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err

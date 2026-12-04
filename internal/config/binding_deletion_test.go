@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,17 +26,16 @@ func deletionFixture(t *testing.T, beforeResponse func()) (string, *atomic.Bool)
 	token := rand.Text()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			MachineID int    `json:"machine_id"`
-			Token     string `json:"token"`
-			Nonce     string `json:"nonce"`
+			Nonce string `json:"nonce"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if r.URL.Path != "/api/v2/server/machine/nodes" || req.Token != token {
+		machineID, _ := strconv.Atoi(r.Header.Get("X-YZ-Machine-ID"))
+		if r.URL.Path != "/api/v2/server/machine/nodes" || r.Header.Get("Authorization") != "Bearer "+token {
 			w.WriteHeader(403)
 			return
 		}
-		if req.MachineID != 117 || !deleted.Load() {
-			json.NewEncoder(w).Encode(map[string]any{"binding_deletion": map[string]any{"version": 1, "machine_id": req.MachineID, "state": "active"}})
+		if machineID != 117 || !deleted.Load() {
+			json.NewEncoder(w).Encode(map[string]any{"binding_deletion": map[string]any{"version": 1, "machine_id": machineID, "state": "active"}})
 			return
 		}
 		if beforeResponse != nil {

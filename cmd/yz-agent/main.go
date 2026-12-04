@@ -338,10 +338,10 @@ func runWithReload(initialRoot *config.RootConfig, configPath string, rotator *l
 					return
 				}
 				if instanceCfg.IsMachineMode() {
-					stopLogs := agentlog.Start(ctx, instanceCfg)
-					defer stopLogs()
 					nlog.Core().Info("starting machine instance", "instance", instanceCfg.InstanceID, "machine_id", instanceCfg.Machine.MachineID, "panel_url", instanceCfg.Panel.URL)
 					orch := machine.New(instanceCfg)
+					stopLogs := agentlog.StartWithClient(ctx, instanceCfg, orch.Client())
+					defer stopLogs()
 					orch.SetAgentRuntime(version, processBootID)
 					orch.SetBindingDeletionHandler(pruneBinding)
 					orch.SetFirewallController(firewallManager)

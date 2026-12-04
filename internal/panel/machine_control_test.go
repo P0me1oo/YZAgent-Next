@@ -57,7 +57,7 @@ func TestMachineControlAuthenticationAndRuntime(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if body["token"] != credential.String() || body["machine_id"] != float64(7) {
+		if r.Header.Get("Authorization") != "Bearer "+credential.String() || r.Header.Get("X-YZ-Machine-ID") != "7" || body["token"] != nil {
 			t.Error("missing machine auth")
 		}
 		if body["version"] != "v1.16.0" || body["boot_id"] != "process-start" || body["manageable"] != true {

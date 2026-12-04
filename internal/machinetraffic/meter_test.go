@@ -278,8 +278,45 @@ func TestMeterConcurrentSamplesAndPolicyUpdatesPersistOneState(t *testing.T) {
 	s, blocked := m.Snapshot()
 	saved := New(path, reader)
 	copy, restoredBlocked := saved.Snapshot()
-	if blocked || restoredBlocked || s.Sequence != 20 || s.Sequence != copy.Sequence || s.RX != copy.RX || s.TX != copy.TX {
+	if blocked || restoredBlocked || s.Sequence != 1 || s.Sequence != copy.Sequence || s.RX != copy.RX || s.TX != copy.TX {
 		t.Fatal("concurrent updates lost persisted metering state")
+	}
+}
+
+func TestMeterIdleTicksSkipRedundantDiskWrites(t *testing.T) {
+	p := testPolicy(t)
+	now := time.Unix(p.PeriodStart+100, 0)
+	reading := Reading{Boot: "boot-idle", Counters: map[string]Counter{"eth0": {Identity: "2", RX: 100, TX: 200}}}
+	path := filepath.Join(t.TempDir(), "meter.json")
+	m := New(path, func([]string) (Reading, error) { return reading, nil })
+	if err := m.Apply(p); err != nil {
+		t.Fatal(err)
+	}
+	s1, blocked := m.Tick(now)
+	if blocked || s1.Sequence != 1 {
+		t.Fatalf("initial baseline tick failed: %+v, blocked=%v", s1, blocked)
+	}
+	beforeInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 5; i++ {
+		sn, blk := m.Tick(now.Add(time.Duration(i) * time.Second))
+		if blk || sn.Sequence != 1 {
+			t.Fatalf("idle tick %d unexpectedly advanced sequence: %+v", i, sn)
+		}
+	}
+	afterInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(beforeInfo, afterInfo) || !beforeInfo.ModTime().Equal(afterInfo.ModTime()) {
+		t.Fatal("idle ticks rewrote meter state file despite unchanged traffic and period")
+	}
+	reading.Counters = map[string]Counter{"eth0": {Identity: "2", RX: 120, TX: 230}}
+	s2, blocked := m.Tick(now.Add(6 * time.Second))
+	if blocked || s2.Sequence != 2 || s2.RX != 20 || s2.TX != 30 {
+		t.Fatalf("changed traffic did not advance sequence and persist: %+v", s2)
 	}
 }
 

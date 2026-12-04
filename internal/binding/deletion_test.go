@@ -21,14 +21,12 @@ func TestDeletionRequiresFreshIdentityProof(t *testing.T) {
 			token := rand.Text()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
-					MachineID int    `json:"machine_id"`
-					Token     string `json:"token"`
-					Nonce     string `json:"nonce"`
+					Nonce string `json:"nonce"`
 				}
 				if r.Method != "POST" || r.URL.Path != "/api/v2/server/machine/nodes" || r.URL.RawQuery != "" {
 					t.Error("invalid binding request")
 				}
-				if json.NewDecoder(r.Body).Decode(&req) != nil || req.Token != token || req.MachineID != 117 || len(req.Nonce) != 64 {
+				if json.NewDecoder(r.Body).Decode(&req) != nil || r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("X-YZ-Machine-ID") != "117" || len(req.Nonce) != 64 {
 					t.Error("invalid binding authentication")
 				}
 				var status int
@@ -44,7 +42,7 @@ func TestDeletionRequiresFreshIdentityProof(t *testing.T) {
 					w.Write(make([]byte, 4097))
 					return
 				}
-				state, id, nonce, version, signingToken := "deleted", req.MachineID, req.Nonce, 1, token
+				state, id, nonce, version, signingToken := "deleted", 117, req.Nonce, 1, token
 				switch name {
 				case "disabled", "active":
 					state = name

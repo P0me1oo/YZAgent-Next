@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -139,7 +140,7 @@ func exchange(ctx context.Context, b Bootstrap, configPath string, client *http.
 		return nil, false, errors.New("文件保护需要 HTTPS，或在安装时手动确认当前 HTTP 面板入口")
 	}
 	authKey := b.authenticationKey(token)
-	auth := map[string]any{"token": token}
+	auth := map[string]any{}
 	known := CurrentPolicy(b, configPath)
 	if conditional {
 		auth["privacy_revision"] = known.Revision
@@ -150,16 +151,19 @@ func exchange(ctx context.Context, b Bootstrap, configPath string, client *http.
 	if b.MachineID <= 0 {
 		return nil, false, errors.New("Next 文件保护需要机器编号")
 	}
-	auth["machine_id"] = b.MachineID
 	endpoint := "/api/v2/server/machine/privacy"
 	if b.NodeID > 0 {
-		auth["node_id"] = b.NodeID
 		endpoint = "/api/v2/server/privacy"
 	}
 	body, _ := json.Marshal(auth)
 	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(b.URL, "/")+endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, false, errors.New("无法创建文件保护请求")
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-YZ-Machine-ID", strconv.Itoa(b.MachineID))
+	if b.NodeID > 0 {
+		req.Header.Set("X-YZ-Node-ID", strconv.Itoa(b.NodeID))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")

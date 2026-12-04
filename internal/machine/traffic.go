@@ -81,6 +81,10 @@ func (o *Orchestrator) trafficLoop(ctx context.Context) {
 	defer ticker.Stop()
 	// 请求在独立协程发送，网络超时不能阻塞本机额度检查。
 	reports := make(chan machinetraffic.Sample, 1)
+	var ackMu sync.Mutex
+	var lastAck machinetraffic.Sample
+	var hasAck bool
+	var lastErr bool
 	var sender sync.WaitGroup
 	defer sender.Wait()
 	sender.Go(func() {
@@ -95,8 +99,16 @@ func (o *Orchestrator) trafficLoop(ctx context.Context) {
 				p, err := o.client.ExchangeMachineTraffic(ctx, &sample)
 				o.failures.Report(o.logger(), "machine traffic exchange failed", err)
 				if err != nil {
+					ackMu.Lock()
+					lastErr = true
+					ackMu.Unlock()
 					continue
 				}
+				ackMu.Lock()
+				lastAck = sample
+				hasAck = true
+				lastErr = false
+				ackMu.Unlock()
 				o.trafficDecisionMu.Lock()
 				err = o.trafficMeter.Apply(*p)
 				o.failures.Report(o.logger(), "machine traffic policy update failed", err)
@@ -106,11 +118,34 @@ func (o *Orchestrator) trafficLoop(ctx context.Context) {
 			}
 		}
 	})
+	enqueue := func(sample machinetraffic.Sample) bool {
+		select {
+		case <-reports:
+		default:
+		}
+		select {
+		case reports <- sample:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
 	count := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-o.trafficSyncWake:
+			if !o.trafficEnabled.Load() {
+				continue
+			}
+			o.trafficDecisionMu.Lock()
+			sample, blocked := o.trafficMeter.Tick(time.Now())
+			o.setTrafficBlocked(blocked)
+			o.trafficDecisionMu.Unlock()
+			if !enqueue(sample) {
+				return
+			}
 		case now := <-ticker.C:
 			if !o.trafficEnabled.Load() {
 				continue
@@ -121,14 +156,37 @@ func (o *Orchestrator) trafficLoop(ctx context.Context) {
 			o.setTrafficBlocked(blocked)
 			o.trafficDecisionMu.Unlock()
 			count++
-			if changed || count%5 == 0 {
-				select {
-				case <-reports:
-				default:
+			if changed {
+				if !enqueue(sample) {
+					return
 				}
-				select {
-				case reports <- sample:
-				case <-ctx.Done():
+				continue
+			}
+			if count%5 != 0 {
+				continue
+			}
+			proxyWarn := ""
+			if sample.Mode == "proxy" {
+				proxyWarn = o.proxyMeterWarning()
+			}
+			ackMu.Lock()
+			acked, prev, hadErr := hasAck, lastAck, lastErr
+			ackMu.Unlock()
+			sampleChanged := !acked || hadErr ||
+				sample.RX != prev.RX || sample.TX != prev.TX ||
+				sample.PeriodStart != prev.PeriodStart ||
+				sample.Initialized != prev.Initialized ||
+				sample.Error != prev.Error ||
+				sample.Mode != prev.Mode ||
+				sample.Epoch != prev.Epoch ||
+				sample.Revision != prev.Revision ||
+				proxyWarn != prev.ProxyWarning
+			wsConnected := false
+			if ws := o.currentWebSocket(); ws != nil && ws.IsConnected() {
+				wsConnected = true
+			}
+			if sampleChanged || (!wsConnected && count%15 == 0) || count%60 == 0 {
+				if !enqueue(sample) {
 					return
 				}
 			}

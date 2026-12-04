@@ -44,12 +44,30 @@ type binding struct {
 	recursive bool
 }
 
+type verifiedFile struct {
+	info  os.FileInfo
+	keyID string
+}
+
 var registry = struct {
 	sync.RWMutex
-	paths map[string]binding
-	keys  map[string]*State
-	plain map[string]bool
-}{paths: map[string]binding{}, keys: map[string]*State{}, plain: map[string]bool{}}
+	paths    map[string]binding
+	keys     map[string]*State
+	plain    map[string]bool
+	verified map[string]verifiedFile
+}{
+	paths:    map[string]binding{},
+	keys:     map[string]*State{},
+	plain:    map[string]bool{},
+	verified: map[string]verifiedFile{},
+}
+
+func sameVerifiedInfo(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.Mode() == b.Mode() && a.ModTime().Equal(b.ModTime())
+}
 
 var writeMu sync.RWMutex
 var fileWrites [256]sync.Mutex
@@ -217,7 +235,13 @@ func BindOwner(owner, path string, s *State, bootstrap json.RawMessage, recursiv
 	registry.Lock()
 	defer registry.Unlock()
 	if s == nil {
-		delete(registry.paths, canonical(path))
+		target := canonical(path)
+		delete(registry.paths, target)
+		for vp := range registry.verified {
+			if vp == target || strings.HasPrefix(vp, target+string(filepath.Separator)) {
+				delete(registry.verified, vp)
+			}
+		}
 		return nil
 	}
 	for existing, old := range registry.paths {
@@ -253,6 +277,11 @@ func ResetOwner(owner string) {
 	for path, b := range registry.paths {
 		if b.owner == owner {
 			delete(registry.paths, path)
+			for vp := range registry.verified {
+				if vp == path || strings.HasPrefix(vp, path+string(filepath.Separator)) {
+					delete(registry.verified, vp)
+				}
+			}
 		}
 	}
 }
@@ -386,6 +415,43 @@ func ProtectionKey(path string) string {
 	return b.state.current
 }
 
+func existingFileKeyID(path string) (string, error) {
+	clean := canonical(path)
+	info, statErr := os.Stat(path)
+	if os.IsNotExist(statErr) {
+		registry.Lock()
+		delete(registry.verified, clean)
+		registry.Unlock()
+		return "", nil
+	}
+	if statErr == nil && info.Mode().IsRegular() {
+		registry.RLock()
+		cached, ok := registry.verified[clean]
+		registry.RUnlock()
+		if ok && sameVerifiedInfo(info, cached.info) {
+			return cached.keyID, nil
+		}
+	}
+	old, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil
+	}
+	keyID := ""
+	if IsEncrypted(old) {
+		e, err := parse(old)
+		if err != nil {
+			return "", err
+		}
+		keyID = e.KeyID
+	}
+	if statErr == nil && info.Mode().IsRegular() {
+		registry.Lock()
+		registry.verified[clean] = verifiedFile{info: info, keyID: keyID}
+		registry.Unlock()
+	}
+	return keyID, nil
+}
+
 func Protect(path string, data []byte) ([]byte, error) {
 	if IsEncrypted(data) {
 		return data, nil
@@ -398,14 +464,12 @@ func Protect(path string, data []byte) ([]byte, error) {
 				return data, nil
 			}
 		}
-		if old, err := os.ReadFile(path); err == nil && IsEncrypted(old) {
-			e, err := parse(old)
-			if err != nil {
-				return nil, err
-			}
-			if b.state.keys[e.KeyID] == nil {
-				return nil, errors.New("不能用其他机器的密钥覆盖加密文件")
-			}
+		keyID, err := existingFileKeyID(path)
+		if err != nil {
+			return nil, err
+		}
+		if keyID != "" && b.state.keys[keyID] == nil {
+			return nil, errors.New("不能用其他机器的密钥覆盖加密文件")
 		}
 		registry.RLock()
 		plain := registry.plain[b.state.current]
@@ -416,6 +480,22 @@ func Protect(path string, data []byte) ([]byte, error) {
 		return b.state.Seal(data, b.bootstrap)
 	}
 	// 未确认所属身份时不能覆盖已有加密文件。
+	info, statErr := os.Stat(path)
+	if os.IsNotExist(statErr) {
+		return data, nil
+	}
+	if statErr == nil && info.Mode().IsRegular() {
+		clean := canonical(path)
+		registry.RLock()
+		cached, hasCached := registry.verified[clean]
+		registry.RUnlock()
+		if hasCached && sameVerifiedInfo(info, cached.info) {
+			if cached.keyID != "" {
+				return nil, errors.New("加密文件未关联当前机器，保留原文件")
+			}
+			return data, nil
+		}
+	}
 	old, err := os.ReadFile(path)
 	if err == nil && IsEncrypted(old) {
 		return nil, errors.New("加密文件未关联当前机器，保留原文件")
@@ -539,6 +619,17 @@ func WriteRaw(path string, data []byte, perm os.FileMode) error {
 	}
 	if err = os.Rename(f.Name(), path); err != nil {
 		return err
+	}
+	if info, statErr := os.Stat(path); statErr == nil && info.Mode().IsRegular() {
+		keyID := ""
+		if IsEncrypted(data) {
+			if e, parseErr := parse(data); parseErr == nil {
+				keyID = e.KeyID
+			}
+		}
+		registry.Lock()
+		registry.verified[canonical(path)] = verifiedFile{info: info, keyID: keyID}
+		registry.Unlock()
 	}
 	if dir, err := os.Open(filepath.Dir(path)); err == nil {
 		_ = dir.Sync()
