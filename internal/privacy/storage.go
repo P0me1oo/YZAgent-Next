@@ -2,6 +2,7 @@ package privacy
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -45,8 +46,9 @@ type binding struct {
 }
 
 type verifiedFile struct {
-	info  os.FileInfo
-	keyID string
+	position *list.Element
+	info     os.FileInfo
+	keyID    string
 }
 
 var registry = struct {
@@ -237,11 +239,7 @@ func BindOwner(owner, path string, s *State, bootstrap json.RawMessage, recursiv
 	if s == nil {
 		target := canonical(path)
 		delete(registry.paths, target)
-		for vp := range registry.verified {
-			if vp == target || strings.HasPrefix(vp, target+string(filepath.Separator)) {
-				delete(registry.verified, vp)
-			}
-		}
+		forgetTreeLocked(target)
 		return nil
 	}
 	for existing, old := range registry.paths {
@@ -277,11 +275,7 @@ func ResetOwner(owner string) {
 	for path, b := range registry.paths {
 		if b.owner == owner {
 			delete(registry.paths, path)
-			for vp := range registry.verified {
-				if vp == path || strings.HasPrefix(vp, path+string(filepath.Separator)) {
-					delete(registry.verified, vp)
-				}
-			}
+			forgetTreeLocked(path)
 		}
 	}
 }
@@ -420,7 +414,7 @@ func existingFileKeyID(path string) (string, error) {
 	info, statErr := os.Stat(path)
 	if os.IsNotExist(statErr) {
 		registry.Lock()
-		delete(registry.verified, clean)
+		forgetVerifiedLocked(clean)
 		registry.Unlock()
 		return "", nil
 	}
@@ -446,7 +440,7 @@ func existingFileKeyID(path string) (string, error) {
 	}
 	if statErr == nil && info.Mode().IsRegular() {
 		registry.Lock()
-		registry.verified[clean] = verifiedFile{info: info, keyID: keyID}
+		rememberVerifiedLocked(clean, verifiedFile{info: info, keyID: keyID})
 		registry.Unlock()
 	}
 	return keyID, nil
@@ -628,7 +622,7 @@ func WriteRaw(path string, data []byte, perm os.FileMode) error {
 			}
 		}
 		registry.Lock()
-		registry.verified[canonical(path)] = verifiedFile{info: info, keyID: keyID}
+		rememberVerifiedLocked(canonical(path), verifiedFile{info: info, keyID: keyID})
 		registry.Unlock()
 	}
 	if dir, err := os.Open(filepath.Dir(path)); err == nil {

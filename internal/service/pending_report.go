@@ -173,12 +173,12 @@ func (s *pendingReportStore) saveQueue(batch, deferred *pendingBatch, pending pe
 			return err
 		}
 		s.journalSeq = state.JournalSequence
-		if err := os.RemoveAll(s.path + ".journal"); err != nil {
+		if err := privacy.RemoveTree(s.path + ".journal"); err != nil {
 			return err
 		}
 		s.journalDirReady = false
 		if empty {
-			if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := privacy.RemoveFile(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 			syncDir(dir)
@@ -254,7 +254,7 @@ func (s *pendingReportStore) compact() error {
 	if err := s.writeProtected(s.path, data); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(s.path + ".journal"); err != nil {
+	if err := privacy.RemoveTree(s.path + ".journal"); err != nil {
 		return err
 	}
 	s.journalDirReady = false
@@ -310,7 +310,7 @@ func (s *pendingReportStore) loadQueue() (*pendingBatch, *pendingBatch, pendingT
 				return nil, nil, pendingTraffic{}, err
 			}
 		}
-		if err := os.RemoveAll(s.path + ".journal"); err != nil {
+		if err := privacy.RemoveTree(s.path + ".journal"); err != nil {
 			s.loadErr = err
 			return nil, nil, pendingTraffic{}, err
 		}
