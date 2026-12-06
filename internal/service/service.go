@@ -45,15 +45,15 @@ type Service struct {
 	meterReportFailed atomic.Bool
 	relayReadFailed   atomic.Bool
 
-	failures            nlog.Failures
-	autoSpeed           autoSpeedState
-	operations          operationsState
-	blockLog            *accesslog.Recorder
-	blockLogFailed      bool
-	cfg                 *config.Config
-	source              controlplane.Source
-	sink                controlplane.Sink
-	kernel              kernel.Kernel
+	failures                 nlog.Failures
+	autoSpeed                autoSpeedState
+	operations               operationsState
+	blockLog                 *accesslog.Recorder
+	blockLogFailed           bool
+	cfg                      *config.Config
+	source                   controlplane.Source
+	sink                     controlplane.Sink
+	kernel                   kernel.Kernel
 	firewall                 firewall.Controller
 	firewallNotice           atomic.Pointer[string]
 	lastFirewallRetry        time.Time
@@ -138,6 +138,7 @@ type Service struct {
 	// reportMu 保护失败的报告批次。HTTP 请求可能已到达面板后才断开连接；
 	// 保留完整批次和 report ID，可让面板丢弃重试而不丢失请求期间产生的新流量。
 	reportMu          sync.Mutex
+	persistMu         sync.Mutex // serializes snapshot capture and durable publication, never held by sampling
 	retryReport       *reportBatch
 	deferredLegacy    *pendingBatch
 	persistedBatch    *reportBatch
@@ -1490,13 +1491,15 @@ func (s *Service) takeReportBatch() *reportBatch {
 
 func (s *Service) takeReportBatchWithPersist(persistNow bool) *reportBatch {
 	s.reportMu.Lock()
-	defer s.reportMu.Unlock()
+	defer func() {
+		s.reportMu.Unlock()
+		if persistNow {
+			_ = s.persistPending()
+		}
+	}()
 	if s.retryReport == nil && s.deferredLegacy != nil {
 		s.retryReport = restoredReport(s.deferredLegacy)
 		s.deferredLegacy = nil
-		if persistNow {
-			_ = s.persistBatchLocked(s.retryReport)
-		}
 	}
 	if s.retryReport != nil {
 		return s.retryReport
@@ -1518,9 +1521,6 @@ func (s *Service) takeReportBatchWithPersist(persistNow bool) *reportBatch {
 	}}
 	// 在发出请求前登记批次，期间的采样保存必须包含这个未确认批次。
 	s.retryReport = batch
-	if persistNow {
-		_ = s.persistBatchLocked(batch)
-	}
 	return batch
 }
 
@@ -1578,21 +1578,40 @@ func (s *Service) restorePendingReports() {
 	}
 }
 
-// persistPending 保存当前待重试批次和尚未刷出的流量。
+// persistPending serializes capture and disk publication independently of the
+// short report-state lock. Sampling and batch creation never wait for file I/O.
 func (s *Service) persistPending() error {
-	s.reportMu.Lock()
-	defer s.reportMu.Unlock()
-	return s.persistBatchLocked(s.retryReport)
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	return s.savePending(nil)
 }
 
-// persistBatch 保存指定批次和尚未刷出的流量；batch 为 nil 表示没有待确认批次。
-// 调用方持有 reportMu，批次变更、快照和落盘不能交错，否则旧快照会覆盖新状态。
-func (s *Service) persistBatchLocked(batch *reportBatch) error {
+// savePending is called with persistMu held. completed is omitted from disk
+// only while its exact in-memory batch remains current. A failed write leaves
+// it available for an idempotent retry; no later snapshot can resurrect an ACK.
+func (s *Service) savePending(completed *reportBatch) error {
+	s.reportMu.Lock()
+	batch := s.retryReport
+	if completed != nil {
+		if batch != completed {
+			s.reportMu.Unlock()
+			return nil
+		}
+		batch = nil
+	}
 	if s.pendingStore == nil {
+		if completed != nil {
+			s.retryReport = nil
+		}
+		s.reportMu.Unlock()
 		return nil
 	}
 	revision := s.tracker.PendingRevision()
 	if s.pendingPersisted && revision == s.persistedRevision && batch == s.persistedBatch {
+		if completed != nil {
+			s.retryReport = nil
+		}
+		s.reportMu.Unlock()
 		return nil
 	}
 	var saved *pendingBatch
@@ -1611,15 +1630,23 @@ func (s *Service) persistBatchLocked(batch *reportBatch) error {
 		}
 		saved = batch.stored
 	}
+	deferred := s.deferredLegacy
 	direct, entry, relay, relayUser := s.tracker.ScopedPendingSnapshot()
 	pending := pendingTraffic{Scoped: true, Direct: direct, Entry: entry, Relay: relay, RelayUser: relayUser}
-	err := s.pendingStore.saveQueue(saved, s.deferredLegacy, pending)
+	s.reportMu.Unlock()
+
+	err := s.pendingStore.saveQueue(saved, deferred, pending)
 	s.meterWriteFailed.Store(err != nil)
 	s.failures.Report(s.logger(), "保存待报流量失败", err)
 	if err != nil {
 		return err
 	}
+	s.reportMu.Lock()
 	s.persistedBatch, s.persistedRevision, s.pendingPersisted = batch, revision, true
+	if completed != nil && s.retryReport == completed {
+		s.retryReport = nil
+	}
+	s.reportMu.Unlock()
 	return nil
 }
 
@@ -1773,22 +1800,15 @@ func (s *Service) nextReportIDLocked() string {
 
 func (s *Service) rememberFailedReport(batch *reportBatch) {
 	s.reportMu.Lock()
-	defer s.reportMu.Unlock()
 	s.retryReport = batch
-	// 顺带更新磁盘上的累计流量，缩小进程被强制结束时的损失。
-	_ = s.persistBatchLocked(batch)
+	s.reportMu.Unlock()
+	_ = s.persistPending()
 }
 
 func (s *Service) forgetCompletedReport(batch *reportBatch) {
-	s.reportMu.Lock()
-	defer s.reportMu.Unlock()
-	if s.retryReport == batch {
-		// 删除磁盘批次失败时继续保留同一编号，不能用新批次覆盖旧的确认状态。
-		if err := s.persistBatchLocked(nil); err != nil {
-			return
-		}
-		s.retryReport = nil
-	}
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	_ = s.savePending(batch)
 }
 
 func cloneTraffic(src map[int][2]int64) map[int][2]int64 {
