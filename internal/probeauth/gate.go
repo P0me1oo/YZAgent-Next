@@ -17,17 +17,6 @@ const MaxDuration = 30 * time.Second
 
 var ErrDenied = errors.New("system probe is not authorized")
 
-type Identity struct {
-	UUID        string         `json:"uuid"`
-	WireGuard   *WireGuardPeer `json:"wireguard,omitempty"`
-	RelayRoutes []int          `json:"relay_routes"`
-}
-
-type WireGuardPeer struct {
-	PublicKey string   `json:"public_key"`
-	Address   []string `json:"address"`
-}
-
 type Gate struct {
 	mu     sync.Mutex
 	active *round

@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-
-	"github.com/P0me1oo/YZ-Agent/internal/installroot"
 )
 
 const (
@@ -23,21 +21,8 @@ type installPaths struct {
 	binDir string
 }
 
-func (p installPaths) binary() string { return path.Join(p.binDir, "yz-agent") }
-func (p installPaths) installedBinary() string {
-	for _, name := range []string{serviceName, "yz-agent", "agent", "xboard-node"} {
-		candidate := path.Join(p.binDir, name)
-		if fileExists(candidate) {
-			return candidate
-		}
-	}
-	return p.binary()
-}
-func (p installPaths) cli() string {
-	if path.Base(p.installedBinary()) == "xboard-node" {
-		return path.Join(p.binDir, "xbctl")
-	}
-	return p.installedBinary()
+func (p installPaths) binary() string {
+	return path.Join(p.binDir, "yz-agent")
 }
 
 // 程序目录会写入 shell 和 systemd 服务文件，只接受无需额外转义的绝对路径。
@@ -58,6 +43,19 @@ func validateBinDir(dir string) (string, error) {
 	return clean, nil
 }
 
+func resolveCanonicalBinDir(raw string) (string, error) {
+	clean, err := validateBinDir(raw)
+	if err != nil {
+		return "", err
+	}
+	if info, err := os.Stat(clean); err == nil && info.IsDir() {
+		if resolved, evalErr := filepath.EvalSymlinks(clean); evalErr == nil {
+			return validateBinDir(resolved)
+		}
+	}
+	return clean, nil
+}
+
 func loadInstallPaths(file string) (installPaths, error) {
 	data, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
@@ -71,6 +69,14 @@ func loadInstallPaths(file string) (installPaths, error) {
 		return installPaths{}, fmt.Errorf("invalid %s: %w", file, err)
 	}
 	return installPaths{binDir: dir}, nil
+}
+
+func writeBinDirRecord(file, binDir string) error {
+	clean, err := validateBinDir(binDir)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(file, []byte(clean+"\n"), 0o644)
 }
 
 func runConfigBinDir(args []string) error {
@@ -89,20 +95,8 @@ func runConfigBinDir(args []string) error {
 	return nil
 }
 
-// 与安装脚本共用锁目录，避免两个升级过程互相覆盖备份或安装位置。
+// 统一在安装数据目录持有安装锁，避免并发安装、升级或重启过程互相覆盖。
 func lockInstallation(root string) (func(), error) {
-	roots := []string{root}
-	if root == installroot.Current {
-		roots = append(roots, installroot.Legacy)
-	}
-	if root == installroot.Legacy {
-		roots = append(roots, installroot.Current)
-	}
-	return lockInstallationRoots(roots)
-}
-
-func lockInstallationRoots(roots []string) (func(), error) {
-	root := roots[0]
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, err
 	}
@@ -115,20 +109,11 @@ func lockInstallationRoots(roots []string) (func(), error) {
 		_ = os.Remove(lock)
 		return nil, err
 	}
-	// Windows 的 Stat 延迟读取文件编号，必须在目录搬迁前固定身份。
-	if !os.SameFile(info, info) {
-		_ = os.Remove(lock)
-		return nil, errors.New("cannot identify installation lock")
-	}
-	// 安装器可能在持锁期间迁移整个目录，只释放本次创建的同一个锁。
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			for _, candidate := range roots {
-				name := filepath.Join(candidate, installLockName)
-				if current, err := os.Stat(name); err == nil && os.SameFile(info, current) {
-					_ = os.Remove(name)
-				}
+			if current, err := os.Stat(lock); err == nil && os.SameFile(info, current) {
+				_ = os.Remove(lock)
 			}
 		})
 	}, nil

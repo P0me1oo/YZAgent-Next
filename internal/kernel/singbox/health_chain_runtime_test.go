@@ -25,7 +25,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	xkernel "github.com/P0me1oo/YZ-Agent/internal/kernel/xray"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 )
 
 type healthDialer interface {
@@ -74,7 +73,7 @@ func TestHealthActualChainsFailureAndRecovery(t *testing.T) {
 							if tag != "" {
 								route = 12
 							}
-							selected.UUID = relayCredential(user, route)
+							selected.UUID = model.RelayCredential(user, route)
 							out := map[string]any{"type": "vless", "tag": "health", "server": "127.0.0.1", "server_port": entry.ServerPort, "uuid": selected.UUID}
 							if ingress == "hysteria2" {
 								delete(out, "uuid")
@@ -82,7 +81,7 @@ func TestHealthActualChainsFailureAndRecovery(t *testing.T) {
 								out["password"] = selected.UUID
 								out["tls"] = map[string]any{"enabled": true, "server_name": "localhost", "insecure": true, "alpn": []string{"h3"}}
 							}
-							dial, closeClient, err := healthcheck.ForwardClient(ctx, out)
+							dial, closeClient, err := healthcheck.ForwardClient(ProtocolContext(ctx), out)
 							if err != nil {
 								return err
 							}
@@ -199,7 +198,7 @@ func TestHealthForwardingUsesProtocolNotOpenPort(t *testing.T) {
 		}()
 	}
 	raw := []byte(fmt.Sprintf(`{"type":"vless","server":"127.0.0.1","server_port":%d,"uuid":%q}`, forwardPort, user.UUID))
-	dial, closeClient, err := healthcheck.ForwardClient(t.Context(), raw)
+	dial, closeClient, err := healthcheck.ForwardClient(ProtocolContext(t.Context()), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +214,7 @@ func TestHealthForwardingUsesProtocolNotOpenPort(t *testing.T) {
 	}
 	response.Body.Close()
 	raw = []byte(strings.ReplaceAll(string(raw), user.UUID, runtimeUser(t, 921).UUID))
-	badDial, closeBad, err := healthcheck.ForwardClient(t.Context(), raw)
+	badDial, closeBad, err := healthcheck.ForwardClient(ProtocolContext(t.Context()), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,14 +260,14 @@ func TestHealthWireGuardEndpointClient(t *testing.T) {
 	sender, receiver := runtimeWireGuardPair(t)
 	target := runtimeEcho(t)
 	node := runtimeNode(t, "wireguard")
-	node.WireGuard = &panel.WireGuardConfig{PrivateKey: receiver.PrivateKey, Address: receiver.Address, MTU: 1420}
+	node.WireGuard = &model.WireGuardConfig{PrivateKey: receiver.PrivateKey, Address: receiver.Address, MTU: 1420}
 	user := runtimeUser(t, 940)
-	user.WireGuard = &panel.WireGuardPeer{PublicKey: receiver.PeerPublicKey, Address: sender.Address}
+	user.WireGuard = &model.WireGuardPeer{PublicKey: receiver.PeerPublicKey, Address: sender.Address}
 	relayStartCore(t, "singbox", node, []model.UserSpec{user}, kernel.TLSCert{}, target.String())
 	raw := map[string]any{"engine": "singbox-endpoint", "endpoint": map[string]any{"type": "wireguard", "tag": "diagnostic", "address": sender.Address, "private_key": sender.PrivateKey, "mtu": sender.MTU, "peers": []any{map[string]any{"address": "127.0.0.1", "port": node.ServerPort, "public_key": sender.PeerPublicKey, "allowed_ips": []string{"0.0.0.0/0", "::/0"}}}}}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	dial, closeClient, err := healthcheck.ForwardClient(ctx, raw)
+	dial, closeClient, err := healthcheck.ForwardClient(ProtocolContext(ctx), raw)
 	if err != nil {
 		t.Fatal(err)
 	}

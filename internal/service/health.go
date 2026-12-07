@@ -4,14 +4,15 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	"github.com/P0me1oo/YZ-Agent/internal/kernel/xray"
 	"net"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/P0me1oo/YZ-Agent/internal/controlplane"
 	"github.com/P0me1oo/YZ-Agent/internal/healthcheck"
+	"github.com/P0me1oo/YZ-Agent/internal/kernel"
+	"github.com/P0me1oo/YZ-Agent/internal/kernel/singbox"
+	"github.com/P0me1oo/YZ-Agent/internal/kernel/xray"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
 )
 
@@ -21,89 +22,90 @@ var healthSlots = make(chan struct{}, 4)
 var healthReportSlots = make(chan struct{}, 8)
 
 func (s *Service) updateHealth(ctx context.Context) {
-	cfg := s.lastConfig
+	ops := &s.telemetry.operations
+	cfg := s.runtime.lastConfig
 	c := cfg.HealthCheck
-	running := s.kernel.IsRunning()
+	running := s.runtime.kernel.IsRunning()
 	runtime := "stopped"
 	if running {
 		runtime = "running"
 	}
-	if s.runtimeError != nil {
+	if s.runtime.err != nil {
 		runtime = "failed"
 	}
-	key := computeKernelConfigHash(cfg) + "|" + s.appliedState.TLSHash
+	key := computeKernelConfigHash(cfg) + "|" + s.runtime.applied.TLSHash
 	if c != nil {
 		key += "|" + c.Generation + "|" + c.URL + "|" + c.Request
 	}
-	changed := key != s.operations.probeConfig || runtime != s.operations.probeRuntime
+	changed := key != ops.probeConfig || runtime != ops.probeRuntime
 	if changed || c == nil || !c.Enabled {
-		if s.operations.probeCancel != nil {
-			s.operations.probeCancel()
-			s.operations.probeCancel = nil
+		if ops.probeCancel != nil {
+			ops.probeCancel()
+			ops.probeCancel = nil
 		}
-		s.operations.probe.Store(nil)
-		s.operations.lastProbe = time.Time{}
-		if runtime != s.operations.probeRuntime || key != s.operations.probeConfig {
+		ops.probe.Store(nil)
+		ops.lastProbe = time.Time{}
+		if runtime != ops.probeRuntime || key != ops.probeConfig {
 			var token [16]byte
 			rand.Read(token[:])
-			s.operations.run = fmt.Sprintf("%x", token)
+			ops.run = fmt.Sprintf("%x", token)
 		}
-		s.operations.probeConfig = key
-		s.operations.probeRuntime = runtime
+		ops.probeConfig = key
+		ops.probeRuntime = runtime
 	}
 	if c == nil || !c.Enabled || (!running && c.Generation == "") {
 		return
 	}
-	// Retry reporting separately, without retaining unlimited old samples.
-	if result := s.operations.probe.Load(); result != nil && c.Generation != "" && (result.Generation != c.Generation || result.Request != c.Request || result.Run != s.operations.run) {
-		s.operations.probe.Store(nil)
+	if result := ops.probe.Load(); result != nil && c.Generation != "" && (result.Generation != c.Generation || result.Request != c.Request || result.Run != ops.run) {
+		ops.probe.Store(nil)
 	}
-	if result := s.operations.probe.Load(); result != nil && c.Generation != "" {
-		reported := s.operations.healthReported.Load()
-		if (reported == nil || *reported != result.ID) && time.Since(s.operations.lastHealthReport) >= 5*time.Second {
-			if sink, ok := s.sink.(controlplane.HealthReporter); ok && s.operations.healthReportBusy.CompareAndSwap(false, true) {
-				s.operations.lastHealthReport = time.Now()
+	if result := ops.probe.Load(); result != nil && c.Generation != "" {
+		reported := ops.healthReported.Load()
+		if (reported == nil || *reported != result.ID) && time.Since(ops.lastHealthReport) >= 5*time.Second {
+			if s.cp != nil && s.cp.SupportsReporting() && ops.healthReportBusy.CompareAndSwap(false, true) {
+				ops.lastHealthReport = time.Now()
 				select {
 				case healthReportSlots <- struct{}{}:
 				default:
-					s.operations.healthReportBusy.Store(false)
+					ops.healthReportBusy.Store(false)
 					return
 				}
+				cp := s.cp
 				go func() {
-					defer s.operations.healthReportBusy.Store(false)
+					defer ops.healthReportBusy.Store(false)
 					defer func() { <-healthReportSlots }()
 					job, cancel := context.WithTimeout(ctx, 3*time.Second)
 					defer cancel()
-					if sink.ReportHealth(job, result) == nil {
+					if cp.ReportHealth(job, result) == nil {
 						id := result.ID
-						s.operations.healthReported.Store(&id)
+						ops.healthReported.Store(&id)
 					}
 				}()
 			}
 		}
 	}
 	interval := time.Duration(max(30, min(3600, c.Interval))) * time.Second
-	if time.Since(s.operations.lastProbe) < interval && c.Request == s.operations.probeRequest {
+	if time.Since(ops.lastProbe) < interval && c.Request == ops.probeRequest {
 		return
 	}
-	if !s.operations.probing.CompareAndSwap(false, true) {
+	if !ops.probing.CompareAndSwap(false, true) {
 		return
 	}
 	select {
 	case healthSlots <- struct{}{}:
 	default:
-		s.operations.probing.Store(false)
+		ops.probing.Store(false)
 		return
 	}
-	s.operations.lastProbe = time.Now()
-	s.operations.probeRequest = c.Request
+	ops.lastProbe = time.Now()
+	ops.probeRequest = c.Request
 	target, request, generation := c.URL, c.Request, c.Generation
 	configHash := computeKernelConfigHash(cfg)
-	if s.operations.probeAddresses == nil || s.operations.probeAddressKey != configHash+"|"+target {
-		s.operations.probeAddresses = &healthcheck.Prober{}
-		s.operations.probeAddressKey = configHash + "|" + target
+	if ops.probeAddresses == nil || ops.probeAddressKey != configHash+"|"+target {
+		ops.probeAddresses = &healthcheck.Prober{}
+		ops.probeAddressKey = configHash + "|" + target
 	}
-	prober := s.operations.probeAddresses
+	prober := ops.probeAddresses
 	listen, port := cfg.ListenIP, cfg.ServerPort
 	if listen == "" {
 		listen = "::"
@@ -126,30 +128,28 @@ func (s *Service) updateHealth(ctx context.Context) {
 		}
 	}
 	routes := map[string]int{"": 0}
-	// Existing configurations have at most 4 children in a round. Rotate larger
-	// sets instead of starving high-numbered routes forever.
 	if cfg.Relay != nil && cfg.Relay.IsEntry() {
 		count := len(cfg.Relay.Children)
 		for i := 0; i < min(count, 4); i++ {
-			child := cfg.Relay.Children[(s.operations.probeNext+i)%count]
+			child := cfg.Relay.Children[(ops.probeNext+i)%count]
 			routes[child.Tag] = child.NodeID
 		}
 		if count > 0 {
-			s.operations.probeNext = (s.operations.probeNext + 4) % count
+			ops.probeNext = (ops.probeNext + 4) % count
 		}
 	}
-	run := s.operations.run
+	run := ops.run
 	clients, landing := c.Clients, cfg.IsRelayLanding()
 	forwarding, forwardError, nodeID := c.Forwarding, c.ForwardingError, s.cfg.Panel.NodeID
 	scrub := healthErrorScrubber(c.Clients, c.Forwarding, cfg.TLSSettings)
 	runtimeError := "代理核心未运行"
-	if s.runtimeError != nil {
-		runtimeError = nlog.Sanitize(s.runtimeError.Error())
+	if s.runtime.err != nil {
+		runtimeError = nlog.Sanitize(s.runtime.err.Error())
 	}
 	job, cancel := context.WithTimeout(ctx, 30*time.Second)
-	s.operations.probeCancel = cancel
+	ops.probeCancel = cancel
 	go func() {
-		defer s.operations.probing.Store(false)
+		defer ops.probing.Store(false)
 		defer func() { <-healthSlots }()
 		defer cancel()
 		start := time.Now()
@@ -180,9 +180,7 @@ func (s *Service) updateHealth(ctx context.Context) {
 				result.Status = "failed"
 			}
 			result.Steps = append(result.Steps, step)
-			dialer, ok := s.kernel.(interface {
-				ProbeDial(context.Context, string, string, string) (net.Conn, error)
-			})
+			dialer, ok := s.runtime.kernel.(kernel.HealthProber)
 			if !ok {
 				result.Status = "unsupported"
 			} else {
@@ -298,9 +296,8 @@ func (s *Service) updateHealth(ctx context.Context) {
 			}
 			result.Routes[i].Error = value
 		}
-		// Reload/stop cancellation cannot publish a result for the replacement core.
 		if ctx.Err() == nil && job.Err() != context.Canceled {
-			s.operations.probe.Store(result)
+			ops.probe.Store(result)
 		}
 	}()
 }
@@ -309,7 +306,7 @@ func healthClient(ctx context.Context, raw map[string]any) (healthcheck.DialFunc
 	if raw["engine"] == "xray" {
 		return xray.DiagnosticClient(ctx, raw["outbound"])
 	}
-	return healthcheck.ForwardClient(ctx, raw)
+	return healthcheck.ForwardClient(singbox.ProtocolContext(ctx), raw)
 }
 
 func healthErrorScrubber(clients map[string]map[string]any, forward, tls map[string]any) func(string) string {

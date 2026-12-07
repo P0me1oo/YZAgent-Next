@@ -23,22 +23,22 @@ type deletedBinding struct {
 	token      string
 }
 
+type BindingDeletionFunc func(ctx context.Context, panelURL string, id int, token string) (bool, error)
+
 type deletionCheck func(panel string, id int, token string) bool
 
-func discoveryCheck(ctx context.Context) deletionCheck {
+func discoveryCheck(ctx context.Context, check BindingDeletionFunc) deletionCheck {
 	return func(panel string, id int, token string) bool {
-		deleted, _ := binding.Deleted(ctx, panel, id, token)
+		if check == nil {
+			return false
+		}
+		deleted, _ := check(ctx, panel, id, token)
 		return deleted
 	}
 }
 
 // Only inspect public binding envelopes. Other ciphertext and unknown fields stay intact.
 func filterDeletedBindings(path string, before, credentials []byte, matches deletionCheck) ([]byte, []deletedBinding, error) {
-	if privacy.IsEncrypted(before) {
-		// Legacy recovery envelopes can contain multiple hidden identities. Without
-		// public per-instance boundaries their bootstrap is insufficient to prune.
-		return before, nil, nil
-	}
 	var document map[string]any
 	if err := yaml.Unmarshal(before, &document); err != nil {
 		return nil, nil, err
@@ -97,7 +97,7 @@ func filterDeletedBindings(path string, before, credentials []byte, matches dele
 	}
 	if !multi {
 		// Remove the identity envelope, retain shared operational defaults.
-		for _, key := range []string{"panel", "machine", "node", "nodes", "id", "protected", "privacy_defaults", "privacy_node_id"} {
+		for _, key := range []string{"panel", "machine", "node", "id", "protected"} {
 			delete(document, key)
 		}
 	}
@@ -133,8 +133,8 @@ func matchesCredentialFile(data []byte, name, token string) bool {
 // PruneDeletedMachines verifies deletion before taking the local write lock,
 // then compares config and credentials again so a concurrent rebind wins.
 // It never removes data directories, certificates, pending traffic or backups.
-func PruneDeletedMachines(ctx context.Context, path string) (bool, error) {
-	return pruneDeletedMachines(ctx, path, discoveryCheck(ctx))
+func PruneDeletedMachines(ctx context.Context, path string, check BindingDeletionFunc) (bool, error) {
+	return pruneDeletedMachines(ctx, path, discoveryCheck(ctx, check))
 }
 
 // PruneConfirmedMachine rechecks the on-disk identity without querying any panel.
@@ -360,7 +360,7 @@ func pruneDeletedMetadata(path string, removed []deletedBinding) error {
 
 // Installation filters in memory so staging/rollback keeps ownership of the
 // live config. Even a deleted encrypted binding can be replaced without its key.
-func LoadWritableBindingRoot(ctx context.Context, path string) (*RootConfig, error) {
+func LoadWritableBindingRoot(ctx context.Context, path string, check BindingDeletionFunc) (*RootConfig, error) {
 	before, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -369,7 +369,7 @@ func LoadWritableBindingRoot(ctx context.Context, path string) (*RootConfig, err
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	after, removed, err := filterDeletedBindings(path, before, credentials, discoveryCheck(ctx))
+	after, removed, err := filterDeletedBindings(path, before, credentials, discoveryCheck(ctx, check))
 	if err != nil {
 		return nil, err
 	}

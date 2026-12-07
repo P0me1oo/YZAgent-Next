@@ -84,7 +84,7 @@ func TestRouteConditionsRelayEntryRuntime(t *testing.T) {
 			relayStartCore(t, kind, node, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
 			client := func(route int) adapter.Outbound {
 				routed := user
-				routed.UUID = relayCredential(user, route)
+				routed.UUID = model.RelayCredential(user, route)
 				return routeTestClient(t, node, routed)
 			}
 			web := singM.ParseSocksaddr("198.51.100.10:80")
@@ -241,7 +241,7 @@ func TestRouteIPBlockBeforeRelayRuntime(t *testing.T) {
 			}}}
 			user := runtimeUser(t, 1501)
 			cfg := directCompatDNSConfig(t, kind)
-			var core kernel.Kernel
+			var core kernel.ProxyKernel
 			if kind == "xray" {
 				core = xrayKernel.New(cfg)
 			} else {
@@ -252,7 +252,7 @@ func TestRouteIPBlockBeforeRelayRuntime(t *testing.T) {
 			}
 			t.Cleanup(core.Stop)
 			routed := user
-			routed.UUID = relayCredential(user, 12)
+			routed.UUID = model.RelayCredential(user, 12)
 			client := routeTestClient(t, node, routed)
 			target := singM.ParseSocksaddr("ipv4-only.test:80")
 			routeExpectPassMarker(t, client, "tcp", target, []byte(runtimePayload), "landing")

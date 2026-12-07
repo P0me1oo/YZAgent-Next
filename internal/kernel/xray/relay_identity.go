@@ -2,8 +2,6 @@ package xray
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
@@ -25,11 +23,6 @@ func relayAliasEntry(n *model.NodeSpec) bool {
 	return false
 }
 
-func relayAliasEmail(u model.UserSpec, route int) string {
-	hash := sha256.Sum256([]byte(u.UUID))
-	return fmt.Sprintf("relay@%d:%d:%x", u.ID, route, hash[:16])
-}
-
 func buildRelayEntryInbound(kcfg config.KernelConfig, n *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert) M {
 	plain := *n
 	plain.Relay = nil
@@ -48,7 +41,7 @@ func buildRelayEntryInbound(kcfg config.KernelConfig, n *model.NodeSpec, users [
 			alias.UUID = model.RelayCredential(user, route)
 			inbound := buildInbound(kcfg, &plain, []model.UserSpec{alias}, tc)
 			account := inbound["settings"].(M)[field].([]M)[0]
-			account["email"] = relayAliasEmail(user, route)
+			account["email"] = model.RelayUserName(user, route)
 			if n.Protocol == "shadowsocks" {
 				account["password"] = model.RelayShadowsocksKey(alias.UUID, n.Cipher)
 			}
@@ -75,17 +68,4 @@ func (d *LimitDispatcher) relayContext(ctx context.Context) context.Context {
 	copyInbound.User = &copyUser
 	copyInbound.VlessRoute = xnet.Port(alias.Route)
 	return session.ContextWithInbound(ctx, &copyInbound)
-}
-
-func relayPermissionsChanged(previous, next []model.UserSpec) bool {
-	old := map[int]string{}
-	for _, u := range previous {
-		old[u.ID] = u.RelayRoutesKey()
-	}
-	for _, u := range next {
-		if old[u.ID] != u.RelayRoutesKey() {
-			return true
-		}
-	}
-	return len(previous) != len(next)
 }

@@ -11,7 +11,7 @@ func TestLimitOnlyBatchSurvivesRestartWithoutTraffic(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := newPersistentReportService(t, dir)
 	event := panel.LimitEvent{UserID: 7, Kind: "speed", Limit: 10, Count: 3, OccurredAt: time.Now().Unix()}
-	s.retryReport = &reportBatch{id: "test-limit-batch", payload: controlplane.ReportPayload{ReportID: "test-limit-batch", LimitEvents: []panel.LimitEvent{event}}}
+	s.report.retryReport = &reportBatch{id: "test-limit-batch", payload: controlplane.ReportPayload{ReportID: "test-limit-batch", LimitEvents: []panel.LimitEvent{event}}}
 	if err := s.persistPending(); err != nil {
 		t.Fatal(err)
 	}

@@ -22,6 +22,8 @@ func TestProxyProtocolRuntime(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/v%d", protocol, version), func(t *testing.T) {
 				node := runtimeNode(t, protocol)
 				node.AcceptProxyProtocol = new(true)
+				node.AccessPolicyVersion = 1
+				node.TrustedProxyIPs = []string{"127.0.0.1/32"}
 				user := runtimeUser(t, 2401)
 				core := New(config.KernelConfig{Type: "singbox", LogLevel: "fatal", ConfigDir: t.TempDir()})
 				cert := kernel.TLSCert{}
@@ -67,6 +69,8 @@ func TestProxyProtocolRuntimePolicyLifecycle(t *testing.T) {
 	runtimeExchange(t, direct)
 	direct.Close()
 	node.AcceptProxyProtocol = new(true)
+	node.AccessPolicyVersion = 1
+	node.TrustedProxyIPs = []string{"127.0.0.1/32"}
 	if err := core.Reload(t.Context(), node, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +108,10 @@ func TestProxyProtocolRuntimeInstanceIsolation(t *testing.T) {
 	for _, trusted := range []bool{true, false} {
 		node := runtimeNode(t, "shadowsocks2022-128")
 		node.AcceptProxyProtocol = new(trusted)
+		if trusted {
+			node.AccessPolicyVersion = 1
+			node.TrustedProxyIPs = []string{"127.0.0.1/32"}
+		}
 		core := New(config.KernelConfig{Type: "singbox", LogLevel: "fatal", ConfigDir: t.TempDir()})
 		if err := core.Start(t.Context(), node, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
 			t.Fatal(err)
@@ -124,6 +132,8 @@ func TestProxyProtocolRuntimeInstanceIsolation(t *testing.T) {
 func TestProxyProtocolRuntimeSourcePolicy(t *testing.T) {
 	node := runtimeNode(t, "shadowsocks2022-128")
 	node.AcceptProxyProtocol = new(true)
+	node.AccessPolicyVersion = 1
+	node.TrustedProxyIPs = []string{"127.0.0.1/32"}
 	node.SourcePolicy = &sourcepolicy.Policy{BlockCN: true}
 	node.SourcePolicyReady = true
 	node.SourceBlockCIDRs = []string{"203.0.114.94/32"}

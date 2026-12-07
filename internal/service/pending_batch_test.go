@@ -13,7 +13,7 @@ func TestInflightBatchCacheSurvivesNewTrafficAndFailedWrite(t *testing.T) {
 	s, _ := newPersistentReportService(t, dir)
 	recordShutdownTraffic(s, 100)
 	batch := s.takeReportBatch()
-	journal := s.pendingStore.path + ".journal"
+	journal := s.report.pendingStore.path + ".journal"
 	if err := os.RemoveAll(journal); err != nil {
 		t.Fatal(err)
 	}

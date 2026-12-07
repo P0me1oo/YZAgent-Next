@@ -5,12 +5,10 @@ import (
 	"net/netip"
 	"strings"
 
-	"github.com/P0me1oo/YZ-Agent/internal/config"
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
 	"github.com/P0me1oo/YZ-Agent/internal/xhttp"
 )
 
-func ValidateNodeSpec(n *NodeSpec, kcfg config.KernelConfig) error {
+func ValidateNodeSpec(n *NodeSpec, kcfg KernelConfig) error {
 	if n == nil {
 		return nil
 	}
@@ -55,7 +53,7 @@ func ValidateNodeSpec(n *NodeSpec, kcfg config.KernelConfig) error {
 		if n.Protocol != "hysteria" || n.Version != 2 || n.IsRelayLanding() {
 			return fmt.Errorf("端口跳跃只支持 Hysteria2 普通节点或中转入口")
 		}
-		if _, err := portset.Parse(n.PortHopping); err != nil {
+		if _, err := ParsePortRanges(n.PortHopping); err != nil {
 			return fmt.Errorf("port_hopping: %w", err)
 		}
 	}
@@ -107,8 +105,7 @@ func ValidateNodeSpec(n *NodeSpec, kcfg config.KernelConfig) error {
 
 // singboxUnsupportedTransports lists transport types that sing-box does not support.
 var singboxUnsupportedTransports = map[string]bool{
-	"xhttp":     true,
-	"splithttp": true,
+	"xhttp": true,
 }
 
 func validateTransportKernel(network, kernelType string) error {
@@ -201,6 +198,7 @@ func validateXHTTPNode(n *NodeSpec) error {
 	}
 	return nil
 }
+
 func containsH3(values []string) bool {
 	for _, v := range values {
 		if v == "h3" {

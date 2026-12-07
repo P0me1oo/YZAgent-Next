@@ -16,7 +16,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	xrayKernel "github.com/P0me1oo/YZ-Agent/internal/kernel/xray"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	singM "github.com/sagernet/sing/common/metadata"
 )
 
@@ -41,13 +40,25 @@ func TestNextWireGuardSnapshotsRealChain(t *testing.T) {
 		for _, back := range []string{"xray", "singbox"} {
 			for _, protocol := range []string{"vless", "hysteria"} {
 				t.Run(front+"/"+back+"/"+protocol, func(t *testing.T) {
-					var ew, lw panel.NodeConfig
-					var uw []panel.User
+					var ew, lw model.NodeSpec
+					var uw []model.UserSpec
 					read("entry", &ew)
 					read("landing", &lw)
 					read("users", &uw)
-					entry, landing := model.NodeSpecFromPanel(&ew), model.NodeSpecFromPanel(&lw)
-					users := model.UserSpecsFromPanel(uw)
+					entry, landing := func() *model.NodeSpec {
+						c := (&ew).Clone()
+						if c != nil {
+							c.PanelManaged = true
+						}
+						return c
+					}(), func() *model.NodeSpec {
+						c := (&lw).Clone()
+						if c != nil {
+							c.PanelManaged = true
+						}
+						return c
+					}()
+					users := model.CloneUsers(uw)
 					if len(users) != 1 {
 						t.Fatal("unexpected exported users")
 					}
@@ -68,9 +79,9 @@ func TestNextWireGuardSnapshotsRealChain(t *testing.T) {
 						landing.CustomOutbounds = nil
 						lc.CustomOutbound = []M{{"type": "direct", "tag": "direct", "domain_resolver": "test-dns"}}
 					}
-					start := func(node *model.NodeSpec, u []model.UserSpec, cfg config.KernelConfig, cert kernel.TLSCert) kernel.Kernel {
+					start := func(node *model.NodeSpec, u []model.UserSpec, cfg config.KernelConfig, cert kernel.TLSCert) kernel.ProxyKernel {
 						t.Helper()
-						var core kernel.Kernel
+						var core kernel.ProxyKernel
 						if cfg.Type == "xray" {
 							core = xrayKernel.New(cfg)
 						} else {
@@ -123,7 +134,7 @@ func TestNextWireGuardSnapshotsRealChain(t *testing.T) {
 					}
 					entryCore := start(entry, users, ec, cert)
 					selectedUser := users[0]
-					selectedUser.UUID = relayCredential(selectedUser, selected.RouteID)
+					selectedUser.UUID = model.RelayCredential(selectedUser, selected.RouteID)
 					client := routeTestClient(t, entry, selectedUser)
 					for _, ip := range []string{"127.0.0.1", "::1"} {
 						tcp, _ := directCompatTCPEcho(t, ip)
@@ -173,7 +184,7 @@ func TestNextWireGuardSnapshotsRealChain(t *testing.T) {
 					want := int64(10*len(runtimePayload) + len(large) + len(packet))
 					deadline := time.Now().Add(2 * time.Second)
 					for {
-						totals, err := entryCore.(kernel.RelayUserTrafficReader).GetRelayUserTraffic(context.Background())
+						totals, err := entryCore.(kernel.RelayTelemetry).GetRelayUserTraffic(context.Background())
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -205,7 +216,7 @@ func TestNextWireGuardSnapshotsRealChain(t *testing.T) {
 					}
 					udpLive.Close()
 					runtimeReject(t, routeTestClient(t, entry, selectedUser), target)
-					traffic, err := entryCore.(kernel.RelayUserTrafficReader).GetRelayUserTraffic(context.Background())
+					traffic, err := entryCore.(kernel.RelayTelemetry).GetRelayUserTraffic(context.Background())
 					if err != nil {
 						t.Fatal(err)
 					}

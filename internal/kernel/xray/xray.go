@@ -90,13 +90,11 @@ type Xray struct {
 	speedLimitFunc      func(string) *rate.Limiter
 
 	// connLimiter 做连接数和新建速率准入，每次重启后转发给新的 LimitDispatcher。
-	connLimiter        model.ConnLimiter
-	deviceGate         *devicegate.Manager
-	proxyTrust         *internet.ProxyProtocolTrust
-	proxyProtocol      *bool
-	proxyPrefixes      []netip.Prefix
-	globalDevices      map[int][]string
-	globalDeviceUpdate time.Time
+	connLimiter   model.ConnLimiter
+	deviceGate    *devicegate.Manager
+	proxyTrust    *internet.ProxyProtocolTrust
+	proxyProtocol *bool
+	proxyPrefixes []netip.Prefix
 
 	// running is set after a successful Start and cleared before shutdown.
 	// 实例停止前先清除；IsRunning 还会核对实际实例状态。
@@ -114,6 +112,10 @@ func New(cfg config.KernelConfig) *Xray {
 }
 
 func (x *Xray) Name() string { return "xray" }
+
+func (x *Xray) logger() *nlog.NodeLog {
+	return nlog.Scoped(x.cfg.LogScope, x.cfg.LogNodeID, "xray")
+}
 
 func (x *Xray) Protocols() []string {
 	return []string{
@@ -288,8 +290,7 @@ func (x *Xray) startLockedContext(prepareCtx context.Context, nodeConfig *model.
 	x.limitDispatcher = ld
 	if ld != nil {
 		ld.SetConnLimiter(x.connLimiter)
-		ld.deviceGate.Store(x.deviceGate)
-		ld.UpdateGlobalDevices(x.globalDevices, x.globalDeviceUpdate)
+		ld.SetDeviceGate(x.deviceGate)
 	}
 	x.users = users
 	x.nodeConfig = nodeConfig
@@ -433,6 +434,7 @@ func (x *Xray) GetUserTraffic(_ context.Context) (traffic map[int][2]int64, aliv
 // NeedsStableSpeedLimiter 表示 Xray 在连接建立时固定持有限速器对象，
 // 需要每个用户都有固定对象，限速调整才能作用到已有连接。
 func (x *Xray) NeedsStableSpeedLimiter() bool { return true }
+func (*Xray) RefreshSpeedLimits()             {}
 
 // SetSpeedLimitFunc wires xray's patched bandwidth feature to the shared
 // per-user limiter callback used by the service layer. Unlike the old no-op
@@ -455,7 +457,7 @@ func (x *Xray) SetDeviceGate(gate *devicegate.Manager) {
 	defer x.mu.Unlock()
 	x.deviceGate = gate
 	if x.limitDispatcher != nil {
-		x.limitDispatcher.deviceGate.Store(gate)
+		x.limitDispatcher.SetDeviceGate(gate)
 	}
 }
 
@@ -468,31 +470,6 @@ func (x *Xray) SetConnLimiter(limiter model.ConnLimiter) {
 	if ld != nil {
 		ld.SetConnLimiter(limiter)
 	}
-}
-
-// UpdateGlobalDevices 将面板的跨节点快照交给当前调度器，并保留到内核重载后。
-func (x *Xray) UpdateGlobalDevices(users map[int][]string) {
-	copyUsers := make(map[int][]string, len(users))
-	for uid, ips := range users {
-		copyUsers[uid] = append([]string(nil), ips...)
-	}
-	x.mu.Lock()
-	x.globalDevices = copyUsers
-	x.globalDeviceUpdate = time.Now()
-	if x.limitDispatcher != nil {
-		x.limitDispatcher.UpdateGlobalDevices(copyUsers, x.globalDeviceUpdate)
-	}
-	x.mu.Unlock()
-}
-
-func (x *Xray) ClearGlobalDevices() {
-	x.mu.Lock()
-	x.globalDevices = nil
-	x.globalDeviceUpdate = time.Time{}
-	if x.limitDispatcher != nil {
-		x.limitDispatcher.UpdateGlobalDevices(nil, time.Time{})
-	}
-	x.mu.Unlock()
 }
 
 // ─── User management (non-disruptive where possible) ────────────────────────
@@ -519,7 +496,7 @@ func (x *Xray) updateUsersLocked(users []model.UserSpec) (added, removed int, er
 		}
 	}
 	toAdd, toRemove := kernel.UserDiff(x.users, users)
-	if relayAliasEntry(x.nodeConfig) && (len(toAdd) > 0 || len(toRemove) > 0 || relayPermissionsChanged(x.users, users)) {
+	if relayAliasEntry(x.nodeConfig) && (len(toAdd) > 0 || len(toRemove) > 0 || model.RelayPermissionsChanged(x.users, users)) {
 		nc, cert := x.nodeConfig, x.tls
 		x.mu.Unlock()
 		if err := x.startLocked(nc, users, cert); err != nil {
@@ -633,7 +610,11 @@ func removeUsersFromManager(
 	return removed, nil
 }
 
-var _ kernel.Kernel = (*Xray)(nil)
+var (
+	_ kernel.ProxyKernel    = (*Xray)(nil)
+	_ kernel.RelayTelemetry = (*Xray)(nil)
+	_ kernel.HealthProber   = (*Xray)(nil)
+)
 
 // ─── Internal helpers ───────────────────────────────────────────────────────
 
@@ -712,11 +693,11 @@ func toMemoryUser(proto string, nc *model.NodeSpec, u model.UserSpec) (*protocol
 	case "shadowsocks":
 		if strings.HasPrefix(nc.Cipher, "2022-blake3-") {
 			// 与静态配置使用同一密钥，通过核心的账户转换接口兼容内部表示变化。
-			method, ok := ss2022Methods[nc.Cipher]
+			keySize, ok := kernel.SS2022KeySize(nc.Cipher)
 			if !ok {
 				return nil, fmt.Errorf("unsupported shadowsocks 2022 cipher %q", nc.Cipher)
 			}
-			account, err := (&ss2022.Account{Key: ss2022UserKey(u.UUID, method.size)}).AsAccount()
+			account, err := (&ss2022.Account{Key: kernel.DeriveSS2022UserKey(u.UUID, keySize)}).AsAccount()
 			if err != nil {
 				return nil, fmt.Errorf("build ss2022 account: %w", err)
 			}

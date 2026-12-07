@@ -1,4 +1,4 @@
-package config
+package config_test
 
 import (
 	"bytes"
@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"gopkg.in/yaml.v3"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +17,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/P0me1oo/YZ-Agent/internal/config"
+	"github.com/P0me1oo/YZ-Agent/internal/panel"
+	"gopkg.in/yaml.v3"
 )
 
 func deletionFixture(t *testing.T, beforeResponse func()) (string, *atomic.Bool) {
@@ -63,7 +66,6 @@ func deletionFixture(t *testing.T, beforeResponse func()) (string, *atomic.Bool)
 
 func TestDeletedBindingCleanupPreservesOtherInstancesAndPendingData(t *testing.T) {
 	path, deleted := deletionFixture(t, nil)
-	// 普通扩展配置及面板地址可以包含相同数字，不能当作遗留绑定。
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +74,7 @@ func TestDeletedBindingCleanupPreservesOtherInstancesAndPendingData(t *testing.T
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(path)
-	if changed, err := PruneDeletedMachines(context.Background(), path); err != nil || changed {
+	if changed, err := config.PruneDeletedMachines(context.Background(), path, panel.CheckBindingDeleted); err != nil || changed {
 		t.Fatal("active binding changed", err)
 	}
 	if current, _ := os.ReadFile(path); !bytes.Equal(before, current) {
@@ -82,11 +84,11 @@ func TestDeletedBindingCleanupPreservesOtherInstancesAndPendingData(t *testing.T
 		os.WriteFile(filepath.Join(filepath.Dir(path), name), []byte("retain"), 0o600)
 	}
 	deleted.Store(true)
-	if changed, err := PruneDeletedMachines(context.Background(), path); err != nil || !changed {
+	if changed, err := config.PruneDeletedMachines(context.Background(), path, panel.CheckBindingDeleted); err != nil || !changed {
 		t.Fatal("deleted binding retained", err)
 	}
 	after, _ := os.ReadFile(path)
-	var remaining RootConfig
+	var remaining config.RootConfig
 	if err := yaml.Unmarshal(after, &remaining); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +104,7 @@ func TestDeletedBindingCleanupPreservesOtherInstancesAndPendingData(t *testing.T
 	if strings.Contains(string(creds), "OLD_BINDING_TEST") || !strings.Contains(string(creds), "NEW_BINDING_TEST") {
 		t.Fatal("wrong credentials removed")
 	}
-	root, err := LoadRoot(path)
+	root, err := config.LoadRoot(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +112,7 @@ func TestDeletedBindingCleanupPreservesOtherInstancesAndPendingData(t *testing.T
 	if err != nil || len(instances) != 1 || instances[0].Machine.MachineID != 139 {
 		t.Fatal("remaining binding cannot load", err)
 	}
-	if changed, err := PruneDeletedMachines(context.Background(), path); err != nil || changed {
+	if changed, err := config.PruneDeletedMachines(context.Background(), path, panel.CheckBindingDeleted); err != nil || changed {
 		t.Fatal("repeated cleanup is not idempotent", err)
 	}
 	for _, name := range []string{"pending-traffic.json", "certificate.pem", "backup-config.yml"} {
@@ -126,7 +128,7 @@ func TestDeletedBindingKeepsSharedCredential(t *testing.T) {
 	data = bytes.ReplaceAll(data, []byte("NEW_BINDING_TEST"), []byte("OLD_BINDING_TEST"))
 	os.WriteFile(path, data, 0o600)
 	deleted.Store(true)
-	if _, err := PruneDeletedMachines(context.Background(), path); err != nil {
+	if _, err := config.PruneDeletedMachines(context.Background(), path, panel.CheckBindingDeleted); err != nil {
 		t.Fatal(err)
 	}
 	creds, _ := os.ReadFile(filepath.Join(filepath.Dir(path), "credentials.env"))
@@ -146,7 +148,7 @@ func TestDeletedBindingConcurrentRebindWins(t *testing.T) {
 	})
 	path = fixturePath
 	deleted.Store(true)
-	changed, err := PruneDeletedMachines(context.Background(), path)
+	changed, err := config.PruneDeletedMachines(context.Background(), path, panel.CheckBindingDeleted)
 	if changed || err == nil {
 		t.Fatal("concurrent rebind overwritten")
 	}
@@ -162,17 +164,17 @@ func TestLastDeletedBindingBecomesExplicitIdleAndStagingDoesNotTouchLiveConfig(t
 	data = bytes.Split(data, []byte("  - id: new"))[0]
 	os.WriteFile(path, data, 0o600)
 	deleted.Store(true)
-	root, err := LoadWritableBindingRoot(context.Background(), path)
+	root, err := config.LoadWritableBindingRoot(context.Background(), path, panel.CheckBindingDeleted)
 	if err != nil || !root.IsBindingIdle() {
 		t.Fatal("staged cleanup failed", err)
 	}
 	if current, _ := os.ReadFile(path); !bytes.Equal(current, data) {
 		t.Fatal("staging changed live config")
 	}
-	if changed, err := PruneDeletedMachines(context.Background(), path); err != nil || !changed {
+	if changed, err := config.PruneDeletedMachines(context.Background(), path, panel.CheckBindingDeleted); err != nil || !changed {
 		t.Fatal("last binding not removed", err)
 	}
-	root, err = LoadRoot(path)
+	root, err = config.LoadRoot(path)
 	if err != nil || !root.IsBindingIdle() {
 		t.Fatal("empty config cannot start idle", err)
 	}
@@ -180,7 +182,7 @@ func TestLastDeletedBindingBecomesExplicitIdleAndStagingDoesNotTouchLiveConfig(t
 	if err != nil || len(instances) != 0 {
 		t.Fatal("idle mode recreated legacy binding", err)
 	}
-	if changed, err := PruneDeletedMachines(context.Background(), path); err != nil || changed {
+	if changed, err := config.PruneDeletedMachines(context.Background(), path, panel.CheckBindingDeleted); err != nil || changed {
 		t.Fatal("idle config changed again", err)
 	}
 }
@@ -188,7 +190,7 @@ func TestLastDeletedBindingBecomesExplicitIdleAndStagingDoesNotTouchLiveConfig(t
 func TestDeletedBindingRetriesInterruptedMetadataCleanup(t *testing.T) {
 	path, deleted := deletionFixture(t, nil)
 	data, _ := os.ReadFile(path)
-	var raw RootConfig
+	var raw config.RootConfig
 	if err := yaml.Unmarshal(data, &raw); err != nil {
 		t.Fatal(err)
 	}
@@ -197,14 +199,13 @@ func TestDeletedBindingRetriesInterruptedMetadataCleanup(t *testing.T) {
 	metaPath := filepath.Join(filepath.Dir(path), "install-meta.json")
 	os.WriteFile(metaPath, []byte("broken-json"), 0o600)
 	deleted.Store(true)
-	if changed, err := PruneDeletedMachines(context.Background(), path); !changed || err == nil {
+	if changed, err := config.PruneDeletedMachines(context.Background(), path, panel.CheckBindingDeleted); !changed || err == nil {
 		t.Fatal("metadata failure not reported")
 	}
 	meta, _ := json.Marshal(map[string]any{"version": "test", "latest_instance_id": oldID, "instance_count": 2, "instances": []any{map[string]any{"id": oldID}, map[string]any{"id": newID}}})
 	os.WriteFile(metaPath, meta, 0o600)
-	// Completion is local; panel no longer needs to confirm the removed binding.
 	deleted.Store(false)
-	if changed, err := PruneDeletedMachines(context.Background(), path); changed || err != nil {
+	if changed, err := config.PruneDeletedMachines(context.Background(), path, panel.CheckBindingDeleted); changed || err != nil {
 		t.Fatal("interrupted cleanup not recovered", err)
 	}
 	current, _ := os.ReadFile(metaPath)
@@ -226,10 +227,10 @@ func TestLegacyDeletedBindingCanBecomeIdleWithoutItsDecryptionKey(t *testing.T) 
 	legacy, _ := yaml.Marshal(doc["instances"].([]any)[0])
 	os.WriteFile(path, legacy, 0o600)
 	deleted.Store(true)
-	if changed, err := PruneDeletedMachines(context.Background(), path); !changed || err != nil {
+	if changed, err := config.PruneDeletedMachines(context.Background(), path, panel.CheckBindingDeleted); !changed || err != nil {
 		t.Fatal("legacy cleanup failed", err)
 	}
-	root, err := LoadRoot(path)
+	root, err := config.LoadRoot(path)
 	if err != nil || !root.IsBindingIdle() || root.HealthPort != 65530 {
 		t.Fatal("legacy idle config invalid", err)
 	}
@@ -240,7 +241,7 @@ func TestDeletedBindingDoesNotRemoveAnOverriddenRuntimeIdentity(t *testing.T) {
 	before, _ := os.ReadFile(path)
 	deleted.Store(true)
 	t.Setenv("MACHINE_ID", "139")
-	if changed, err := PruneDeletedMachines(context.Background(), path); changed || err != nil {
+	if changed, err := config.PruneDeletedMachines(context.Background(), path, panel.CheckBindingDeleted); changed || err != nil {
 		t.Fatal("overridden identity was pruned", err)
 	}
 	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
@@ -254,7 +255,7 @@ func TestDeletedBindingPreservesUnrelatedProtectedEnvelope(t *testing.T) {
 	data = bytes.ReplaceAll(data, []byte("extra_field: retain"), []byte("extra_field: retain\n    protected: unrelated-ciphertext"))
 	os.WriteFile(path, data, 0o600)
 	deleted.Store(true)
-	if changed, err := PruneDeletedMachines(context.Background(), path); !changed || err != nil {
+	if changed, err := config.PruneDeletedMachines(context.Background(), path, panel.CheckBindingDeleted); !changed || err != nil {
 		t.Fatal("cleanup failed", err)
 	}
 	after, _ := os.ReadFile(path)
@@ -273,10 +274,10 @@ func TestDeletedBindingProtectsCredentialsRotatedOnDisk(t *testing.T) {
 	}
 	replacement := []byte("OLD_BINDING_TEST=" + rand.Text())
 	updated := bytes.Replace(old, []byte("OLD_BINDING_TEST="+os.Getenv("OLD_BINDING_TEST")), replacement, 1)
-	if err := os.WriteFile(keyPath, updated, 0600); err != nil {
+	if err := os.WriteFile(keyPath, updated, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := PruneDeletedMachines(t.Context(), path); changed || err != nil {
+	if changed, err := config.PruneDeletedMachines(t.Context(), path, panel.CheckBindingDeleted); changed || err != nil {
 		t.Fatal("stale process removed rebound identity", err)
 	}
 	if kept, err := os.ReadFile(keyPath); err != nil || !bytes.Equal(updated, kept) {

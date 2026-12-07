@@ -4,12 +4,18 @@ import (
 	"net/netip"
 	"slices"
 	"time"
-
-	"github.com/P0me1oo/YZ-Agent/internal/limitreport"
 )
 
-// LimitSnapshot 保存一次拒绝对应的来源和名额快照，不能用发送时的在线状态代替。
-type LimitSnapshot = limitreport.Snapshot
+// LimitSnapshot 保存一次拒绝对应的来源、时间和名额快照，不能用发送时的在线状态代替。
+type LimitSnapshot struct {
+	OccurredAt  int64    `json:"occurred_at"`
+	Limit       int      `json:"limit"`
+	Observed    int      `json:"observed"`
+	SourceIP    string   `json:"source_ip"`
+	ActiveIPs   []string `json:"active_ips"`
+	ActiveTotal int      `json:"active_total"`
+	ActiveKnown bool     `json:"active_known"`
+}
 
 // LimitSnapshotReporter 是可选扩展；原有准入实现无需增加方法。
 // build 在统计锁之外同步调用，调用者负责保护来源列表。

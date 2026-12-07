@@ -99,7 +99,7 @@ func TestBlockLogRelayKeepsLandingUnknownAndEntryUser(t *testing.T) {
 				} {
 					t.Run(scenario.name, func(t *testing.T) {
 						routed := user
-						routed.UUID = relayCredential(user, scenario.route)
+						routed.UUID = model.RelayCredential(user, scenario.route)
 						client := runtimeClient(t, entry, routed)
 						for _, network := range []string{"tcp", "udp"} {
 							target := singM.Socksaddr{Addr: singM.ParseSocksaddr("198.51.100.10:25").Addr, Port: uint16(scenario.port)}

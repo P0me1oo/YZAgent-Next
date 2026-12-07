@@ -22,16 +22,16 @@ func TestBalancerRunsWithEmptyUsersAndSurvivesSnapshotUpdates(t *testing.T) {
 	spec := &model.NodeSpec{Protocol: "balancer", ListenIP: "127.0.0.1", ServerPort: port, Network: "tcp",
 		Balancer: &balancer.Config{Network: "tcp"}}
 	s := newTestService(&fakeKernel{})
-	s.kernel = balancerkernel.New()
-	s.lastConfig = spec
-	t.Cleanup(s.kernel.Stop)
+	s.runtime.kernel = balancerkernel.New()
+	s.runtime.lastConfig = spec
+	t.Cleanup(s.runtime.kernel.Stop)
 	ctx := context.Background()
 	if !s.applyChanges(ctx, true, false) {
-		t.Fatalf("调度入口未启动: %v", s.runtimeError)
+		t.Fatalf("调度入口未启动: %v", s.runtime.err)
 	}
 	check := func() {
 		t.Helper()
-		if !s.kernel.IsRunning() || s.runtimeError != nil {
+		if !s.runtime.kernel.IsRunning() || s.runtime.err != nil {
 			t.Fatal("无用户的调度入口被停止")
 		}
 		conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), time.Second)
@@ -42,14 +42,14 @@ func TestBalancerRunsWithEmptyUsersAndSurvivesSnapshotUpdates(t *testing.T) {
 	}
 	check()
 	if !s.applyUserUpdate(ctx, nil, computeUserHash(nil)) {
-		t.Fatal(s.runtimeError)
+		t.Fatal(s.runtime.err)
 	}
 	check()
 	next := *spec
 	next.Balancer = balancer.CloneConfig(spec.Balancer)
 	next.Balancer.Targets = []balancer.Target{{ID: 1, Address: "127.0.0.1:1", Priority: 1, Online: false}}
 	if !s.applyConfigUpdate(ctx, &next, computeConfigHash(&next)) {
-		t.Fatal(s.runtimeError)
+		t.Fatal(s.runtime.err)
 	}
 	check()
 }

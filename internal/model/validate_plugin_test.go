@@ -2,8 +2,6 @@ package model
 
 import (
 	"testing"
-
-	"github.com/P0me1oo/YZ-Agent/internal/config"
 )
 
 func TestValidateShadowsocksPlugin(t *testing.T) {
@@ -22,7 +20,7 @@ func TestValidateShadowsocksPlugin(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			node := &NodeSpec{Protocol: tc.protocol, Plugin: tc.plugin, PluginOpt: tc.options, Network: tc.network}
-			err := ValidateNodeSpec(node, config.KernelConfig{Type: tc.kernel})
+			err := ValidateNodeSpec(node, KernelConfig{Type: tc.kernel})
 			if (err != nil) != tc.wantError {
 				t.Fatalf("插件组合校验：error=%v wantError=%v", err, tc.wantError)
 			}

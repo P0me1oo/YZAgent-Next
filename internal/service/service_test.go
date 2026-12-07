@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/P0me1oo/YZ-Agent/internal/accesslog"
 	"github.com/P0me1oo/YZ-Agent/internal/cert"
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/controlplane"
+	"github.com/P0me1oo/YZ-Agent/internal/devicegate"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/limiter"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
@@ -38,35 +40,8 @@ type fakeKernel struct {
 	connLimiter     model.ConnLimiter
 }
 
-type countingKernel struct {
-	*fakeKernel
-	users map[int]int
-	relay map[int]map[int]int
-}
-
-func (k *countingKernel) GetConnectionSnapshot(context.Context) (map[int]int, map[int]map[int]int, error) {
-	return k.users, k.relay, nil
-}
-
-func TestConnectionCountsReplacePreviousSnapshot(t *testing.T) {
-	k := &countingKernel{fakeKernel: &fakeKernel{}, users: map[int]int{7: 12}, relay: map[int]map[int]int{7: {0: 2, 9: 10}}}
-	s := &Service{kernel: k, tracker: tracker.New()}
-	s.trackConnectionCounts(context.Background())
-	users, relay := s.tracker.CurrentConnectionCounts()
-	if users[7] != 12 || relay[7][9] != 10 {
-		t.Fatalf("真实连接数没有进入采样快照: users=%v relay=%v", users, relay)
-	}
-	k.users = map[int]int{}
-	k.relay = map[int]map[int]int{}
-	s.trackConnectionCounts(context.Background())
-	users, relay = s.tracker.CurrentConnectionCounts()
-	if len(users) != 0 || len(relay) != 0 {
-		t.Fatalf("空快照应清除离线用户: users=%v relay=%v", users, relay)
-	}
-}
-
 type certRenewalPollSource struct {
-	controlplane.ControlPlane
+	controlplane.LocalControlPlane
 	pollErr error
 }
 
@@ -94,6 +69,7 @@ func (f *fakeKernel) Start(ctx context.Context, nodeConfig *model.NodeSpec, user
 	return nil
 }
 func (f *fakeKernel) Stop()           { f.running = false }
+func (f *fakeKernel) StopNow()        { f.running = false }
 func (f *fakeKernel) IsRunning() bool { return f.running }
 func (f *fakeKernel) Reload(ctx context.Context, nodeConfig *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
 	_, _, _ = nodeConfig, users, tls
@@ -122,21 +98,44 @@ func (f *fakeKernel) GetUserTraffic(ctx context.Context) (map[int][2]int64, map[
 func (f *fakeKernel) SetSpeedLimitFunc(fn func(uuid string) *rate.Limiter) { f.speedLimitFunc = fn }
 func (f *fakeKernel) SetDeviceLimitFunc(fn func(uuid string) (int, bool))  { f.deviceLimitFunc = fn }
 func (f *fakeKernel) SetConnLimiter(l model.ConnLimiter)                   { f.connLimiter = l }
-func (f *fakeKernel) UpdateGlobalDevices(users map[int][]string)           { _ = users }
-func (f *fakeKernel) ClearGlobalDevices()                                  {}
+func (f *fakeKernel) NeedsStableSpeedLimiter() bool                        { return false }
+func (f *fakeKernel) RefreshSpeedLimits()                                  {}
+func (f *fakeKernel) SetDeviceGate(*devicegate.Manager)                    {}
+func (f *fakeKernel) SetBlockLog(*accesslog.Recorder)                      {}
+func (f *fakeKernel) GetIPConnectionSnapshot(context.Context) (map[int]map[string]int, error) {
+	return nil, nil
+}
+func (f *fakeKernel) ReadUserUsage(ctx context.Context, ids []int) kernel.UsageSample {
+	traffic, _, count, _ := f.GetUserTraffic(ctx)
+	sample := kernel.NewUsageSample(ids)
+	sample.Traffic.Users = traffic
+	sample.Connections = count
+	return sample
+}
+func (f *fakeKernel) RetireTraffic(model.TrafficCounters) model.TrafficCounters {
+	return model.TrafficCounters{}
+}
+
+var _ kernel.ProxyKernel = (*fakeKernel)(nil)
 
 func newTestService(k *fakeKernel) *Service {
 	sharedLimiter := limiter.New()
 	s := &Service{
-		cfg:          &config.Config{Kernel: config.KernelConfig{Type: "xray"}},
-		kernel:       k,
-		tracker:      tracker.New(),
-		limiter:      sharedLimiter,
-		speedTracker: limiter.NewSpeedTracker(sharedLimiter),
-		cert:         cert.NewManager(config.CertConfig{}),
+		cfg: &config.Config{Kernel: config.KernelConfig{Type: "xray"}},
+		runtime: kernelRuntime{
+			kernel: k,
+			cert:   cert.NewManager(config.CertConfig{}),
+		},
+		report: trafficReporter{
+			tracker: tracker.New(),
+		},
+		policy: policyEnforcer{
+			limiter:      sharedLimiter,
+			speedTracker: limiter.NewSpeedTracker(sharedLimiter),
+		},
 	}
-	k.SetSpeedLimitFunc(s.speedTracker.GetLimiter)
-	k.SetDeviceLimitFunc(s.limiter.GetDeviceLimitByUUID)
+	k.SetSpeedLimitFunc(s.policy.speedTracker.GetLimiter)
+	k.SetDeviceLimitFunc(s.policy.limiter.GetDeviceLimitByUUID)
 	return s
 }
 
@@ -151,27 +150,27 @@ func TestPollingDoesNotConsumeLocalCertificateRenewal(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := newTestService(&fakeKernel{})
-			s.source = &certRenewalPollSource{pollErr: test.pollErr}
-			s.pullResults = make(chan pullResult, 1)
+			s.cp = &certRenewalPollSource{pollErr: test.pollErr}
+			s.sync.pullResults = make(chan pullResult, 1)
 			calls := 0
-			s.certRenewed = func() bool {
+			s.runtime.certRenewed = func() bool {
 				calls++
 				return true
 			}
 
 			s.pullViaAPIAsync(context.Background())
 			deadline := time.Now().Add(time.Second)
-			for s.pullActive.Load() && time.Now().Before(deadline) {
+			for s.sync.pullActive.Load() && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
-			if s.pullActive.Load() {
+			if s.sync.pullActive.Load() {
 				t.Fatal("REST 轮询未结束")
 			}
 			if calls != 0 {
 				t.Fatalf("HTTP 轮询不应消费本地证书事件，实际 %d 次", calls)
 			}
 			select {
-			case <-s.pullResults:
+			case <-s.sync.pullResults:
 				if !test.wantEvent {
 					t.Fatal("失败轮询不应产生控制快照")
 				}
@@ -190,25 +189,25 @@ func TestApplyConfigUpdateStopsWithoutRestoringOldKernel(t *testing.T) {
 		reloadErr: errors.New("reload failed"),
 	}
 	s := newTestService(k)
-	s.lastUsers = []model.UserSpec{{ID: 1, UUID: "uuid-1"}}
+	s.runtime.lastUsers = []model.UserSpec{{ID: 1, UUID: "uuid-1"}}
 	oldConfig := &model.NodeSpec{Protocol: "vless", ServerPort: 1001}
 	newConfig := &model.NodeSpec{Protocol: "vless", ServerPort: 1002}
-	s.lastConfig = oldConfig
-	s.lastConfigHash = computeConfigHash(oldConfig)
+	s.runtime.lastConfig = oldConfig
+	s.runtime.lastConfigHash = computeConfigHash(oldConfig)
 
 	if s.applyConfigUpdate(context.Background(), newConfig, computeConfigHash(newConfig)) {
 		t.Fatal("expected config apply to fail")
 	}
-	if s.lastConfig != newConfig {
-		t.Fatalf("lastConfig = %#v, want failed config", s.lastConfig)
+	if s.runtime.lastConfig != newConfig {
+		t.Fatalf("lastConfig = %#v, want failed config", s.runtime.lastConfig)
 	}
-	if s.lastConfigHash != computeConfigHash(newConfig) {
-		t.Fatalf("lastConfigHash = %q, want failed config hash", s.lastConfigHash)
+	if s.runtime.lastConfigHash != computeConfigHash(newConfig) {
+		t.Fatalf("lastConfigHash = %q, want failed config hash", s.runtime.lastConfigHash)
 	}
 	if k.running {
 		t.Fatal("kernel remained running after failed reload")
 	}
-	if s.runtimeError == nil {
+	if s.runtime.err == nil {
 		t.Fatal("runtime failure was not recorded")
 	}
 
@@ -232,7 +231,7 @@ func TestApplyConfigUpdateStopsWithoutRestoringOldKernel(t *testing.T) {
 func TestApplyConfigUpdateStopsWhenRemoteCertificateConfigFails(t *testing.T) {
 	k := &fakeKernel{running: true}
 	s := newTestService(k)
-	s.lastUsers = []model.UserSpec{{ID: 1, UUID: "uuid-1"}}
+	s.runtime.lastUsers = []model.UserSpec{{ID: 1, UUID: "uuid-1"}}
 	configWithBadCert := &model.NodeSpec{
 		Protocol:   "vless",
 		ServerPort: 1004,
@@ -248,34 +247,34 @@ func TestApplyConfigUpdateStopsWhenRemoteCertificateConfigFails(t *testing.T) {
 	if k.reloadCalls != 0 || k.startCalls != 0 {
 		t.Fatalf("kernel was applied after certificate failure: reload=%d start=%d", k.reloadCalls, k.startCalls)
 	}
-	if s.runtimeError == nil || !strings.Contains(s.runtimeError.Error(), "runtime certificate configuration") {
-		t.Fatalf("runtime certificate failure was not recorded: %v", s.runtimeError)
+	if s.runtime.err == nil || !strings.Contains(s.runtime.err.Error(), "runtime certificate configuration") {
+		t.Fatalf("runtime certificate failure was not recorded: %v", s.runtime.err)
 	}
 }
 
 func TestWSConfigValidationFailureStopsKernelAndKeepsPendingConfig(t *testing.T) {
 	k := &fakeKernel{running: true}
 	s := newTestService(k)
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 1001}
-	s.lastConfigHash = computeConfigHash(s.lastConfig)
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 1001}
+	s.runtime.lastConfigHash = computeConfigHash(s.runtime.lastConfig)
 	s.updateUserState([]model.UserSpec{{ID: 1, UUID: "uuid-1"}})
 
 	bad := &model.NodeSpec{Protocol: "unsupported", ServerPort: 1002}
-	s.handleWSEvent(context.Background(), controlplane.Event{Type: controlplane.EventSyncSnapshot, Users: s.lastUsers, Config: bad})
+	s.handleWSEvent(context.Background(), controlplane.Event{Type: controlplane.EventSyncSnapshot, Users: s.runtime.lastUsers, Config: bad})
 
-	if s.lastConfig != bad || s.lastConfigHash != computeConfigHash(bad) {
-		t.Fatalf("failed config was not retained: config=%#v hash=%q", s.lastConfig, s.lastConfigHash)
+	if s.runtime.lastConfig != bad || s.runtime.lastConfigHash != computeConfigHash(bad) {
+		t.Fatalf("failed config was not retained: config=%#v hash=%q", s.runtime.lastConfig, s.runtime.lastConfigHash)
 	}
-	if k.running || s.runtimeError == nil {
-		t.Fatalf("validation failure did not stop runtime: running=%v error=%v", k.running, s.runtimeError)
+	if k.running || s.runtime.err == nil {
+		t.Fatalf("validation failure did not stop runtime: running=%v error=%v", k.running, s.runtime.err)
 	}
 }
 
 func TestTrackAndEnforceDoesNotStartUnexpectedlyStoppedKernel(t *testing.T) {
 	k := &fakeKernel{}
 	s := newTestService(k)
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 1001}
-	s.lastUsers = []model.UserSpec{{ID: 1, UUID: "uuid-1"}}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 1001}
+	s.runtime.lastUsers = []model.UserSpec{{ID: 1, UUID: "uuid-1"}}
 
 	s.trackAndEnforce(context.Background())
 
@@ -287,7 +286,7 @@ func TestTrackAndEnforceDoesNotStartUnexpectedlyStoppedKernel(t *testing.T) {
 func TestApplyUserUpdatePreparesLimiterBeforeKernelUpdate(t *testing.T) {
 	k := &fakeKernel{running: true}
 	s := newTestService(k)
-	s.lastConfig = &model.NodeSpec{Protocol: "vless"}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless"}
 	oldUsers := []model.UserSpec{{ID: 1, UUID: "uuid-old", SpeedLimit: 4}}
 	s.updateUserState(oldUsers)
 
@@ -306,10 +305,10 @@ func TestApplyUserUpdatePreparesLimiterBeforeKernelUpdate(t *testing.T) {
 	if got := k.updateCalls; got != 1 {
 		t.Fatalf("UpdateUsers call count = %d, want 1", got)
 	}
-	if len(s.lastUsers) != 1 || s.lastUsers[0].UUID != "uuid-new" {
-		t.Fatalf("lastUsers = %#v, want new users", s.lastUsers)
+	if len(s.runtime.lastUsers) != 1 || s.runtime.lastUsers[0].UUID != "uuid-new" {
+		t.Fatalf("lastUsers = %#v, want new users", s.runtime.lastUsers)
 	}
-	if s.speedTracker.GetLimiter("uuid-new") == nil {
+	if s.policy.speedTracker.GetLimiter("uuid-new") == nil {
 		t.Fatal("expected limiter for new user after successful update")
 	}
 }
@@ -317,7 +316,7 @@ func TestApplyUserUpdatePreparesLimiterBeforeKernelUpdate(t *testing.T) {
 func TestApplyUserUpdateStartsStoppedKernelForFirstUsers(t *testing.T) {
 	k := &fakeKernel{}
 	s := newTestService(k)
-	s.lastConfig = &model.NodeSpec{Protocol: "vless"}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless"}
 
 	users := []model.UserSpec{{ID: 1, UUID: "uuid-new", SpeedLimit: 8}}
 	s.applyUserUpdate(context.Background(), users, computeUserHash(users))
@@ -334,15 +333,15 @@ func TestApplyUserUpdateStartsStoppedKernelForFirstUsers(t *testing.T) {
 	if !k.running {
 		t.Fatal("kernel is not running after first user update")
 	}
-	if len(s.lastUsers) != 1 || s.lastUsers[0].UUID != "uuid-new" {
-		t.Fatalf("lastUsers = %#v, want new users", s.lastUsers)
+	if len(s.runtime.lastUsers) != 1 || s.runtime.lastUsers[0].UUID != "uuid-new" {
+		t.Fatalf("lastUsers = %#v, want new users", s.runtime.lastUsers)
 	}
 }
 
 func TestApplyUserUpdateKeepsFailedSnapshotWithoutRetry(t *testing.T) {
 	k := &fakeKernel{startErr: errors.New("start failed")}
 	s := newTestService(k)
-	s.lastConfig = &model.NodeSpec{Protocol: "vless"}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless"}
 	oldUsers := []model.UserSpec{{ID: 1, UUID: "uuid-old", SpeedLimit: 4}}
 	s.updateUserState(oldUsers)
 	newUsers := []model.UserSpec{{ID: 2, UUID: "uuid-new", SpeedLimit: 8}}
@@ -353,13 +352,13 @@ func TestApplyUserUpdateKeepsFailedSnapshotWithoutRetry(t *testing.T) {
 	if got := k.startCalls; got != 1 {
 		t.Fatalf("Start call count = %d, want 1", got)
 	}
-	if len(s.lastUsers) != 1 || s.lastUsers[0].UUID != "uuid-new" {
-		t.Fatalf("lastUsers = %#v, want failed users to remain pending", s.lastUsers)
+	if len(s.runtime.lastUsers) != 1 || s.runtime.lastUsers[0].UUID != "uuid-new" {
+		t.Fatalf("lastUsers = %#v, want failed users to remain pending", s.runtime.lastUsers)
 	}
-	if s.lastUserHash != computeUserHash(newUsers) {
-		t.Fatalf("lastUserHash = %q, want failed user hash", s.lastUserHash)
+	if s.runtime.lastUserHash != computeUserHash(newUsers) {
+		t.Fatalf("lastUserHash = %q, want failed user hash", s.runtime.lastUserHash)
 	}
-	if s.speedTracker.GetLimiter("uuid-new") == nil {
+	if s.policy.speedTracker.GetLimiter("uuid-new") == nil {
 		t.Fatal("expected failed user's limiter to remain pending")
 	}
 	if s.applyUserUpdate(context.Background(), newUsers, computeUserHash(newUsers)) {
@@ -385,7 +384,7 @@ func TestApplyUserUpdateStopsWhenKernelUpdateFails(t *testing.T) {
 		updateErr: errors.New("update failed"),
 	}
 	s := newTestService(k)
-	s.lastConfig = &model.NodeSpec{Protocol: "vless"}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless"}
 	oldUsers := []model.UserSpec{{ID: 1, UUID: "uuid-old", SpeedLimit: 4}}
 	s.updateUserState(oldUsers)
 	newUsers := []model.UserSpec{{ID: 2, UUID: "uuid-new", SpeedLimit: 8}}
@@ -399,13 +398,13 @@ func TestApplyUserUpdateStopsWhenKernelUpdateFails(t *testing.T) {
 	if k.running {
 		t.Fatal("kernel remained running after failed user update")
 	}
-	if len(s.lastUsers) != 1 || s.lastUsers[0].UUID != "uuid-new" {
-		t.Fatalf("lastUsers = %#v, want failed users to remain pending", s.lastUsers)
+	if len(s.runtime.lastUsers) != 1 || s.runtime.lastUsers[0].UUID != "uuid-new" {
+		t.Fatalf("lastUsers = %#v, want failed users to remain pending", s.runtime.lastUsers)
 	}
-	if s.speedTracker.GetLimiter("uuid-new") == nil {
+	if s.policy.speedTracker.GetLimiter("uuid-new") == nil {
 		t.Fatal("expected failed user's limiter to remain pending")
 	}
-	if s.runtimeError == nil {
+	if s.runtime.err == nil {
 		t.Fatal("runtime failure was not recorded")
 	}
 }
@@ -509,7 +508,7 @@ func TestValidateNodeRuntimeRejectsRealityWithoutServerNameOrDest(t *testing.T) 
 }
 
 type ipCountingKernel struct {
-	*countingKernel
+	*fakeKernel
 	ips map[int]map[string]int
 	err error
 }
@@ -519,26 +518,26 @@ func (k *ipCountingKernel) GetIPConnectionSnapshot(context.Context) (map[int]map
 }
 
 func TestIPConnectionSamplingClearsFailuresAndUnsupportedKernels(t *testing.T) {
-	k := &ipCountingKernel{countingKernel: &countingKernel{fakeKernel: &fakeKernel{}}, ips: map[int]map[string]int{7: {"8.8.8.8": 3}}}
-	s := &Service{kernel: k, tracker: tracker.New()}
+	k := &ipCountingKernel{fakeKernel: &fakeKernel{}, ips: map[int]map[string]int{7: {"8.8.8.8": 3}}}
+	s := &Service{runtime: kernelRuntime{kernel: k}, report: trafficReporter{tracker: tracker.New()}}
 	s.trackConnectionCounts(context.Background())
-	if s.tracker.CurrentIPConnectionCounts()[7]["8.8.8.8"] != 3 {
+	if s.report.tracker.CurrentIPConnectionCounts()[7]["8.8.8.8"] != 3 {
 		t.Fatal("未保存 IP 样本")
 	}
 	k.err = errors.New("采样失败")
 	s.trackConnectionCounts(context.Background())
-	if s.tracker.CurrentIPConnectionCounts() != nil {
+	if s.report.tracker.CurrentIPConnectionCounts() != nil {
 		t.Fatal("失败不能复用旧样本")
 	}
 	k.err = nil
 	k.ips = map[int]map[string]int{}
 	s.trackConnectionCounts(context.Background())
-	if got := s.tracker.CurrentIPConnectionCounts(); got == nil || len(got) != 0 {
+	if got := s.report.tracker.CurrentIPConnectionCounts(); got == nil || len(got) != 0 {
 		t.Fatal("空快照未保留")
 	}
-	s.kernel = &fakeKernel{}
+	s.runtime.kernel = &fakeKernel{}
 	s.trackConnectionCounts(context.Background())
-	if s.tracker.CurrentIPConnectionCounts() != nil {
+	if s.report.tracker.CurrentIPConnectionCounts() != nil {
 		t.Fatal("不支持采集时必须未知")
 	}
 }

@@ -16,10 +16,6 @@ type userSpeedSampler struct {
 	scoped   bool
 }
 
-func (s *userSpeedSampler) sample(totals map[int][2]int64, now time.Time) {
-	s.sampleSelection(totals, now, false)
-}
-
 // The scoped map belongs to the sampler and includes explicit zero counters for watched users.
 func (s *userSpeedSampler) sampleSelection(totals map[int][2]int64, now time.Time, scoped bool) {
 	previous, elapsed := s.previous, now.Sub(s.at)

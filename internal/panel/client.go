@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,39 +20,56 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
 )
 
-// Client authenticates each Next request with the machine identity.
-type Client struct {
+// sharedPolicy 保存由机器级 /handshake 协商出的共享能力、周期和连接提供者，
+// ForNode 创建的所有节点子 Client 直接共享同一份策略状态。
+type sharedPolicy struct {
 	scopedAccounting atomic.Bool
-	onBindingDeleted func(binding.Confirmation)
-
-	httpConfirmedURL       string
-	baseURL                string
-	token                  string
-	nodeID                 int
-	machineID              int
-	httpClient             *http.Client
-	snapshotSlots          chan struct{}
-	hostMonitoringParent   *Client
-	hostMonitoringDisabled atomic.Bool
-	hostMetricsEnabled     atomic.Bool
-	lastHostSample         atomic.Int64
-
-	configETag string
-	etagMu     sync.Mutex
-
-	apiSuccess       atomic.Uint64
+	pullInterval     atomic.Int32
+	pushInterval     atomic.Int32
+	realtimeEnabled  atomic.Bool
 	blockLog         atomic.Bool
 	agentLog         atomic.Bool
 	agentLogEvents   atomic.Bool
 	agentLogMinLevel atomic.Int32
-	handshakeAt      atomic.Int64
-	policyMu         sync.Mutex
-	policySubs       map[chan struct{}]struct{}
-	apiFailure       atomic.Uint64
-	realtime         realtimeClient
 	deviceHandover   atomic.Bool
 	deviceHandoverWS atomic.Bool
+	handshakeAt      atomic.Int64
 	requestGzip      atomic.Bool
+
+	policyMu   sync.Mutex
+	policySubs map[chan struct{}]struct{}
+
+	wsMu       sync.RWMutex
+	wsProvider func() *WSClient
+}
+
+// Client authenticates each Next request with the machine identity.
+type Client struct {
+	onBindingDeleted func(binding.Confirmation)
+
+	httpConfirmedURL   string
+	baseURL            string
+	token              string
+	nodeID             int
+	machineID          int
+	httpClient         *http.Client
+	snapshotSlots      chan struct{}
+	parent             *Client
+	shared             *sharedPolicy
+	inlinePolicy       sharedPolicy
+	hostMetricsEnabled atomic.Bool
+	lastHostSample     atomic.Int64
+
+	apiSuccess atomic.Uint64
+	apiFailure atomic.Uint64
+	realtime   realtimeClient
+}
+
+func (c *Client) policy() *sharedPolicy {
+	if c.shared != nil {
+		return c.shared
+	}
+	return &c.inlinePolicy
 }
 
 // NewClient creates a new panel API client.
@@ -64,7 +80,8 @@ func NewClient(cfg config.PanelConfig) *Client {
 		token:            cfg.Token,
 		nodeID:           cfg.NodeID,
 		machineID:        cfg.MachineID,
-		snapshotSlots:    make(chan struct{}, 1),
+		snapshotSlots:    make(chan struct{}, 4),
+		shared:           &sharedPolicy{},
 		httpClient: &http.Client{
 			Timeout:       30 * time.Second,
 			CheckRedirect: sameOriginRedirect,
@@ -86,38 +103,24 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 }
 
 // ForNode returns a new client bound to a specific node_id, sharing the
-// same base URL, auth and HTTP transport. ETags and metric counters start fresh.
+// same base URL, auth, HTTP transport, snapshot slots, and negotiated handshake policy.
 func (c *Client) ForNode(nodeID int) *Client {
 	return &Client{
-		baseURL:              c.baseURL,
-		httpConfirmedURL:     c.httpConfirmedURL,
-		token:                c.token,
-		nodeID:               nodeID,
-		machineID:            c.machineID,
-		httpClient:           c.httpClient,
-		snapshotSlots:        c.snapshotSlots,
-		hostMonitoringParent: c,
+		baseURL:          c.baseURL,
+		httpConfirmedURL: c.httpConfirmedURL,
+		token:            c.token,
+		nodeID:           nodeID,
+		machineID:        c.machineID,
+		httpClient:       c.httpClient,
+		snapshotSlots:    c.snapshotSlots,
+		parent:           c,
+		shared:           c.policy(),
 	}
 }
 
-// ResetConfigETag clears the cached config ETag so the next GetConfig call
-// returns a full response instead of 304. Used by machine mode after a
-// pre-fetch to probe the transport type.
-func (c *Client) ResetConfigETag() {
-	c.etagMu.Lock()
-	defer c.etagMu.Unlock()
-	c.configETag = ""
-}
-
-// Handshake calls the new v2 API to get WS config + initial data in one shot.
-func (c *Client) Handshake() (*HandshakeResponse, error) {
-	return c.HandshakeContext(context.Background())
-}
+// HandshakeContext calls the v2 API to get WS config + negotiated capabilities.
 func (c *Client) HandshakeContext(ctx context.Context) (*HandshakeResponse, error) {
-	payload := map[string]interface{}{"device_handover": 1, "traffic_accounting": scopedTrafficVersion, "relay_firewall": 1, "access_policy": 1}
-	if runtime.GOOS == "linux" {
-		payload["wireguard_relay"] = 1
-	}
+	payload := map[string]interface{}{"traffic_accounting": scopedTrafficVersion}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -145,7 +148,6 @@ func (c *Client) HandshakeContext(ctx context.Context) (*HandshakeResponse, erro
 	if hs.Realtime.Version != 1 || !hs.Realtime.TrafficAck {
 		return nil, fmt.Errorf("分项计量需要面板确认每个流量批次")
 	}
-	c.scopedAccounting.Store(true)
 	if hs.WebSocket.Enabled {
 		ws, err := url.Parse(hs.WebSocket.WSURL)
 		if err != nil || ws.Hostname() == "" || ws.User != nil ||
@@ -154,24 +156,36 @@ func (c *Client) HandshakeContext(ctx context.Context) (*HandshakeResponse, erro
 			nlog.Core().Warn("面板返回的 WebSocket 地址无效，继续使用 HTTP 接口")
 		}
 	}
+
+	p := c.policy()
+	p.scopedAccounting.Store(true)
+	p.pullInterval.Store(int32(hs.Settings.PullInterval))
+	p.pushInterval.Store(int32(hs.Settings.PushInterval))
 	c.applyPrivacy(hs.Privacy)
-	c.applyHostMonitoring(hs.HostMonitoring)
-	c.realtime.enabled.Store(hs.Realtime.Version == 1 && hs.Realtime.TrafficAck)
-	c.blockLog.Store(hs.BlockLog.Version == 1)
+	p.realtimeEnabled.Store(hs.Realtime.Version == 1 && hs.Realtime.TrafficAck)
+	p.blockLog.Store(hs.BlockLog.Version == 1)
 	c.applyAgentLogPolicy(&hs.AgentLog)
-	c.deviceHandover.Store(hs.Realtime.DeviceHandover == 1)
-	c.deviceHandoverWS.Store(hs.Realtime.DeviceHandover == 1 && hs.Realtime.DeviceHandoverWS == 1)
-	c.handshakeAt.Store(time.Now().UnixNano())
+	p.deviceHandover.Store(hs.Realtime.DeviceHandover == 1)
+	p.deviceHandoverWS.Store(hs.Realtime.DeviceHandover == 1 && hs.Realtime.DeviceHandoverWS == 1)
+	p.handshakeAt.Store(time.Now().UnixNano())
 	c.notifyPolicyChanges()
 	return &hs, nil
 }
 
 func (c *Client) HandshakeReady() bool {
-	return c.handshakeAt.Load() > 0
+	return c.policy().handshakeAt.Load() > 0
+}
+
+func (c *Client) PullInterval() int {
+	return int(c.policy().pullInterval.Load())
+}
+
+func (c *Client) PushInterval() int {
+	return int(c.policy().pushInterval.Load())
 }
 
 func (c *Client) LastHandshakeAt() time.Time {
-	ns := c.handshakeAt.Load()
+	ns := c.policy().handshakeAt.Load()
 	if ns <= 0 {
 		return time.Time{}
 	}
@@ -182,29 +196,37 @@ func (c *Client) RealtimeConnected() bool {
 	return c.realtimeSocket() != nil
 }
 
+// WSConnected 返回共享长连接的实时在线状态，不受单节点 RPC 临时隔离窗口影响。
+func (c *Client) WSConnected() bool {
+	ws := c.webSocket()
+	return ws != nil && ws.IsConnected()
+}
+
 func (c *Client) HostMetricsEnabled() bool {
 	return c.hostMetricsEnabled.Load()
 }
 
 func (c *Client) SubscribePolicyChanges() (<-chan struct{}, func()) {
+	p := c.policy()
 	ch := make(chan struct{}, 1)
-	c.policyMu.Lock()
-	if c.policySubs == nil {
-		c.policySubs = make(map[chan struct{}]struct{})
+	p.policyMu.Lock()
+	if p.policySubs == nil {
+		p.policySubs = make(map[chan struct{}]struct{})
 	}
-	c.policySubs[ch] = struct{}{}
-	c.policyMu.Unlock()
+	p.policySubs[ch] = struct{}{}
+	p.policyMu.Unlock()
 	return ch, func() {
-		c.policyMu.Lock()
-		delete(c.policySubs, ch)
-		c.policyMu.Unlock()
+		p.policyMu.Lock()
+		delete(p.policySubs, ch)
+		p.policyMu.Unlock()
 	}
 }
 
 func (c *Client) notifyPolicyChanges() {
-	c.policyMu.Lock()
-	defer c.policyMu.Unlock()
-	for ch := range c.policySubs {
+	p := c.policy()
+	p.policyMu.Lock()
+	defer p.policyMu.Unlock()
+	for ch := range p.policySubs {
 		select {
 		case ch <- struct{}{}:
 		default:
@@ -212,52 +234,7 @@ func (c *Client) notifyPolicyChanges() {
 	}
 }
 
-// GetConfig fetches node configuration. Returns nil if not modified (304).
-func (c *Client) GetConfig() (*NodeConfig, error) {
-	return c.GetConfigContext(context.Background())
-}
-
-func (c *Client) GetConfigContext(ctx context.Context) (*NodeConfig, error) {
-	c.etagMu.Lock()
-	configETag := c.configETag
-	c.etagMu.Unlock()
-	resp, err := c.doRequestContext(ctx, "GET", "/api/v2/server/config", nil, configETag)
-	if err != nil {
-		return nil, fmt.Errorf("get config: %w", err)
-	}
-	defer drainAndClose(resp.Body)
-
-	if resp.StatusCode == http.StatusNotModified {
-		return nil, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, body)
-	}
-
-	var cfg NodeConfig
-	if err := json.NewDecoder(resp.Body).Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("decode config: %w", err)
-	}
-
-	// Basic validation
-	if cfg.Protocol == "" {
-		return nil, fmt.Errorf("invalid config: missing protocol")
-	}
-
-	if etag := resp.Header.Get("ETag"); etag != "" {
-		c.etagMu.Lock()
-		c.configETag = etag
-		c.etagMu.Unlock()
-	}
-	return &cfg, nil
-}
-
-// GetMachineNodes fetches the list of active nodes bound to this machine.
-func (c *Client) GetMachineNodes() (*MachineNodesResponse, error) {
-	return c.GetMachineNodesContext(context.Background())
-}
-
+// GetMachineNodesContext fetches the list of active nodes bound to this machine.
 func (c *Client) GetMachineNodesContext(ctx context.Context) (*MachineNodesResponse, error) {
 	resp, err := c.doRequestContext(ctx, "POST", "/api/v2/server/machine/nodes", nil, "")
 	if err != nil {
@@ -275,30 +252,7 @@ func (c *Client) GetMachineNodesContext(ctx context.Context) (*MachineNodesRespo
 		return nil, fmt.Errorf("decode machine nodes: %w", err)
 	}
 	c.applyPrivacy(out.Privacy)
-	c.applyHostMonitoring(out.HostMonitoring)
 	return &out, nil
-}
-
-// ReportMachineStatus sends machine-level load metrics to the panel.
-// netIn/netOut are bytes/sec; negative values mean "unavailable" (first sample).
-func (c *Client) ReportMachineStatus(cpu float64, mem, swap, disk [2]uint64, netIn, netOut float64) error {
-	return c.ReportMachineStatusContext(context.Background(), cpu, mem, swap, disk, netIn, netOut)
-}
-
-func (c *Client) ReportMachineStatusContext(ctx context.Context, cpu float64, mem, swap, disk [2]uint64, netIn, netOut float64) error {
-	if !c.HostMonitoringEnabled() {
-		return nil
-	}
-	payload := map[string]interface{}{
-		"cpu":  cpu,
-		"mem":  map[string]interface{}{"total": mem[0], "used": mem[1]},
-		"swap": map[string]interface{}{"total": swap[0], "used": swap[1]},
-		"disk": map[string]interface{}{"total": disk[0], "used": disk[1]},
-	}
-	if netIn >= 0 && netOut >= 0 {
-		payload["net"] = map[string]interface{}{"in_speed": netIn, "out_speed": netOut}
-	}
-	return c.postJSONContext(ctx, "/api/v2/server/machine/status", payload)
 }
 
 func (c *Client) setAuthHeaders(h http.Header) {
@@ -313,42 +267,12 @@ func (c *Client) setAuthHeaders(h http.Header) {
 	}
 }
 
-func (c *Client) postJSONContext(ctx context.Context, path string, payload map[string]interface{}) error {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("marshal: %w", err)
-	}
-
-	resp, err := c.doRequestContext(ctx, "POST", path, body, "")
-	if err != nil {
-		return fmt.Errorf("post %s: %w", path, err)
-	}
-	defer drainAndClose(resp.Body)
-
-	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("status %d: %s", resp.StatusCode, respBody)
-	}
-	// 成功次数已在 doRequest 中按响应状态计入，这里不再重复累加。
-	return nil
-}
-
-func (c *Client) doRequest(method, path string, body []byte, ifNoneMatch string) (*http.Response, error) {
-	return c.doRequestContext(context.Background(), method, path, body, ifNoneMatch)
-}
-
 func (c *Client) requestGzipEnabled() bool {
-	if c.requestGzip.Load() {
-		return true
-	}
-	return c.hostMonitoringParent != nil && c.hostMonitoringParent.requestGzip.Load()
+	return c.policy().requestGzip.Load()
 }
 
 func (c *Client) enableRequestGzip() {
-	c.requestGzip.Store(true)
-	if c.hostMonitoringParent != nil {
-		c.hostMonitoringParent.requestGzip.Store(true)
-	}
+	c.policy().requestGzip.Store(true)
 }
 
 func (c *Client) doRequestContext(ctx context.Context, method, path string, body []byte, ifNoneMatch string) (*http.Response, error) {

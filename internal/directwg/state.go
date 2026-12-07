@@ -18,7 +18,6 @@ import (
 
 // WG 没有 TCP 式断开通知，认证后的保活为来源续期；失联后回收名额。
 const sourceTTL = 90 * time.Second
-const globalTTL = 35 * time.Second
 
 type userState struct {
 	spec              model.UserSpec
@@ -41,8 +40,6 @@ type State struct {
 	byKey       map[string]int
 	byAddress   map[netip.Addr]int
 	totals      map[int][2]int64
-	global      map[int][]string
-	globalAt    time.Time
 	speed       func(string) *rate.Limiter
 	connLimiter model.ConnLimiter
 	deviceGate  *devicegate.Manager
@@ -175,13 +172,6 @@ func (s *State) admitLocked(key string, source netip.Addr, payload bool, now tim
 		for ip := range u.sources {
 			if k := deviceip.Normalize(ip); k != "" {
 				keys[k] = true
-			}
-		}
-		if now.Sub(s.globalAt) < globalTTL {
-			for _, ip := range s.global[u.spec.ID] {
-				if k := deviceip.Normalize(ip); k != "" {
-					keys[k] = true
-				}
 			}
 		}
 		if !keys[counted] && len(keys) >= u.spec.DeviceLimit {

@@ -4,9 +4,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/transport"
@@ -75,68 +73,25 @@ func TestLimitDispatcher_DeviceLimitCheck(t *testing.T) {
 	}
 }
 
-func TestLimitDispatcherUsesFreshGlobalDevices(t *testing.T) {
-	ld := newTestDispatcher()
-	email := userEmail(15)
-	ld.UpdateLimits(map[string]int{email: 15}, map[string]int{email: 2}, nil)
-	ld.UpdateGlobalDevices(map[int][]string{15: {"10.0.0.1", "8.8.8.8"}}, time.Now())
-	if ld.checkDeviceLimit(email, "1.1.1.1", true) {
-		t.Fatal("private global source must not occupy a slot")
-	}
-	ld.delConn(email, "1.1.1.1")
-	ld.UpdateGlobalDevices(map[int][]string{15: {"8.8.8.8", "9.9.9.9"}}, time.Now())
-	if !ld.checkDeviceLimit(email, "1.1.1.1", true) {
-		t.Fatal("new source should be rejected when global slots are full")
-	}
-	if ld.checkDeviceLimit(email, "10.0.0.1", true) {
-		t.Fatal("existing private source should remain allowed")
-	}
-	ld.delConn(email, "10.0.0.1")
-	ld.UpdateGlobalDevices(map[int][]string{15: {"8.8.8.8"}}, time.Now())
-	if ld.checkDeviceLimit(email, "1.1.1.1", true) {
-		t.Fatal("new source should be allowed after a slot is released")
-	}
-	ld.delConn(email, "1.1.1.1")
-	ld.UpdateGlobalDevices(map[int][]string{15: {"10.0.0.1", "8.8.8.8"}}, time.Now().Add(-3*time.Minute))
-	if ld.checkDeviceLimit(email, "1.1.1.1", true) {
-		t.Fatal("stale global snapshot should fall back to local state")
-	}
-	ld.delConn(email, "1.1.1.1")
-}
-
 func TestLimitDispatcherPrivateRelaySourceDoesNotUseDeviceSlot(t *testing.T) {
 	ld := newTestDispatcher()
 	email := userEmail(15)
 	ld.UpdateLimits(map[string]int{email: 15}, map[string]int{email: 1}, nil)
-	ld.UpdateGlobalDevices(map[int][]string{15: {"8.8.8.8"}}, time.Now())
+	if ld.checkDeviceLimit(email, "8.8.8.8", true) {
+		t.Fatal("首个公网来源应放行")
+	}
 	if ld.checkDeviceLimit(email, "10.0.0.2", true) {
 		t.Fatal("内网出口不应被设备上限拒绝")
 	}
 	ld.delConn(email, "10.0.0.2")
-	ips, _ := ld.GetConnectionState()
-	if len(ips) != 0 {
-		t.Fatalf("内网出口不应上报为设备: %v", ips)
-	}
 	if !ld.checkDeviceLimit(email, "1.1.1.1", true) {
 		t.Fatal("不同公网来源仍应受上限约束")
 	}
-}
-
-func TestXrayForwardsAndClearsGlobalDevices(t *testing.T) {
-	x := New(config.KernelConfig{Type: "xray"})
-	ld := newTestDispatcher()
-	email := userEmail(15)
-	ld.UpdateLimits(map[string]int{email: 15}, map[string]int{email: 1}, nil)
-	x.limitDispatcher = ld
-	x.UpdateGlobalDevices(map[int][]string{15: {"8.8.8.8"}})
-	if !ld.checkDeviceLimit(email, "1.1.1.1", true) {
-		t.Fatal("global state was not forwarded")
+	ld.delConn(email, "8.8.8.8")
+	ips, _ := ld.GetConnectionState()
+	if len(ips) != 0 {
+		t.Fatalf("连接关闭后不应残留来源: %v", ips)
 	}
-	x.ClearGlobalDevices()
-	if ld.checkDeviceLimit(email, "1.1.1.1", true) {
-		t.Fatal("disconnected panel state should not keep rejecting new sources")
-	}
-	ld.delConn(email, "1.1.1.1")
 }
 
 func TestLimitDispatcherCountsUDPSources(t *testing.T) {
@@ -244,10 +199,9 @@ func TestLimitDispatcher_ResetConns(t *testing.T) {
 
 	ld.ResetConns()
 
-	ld.userIPs.Range(func(_, _ interface{}) bool {
+	if alive, _ := ld.GetConnectionState(); len(alive) != 0 {
 		t.Error("重置后不应残留用户设备记录")
-		return false
-	})
+	}
 
 	if ld.connCount.Load() != 0 {
 		t.Error("connCount should be 0 after reset")
@@ -269,13 +223,11 @@ func TestLimitDispatcher_UnlimitedUserTracking(t *testing.T) {
 		}
 	}
 
-	v, ok := ld.userIPs.Load(email)
-	if !ok {
+	ips := ld.sessions.UserAliveIPs(1)
+	if len(ips) == 0 {
 		t.Fatal("不限设备的用户也应保留连接记录")
 	}
-	ic := v.(*ipCounter)
-	ips := ic.aliveIPs()
-	if len(ips) != 10 || ic.connectionCount() != 100 {
+	if len(ips) != 10 || ld.sessions.UserActiveCount(1) != 100 {
 		t.Error("不限设备时来源去重或连接条数错误")
 	}
 }
@@ -413,7 +365,7 @@ func TestLimitDispatcher_ConnGateRejectsOverRate(t *testing.T) {
 	if !reject || kind != model.ConnLimitKindRate {
 		t.Fatalf("速率超限应被拒，实际 reject=%v kind=%q", reject, kind)
 	}
-	if got := ld.userConnCounter(1).Load(); got != 0 {
+	if got := ld.sessions.UserActiveCount(1); got != 0 {
 		t.Fatalf("速率拒绝后仍占用 %d 个名额", got)
 	}
 }
@@ -447,10 +399,6 @@ func TestLimitDispatcherIPv6SamePrefixUsesOneDeviceSlot(t *testing.T) {
 	if !ld.checkDeviceLimit(email, "2400:cb00:1:3::1", true) {
 		t.Fatal("其他网段的地址仍应占用新名额")
 	}
-	ld.UpdateGlobalDevices(map[int][]string{1: {"2400:cb00:9:9::"}}, time.Now())
 	ld.delConn(email, "2400:cb00:1:2::10")
 	ld.delConn(email, "2400:cb00:1:2::abcd")
-	if ld.checkDeviceLimit(email, "2400:cb00:9:9::77", true) {
-		t.Fatal("其他节点已登记的网段应视为已在线设备")
-	}
 }

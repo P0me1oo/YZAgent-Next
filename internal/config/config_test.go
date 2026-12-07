@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -17,7 +18,7 @@ func writeTemp(t *testing.T, content string) string {
 	return path
 }
 
-func TestLoad_ValidConfig(t *testing.T) {
+func TestLoadRoot_ValidConfig(t *testing.T) {
 	path := writeTemp(t, `
 panel:
   url: "https://panel.example.com"
@@ -30,10 +31,21 @@ kernel:
 log:
   level: debug
 `)
-	cfg, err := Load(path)
+	root, err := LoadRoot(path)
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatalf("LoadRoot: %v", err)
 	}
+	instances, err := root.NormalizeInstances()
+	if err != nil {
+		t.Fatalf("NormalizeInstances: %v", err)
+	}
+	if err := ValidateStartupLayout(instances); err != nil {
+		t.Fatalf("ValidateStartupLayout: %v", err)
+	}
+	if len(instances) != 1 {
+		t.Fatalf("instances: got %d, want 1", len(instances))
+	}
+	cfg := instances[0]
 	if cfg.Panel.URL != "https://panel.example.com" {
 		t.Errorf("url: got %q", cfg.Panel.URL)
 	}
@@ -41,7 +53,7 @@ log:
 		t.Errorf("token: got %q", cfg.Machine.Token)
 	}
 	if cfg.Machine.MachineID != 5 {
-		t.Errorf("node_id: got %d", cfg.Machine.MachineID)
+		t.Errorf("machine_id: got %d", cfg.Machine.MachineID)
 	}
 	if cfg.Kernel.Type != "singbox" {
 		t.Errorf("kernel.type: got %q", cfg.Kernel.Type)
@@ -51,7 +63,7 @@ log:
 	}
 }
 
-func TestLoad_Defaults(t *testing.T) {
+func TestLoadRoot_Defaults(t *testing.T) {
 	path := writeTemp(t, `
 panel:
   url: "https://panel.example.com"
@@ -59,14 +71,21 @@ machine:
   token: "tok"
   machine_id: 1
 `)
-	cfg, err := Load(path)
+	root, err := LoadRoot(path)
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatalf("LoadRoot: %v", err)
 	}
+	instances, err := root.NormalizeInstances()
+	if err != nil {
+		t.Fatalf("NormalizeInstances: %v", err)
+	}
+	if err := ValidateStartupLayout(instances); err != nil {
+		t.Fatalf("ValidateStartupLayout: %v", err)
+	}
+	cfg := instances[0]
 	if cfg.Kernel.Type != "xray" {
 		t.Errorf("default kernel.type: got %q, want xray", cfg.Kernel.Type)
 	}
-	// config_dir should default to the directory containing the config file.
 	expectedDir := filepath.Dir(path)
 	if cfg.Kernel.ConfigDir != expectedDir {
 		t.Errorf("default config_dir: got %q, want %q", cfg.Kernel.ConfigDir, expectedDir)
@@ -89,96 +108,62 @@ machine:
 	}
 }
 
-func TestLoad_MissingURL(t *testing.T) {
-	path := writeTemp(t, `
-panel:
-machine:
-  token: "tok"
-  machine_id: 1
-`)
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("expected error for missing url")
+func TestLoadRoot_ValidationErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "missing_url",
+			yaml: "panel:\nmachine:\n  token: tok\n  machine_id: 1\n",
+		},
+		{
+			name: "missing_token",
+			yaml: "panel:\n  url: https://example.com\nmachine:\n  machine_id: 1\n",
+		},
+		{
+			name: "zero_machine_id",
+			yaml: "panel:\n  url: https://example.com\nmachine:\n  token: tok\n  machine_id: 0\n",
+		},
+		{
+			name: "negative_machine_id",
+			yaml: "panel:\n  url: https://example.com\nmachine:\n  token: tok\n  machine_id: -1\n",
+		},
+		{
+			name: "invalid_kernel_type",
+			yaml: "panel:\n  url: https://example.com\nmachine:\n  token: tok\n  machine_id: 1\nkernel:\n  type: invalid\n",
+		},
+		{
+			name: "invalid_yaml",
+			yaml: "{{{{invalid yaml}}}",
+		},
+		{
+			name: "node_only_panel_credentials",
+			yaml: "panel:\n  url: https://panel.example.test\n  token: fixture\n  node_id: 1\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeTemp(t, tc.yaml)
+			root, err := LoadRoot(path)
+			if err == nil {
+				var instances []*Config
+				instances, err = root.NormalizeInstances()
+				if err == nil {
+					err = ValidateStartupLayout(instances)
+				}
+			}
+			if err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+	if _, err := LoadRoot("/nonexistent/path/config.yaml"); err == nil {
+		t.Fatal("expected error for missing file without env")
 	}
 }
 
-func TestLoad_MissingToken(t *testing.T) {
-	path := writeTemp(t, `
-panel:
-  url: "https://example.com"
-machine:
-  machine_id: 1
-`)
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("expected error for missing token")
-	}
-}
-
-func TestLoad_InvalidNodeID(t *testing.T) {
-	path := writeTemp(t, `
-panel:
-  url: "https://example.com"
-machine:
-  token: "tok"
-  machine_id: 0
-`)
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("expected error for node_id=0")
-	}
-}
-
-func TestLoad_NegativeNodeID(t *testing.T) {
-	path := writeTemp(t, `
-panel:
-  url: "https://example.com"
-machine:
-  token: "tok"
-  machine_id: -1
-`)
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("expected error for negative node_id")
-	}
-}
-
-func TestLoad_InvalidKernelType(t *testing.T) {
-	path := writeTemp(t, `
-panel:
-  url: "https://example.com"
-machine:
-  token: "tok"
-  machine_id: 1
-kernel:
-  type: "invalid"
-`)
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("expected error for invalid kernel type")
-	}
-}
-
-func TestLoad_XrayKernel(t *testing.T) {
-	path := writeTemp(t, `
-panel:
-  url: "https://example.com"
-machine:
-  token: "tok"
-  machine_id: 1
-kernel:
-  type: xray
-`)
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.Kernel.Type != "xray" {
-		t.Errorf("kernel.type: got %q, want xray", cfg.Kernel.Type)
-	}
-}
-
-func TestLoad_AutoTLS_NoDomain(t *testing.T) {
+func TestLoadRoot_CustomCertAndIntervals(t *testing.T) {
 	path := writeTemp(t, `
 panel:
   url: "https://example.com"
@@ -186,100 +171,38 @@ machine:
   token: "tok"
   machine_id: 1
 cert:
-  auto_tls: true
-`)
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("expected error for auto_tls without domain")
-	}
-}
-
-func TestLoad_AutoTLS_WithDomain(t *testing.T) {
-	path := writeTemp(t, `
-panel:
-  url: "https://example.com"
-machine:
-  token: "tok"
-  machine_id: 1
-cert:
-  auto_tls: true
+  cert_mode: "file"
   domain: "node.example.com"
-  email: "admin@example.com"
-`)
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if !cfg.Cert.AutoTLS {
-		t.Error("auto_tls should be true")
-	}
-	if cfg.Cert.Domain != "node.example.com" {
-		t.Errorf("domain: got %q", cfg.Cert.Domain)
-	}
-}
-
-func TestLoad_FileNotFound(t *testing.T) {
-	_, err := Load("/nonexistent/path/config.yaml")
-	if err == nil {
-		t.Fatal("expected error for missing file")
-	}
-}
-
-func TestLoad_InvalidYAML(t *testing.T) {
-	path := writeTemp(t, "{{{{invalid yaml}}}")
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("expected error for invalid YAML")
-	}
-}
-
-func TestLoad_CustomCert(t *testing.T) {
-	path := writeTemp(t, `
-panel:
-  url: "https://example.com"
-machine:
-  token: "tok"
-  machine_id: 1
-cert:
   cert_file: "/custom/cert.pem"
   key_file: "/custom/key.pem"
-`)
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.Cert.CertFile != "/custom/cert.pem" {
-		t.Errorf("cert_file: got %q", cfg.Cert.CertFile)
-	}
-	if cfg.Cert.KeyFile != "/custom/key.pem" {
-		t.Errorf("key_file: got %q", cfg.Cert.KeyFile)
-	}
-}
-
-func TestLoad_CustomIntervals(t *testing.T) {
-	path := writeTemp(t, `
-panel:
-  url: "https://example.com"
-machine:
-  token: "tok"
-  machine_id: 1
 node:
   push_interval: 30
   pull_interval: 60
 `)
-	cfg, err := Load(path)
+	root, err := LoadRoot(path)
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatalf("LoadRoot: %v", err)
 	}
-	if cfg.Node.PushInterval != 30 {
-		t.Errorf("push_interval: got %d", cfg.Node.PushInterval)
+	instances, err := root.NormalizeInstances()
+	if err != nil {
+		t.Fatalf("NormalizeInstances: %v", err)
 	}
-	if cfg.Node.PullInterval != 60 {
-		t.Errorf("pull_interval: got %d", cfg.Node.PullInterval)
+	if err := ValidateStartupLayout(instances); err != nil {
+		t.Fatalf("ValidateStartupLayout: %v", err)
+	}
+	cfg := instances[0]
+	if cfg.Cert.CertMode != "file" || cfg.Cert.Domain != "node.example.com" {
+		t.Errorf("cert mode/domain: got %q / %q", cfg.Cert.CertMode, cfg.Cert.Domain)
+	}
+	if cfg.Cert.CertFile != "/custom/cert.pem" || cfg.Cert.KeyFile != "/custom/key.pem" {
+		t.Errorf("cert/key file: got %q / %q", cfg.Cert.CertFile, cfg.Cert.KeyFile)
+	}
+	if cfg.Node.PushInterval != 30 || cfg.Node.PullInterval != 60 {
+		t.Errorf("intervals: got %d / %d", cfg.Node.PushInterval, cfg.Node.PullInterval)
 	}
 }
 
-func TestLoad_StandaloneConfig(t *testing.T) {
+func TestLoadRoot_StandaloneConfig(t *testing.T) {
 	path := writeTemp(t, `
 standalone:
   enabled: true
@@ -298,51 +221,6 @@ kernel:
 cert:
   cert_mode: none
 `)
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if !cfg.IsStandalone() {
-		t.Fatal("expected standalone mode to be enabled")
-	}
-	if cfg.Standalone.Node.Protocol != "vless" {
-		t.Errorf("standalone.node.protocol: got %q", cfg.Standalone.Node.Protocol)
-	}
-	if cfg.Standalone.Node.ServerPort != 8443 {
-		t.Errorf("standalone.node.server_port: got %d", cfg.Standalone.Node.ServerPort)
-	}
-	if len(cfg.Standalone.Users) != 1 {
-		t.Fatalf("standalone.users: got %d", len(cfg.Standalone.Users))
-	}
-	if cfg.Standalone.Users[0].UUID != "11111111-1111-1111-1111-111111111111" {
-		t.Errorf("standalone.users[0].uuid: got %q", cfg.Standalone.Users[0].UUID)
-	}
-}
-
-func TestLoad_StandaloneRequiresUsers(t *testing.T) {
-	path := writeTemp(t, `
-standalone:
-  enabled: true
-  node:
-    protocol: "trojan"
-    server_port: 443
-kernel:
-  type: singbox
-`)
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("expected error for standalone mode without users")
-	}
-}
-
-func TestLoadRoot_LegacyConfigNormalizesToSingleInstance(t *testing.T) {
-	path := writeTemp(t, `
-panel:
-  url: "https://panel.example.com"
-machine:
-  token: "tok"
-  machine_id: 1
-`)
 	root, err := LoadRoot(path)
 	if err != nil {
 		t.Fatalf("LoadRoot: %v", err)
@@ -351,18 +229,52 @@ machine:
 	if err != nil {
 		t.Fatalf("NormalizeInstances: %v", err)
 	}
-	if len(instances) != 1 {
-		t.Fatalf("instances: got %d, want 1", len(instances))
+	if err := ValidateStartupLayout(instances); err != nil {
+		t.Fatalf("ValidateStartupLayout: %v", err)
 	}
-	if instances[0].Panel.URL != "https://panel.example.com" {
-		t.Errorf("instance url: got %q", instances[0].Panel.URL)
+	cfg := instances[0]
+	if !cfg.IsStandalone() {
+		t.Fatal("expected standalone mode to be enabled")
 	}
-	if instances[0].InstanceID == "" {
-		t.Fatal("expected auto instance id")
+	if cfg.Standalone.Node.Protocol != "vless" || cfg.Standalone.Node.ServerPort != 8443 {
+		t.Errorf("standalone node: got %+v", cfg.Standalone.Node)
+	}
+	if len(cfg.Standalone.Users) != 1 || cfg.Standalone.Users[0].UUID != "11111111-1111-1111-1111-111111111111" {
+		t.Fatalf("standalone users: got %+v", cfg.Standalone.Users)
+	}
+
+	missingUsers := writeTemp(t, `
+standalone:
+  enabled: true
+  node:
+    protocol: "trojan"
+    server_port: 443
+kernel:
+  type: singbox
+`)
+	if _, err := LoadRoot(missingUsers); err == nil {
+		t.Fatal("expected error for standalone mode without users")
+	}
+
+	untrustedProxy := writeTemp(t, `
+standalone:
+  enabled: true
+  node:
+    protocol: "trojan"
+    server_port: 443
+    accept_proxy_protocol: true
+  users:
+    - id: 1
+      uuid: "11111111-1111-1111-1111-111111111111"
+kernel:
+  type: singbox
+`)
+	if _, err := LoadRoot(untrustedProxy); err == nil {
+		t.Fatal("expected error for standalone accept_proxy_protocol without trusted_proxy_ips")
 	}
 }
 
-func TestLoadRoot_InstancesConfig(t *testing.T) {
+func TestLoadRoot_TopLevelAndMultiInstances(t *testing.T) {
 	path := writeTemp(t, `
 instances:
   - panel:
@@ -390,14 +302,14 @@ instances:
 	if err != nil {
 		t.Fatalf("NormalizeInstances: %v", err)
 	}
+	if err := ValidateStartupLayout(instances); err != nil {
+		t.Fatalf("ValidateStartupLayout: %v", err)
+	}
 	if len(instances) != 2 {
 		t.Fatalf("instances: got %d, want 2", len(instances))
 	}
-	if instances[0].Machine.Token != "token-a" {
-		t.Errorf("panel a token: got %q", instances[0].Machine.Token)
-	}
-	if instances[1].Machine == nil || instances[1].Machine.Token != "token-b" {
-		t.Fatalf("machine token: got %+v", instances[1].Machine)
+	if instances[0].Machine.Token != "token-a" || instances[1].Machine.Token != "token-b" {
+		t.Fatalf("unexpected machine tokens: %q / %q", instances[0].Machine.Token, instances[1].Machine.Token)
 	}
 	if instances[0].InstanceID == instances[1].InstanceID {
 		t.Fatal("expected unique instance ids")
@@ -405,8 +317,11 @@ instances:
 }
 
 func TestConfig_AutoInstanceIDStable(t *testing.T) {
-	cfg := &Config{Panel: PanelConfig{URL: "https://Panel.Example.com/", NodeID: 1, Token: "tok"}}
-	cfg.setDefaultsFrom("/etc/xboard-node")
+	cfg := &Config{
+		Panel:   PanelConfig{URL: "https://Panel.Example.com/"},
+		Machine: &MachineConfig{MachineID: 1, Token: "tok"},
+	}
+	cfg.setDefaultsFrom("/etc/yz-agent")
 	id1, err := cfg.AutoInstanceID()
 	if err != nil {
 		t.Fatalf("AutoInstanceID: %v", err)
@@ -420,7 +335,7 @@ func TestConfig_AutoInstanceIDStable(t *testing.T) {
 	}
 }
 
-func TestLoadRoot_InheritanceFromTopLevel(t *testing.T) {
+func TestLoadRoot_InheritanceAndInstanceOrder(t *testing.T) {
 	path := writeTemp(t, `
 log:
   level: "debug"
@@ -449,43 +364,24 @@ instances:
 	if err != nil {
 		t.Fatalf("LoadRoot: %v", err)
 	}
-	if len(root.Instances) != 2 {
-		t.Fatalf("instances: got %d, want 2", len(root.Instances))
+	instances, err := root.NormalizeInstances()
+	if err != nil {
+		t.Fatalf("NormalizeInstances: %v", err)
 	}
-	// Instance 0: inherits everything from top-level.
-	inst0 := root.Instances[0]
-	if inst0.Log.Level != "debug" {
-		t.Errorf("inst0 log.level: got %q, want %q", inst0.Log.Level, "debug")
+	if err := ValidateStartupLayout(instances); err != nil {
+		t.Fatalf("ValidateStartupLayout: %v", err)
 	}
-	if inst0.Log.Output != "stderr" {
-		t.Errorf("inst0 log.output: got %q, want %q", inst0.Log.Output, "stderr")
+	inst0, inst1 := instances[0], instances[1]
+	if inst0.Log.Level != "debug" || inst0.Log.Output != "stderr" || inst0.Kernel.Type != "xray" || inst0.Kernel.LogLevel != "error" {
+		t.Fatalf("inst0 inheritance mismatch: %+v", inst0)
 	}
-	if inst0.Kernel.Type != "xray" {
-		t.Errorf("inst0 kernel.type: got %q, want %q", inst0.Kernel.Type, "xray")
+	if inst0.Node.PushInterval != 42 || inst0.Node.PullInterval != 99 {
+		t.Fatalf("inst0 interval mismatch: %+v", inst0.Node)
 	}
-	if inst0.Kernel.LogLevel != "error" {
-		t.Errorf("inst0 kernel.log_level: got %q, want %q", inst0.Kernel.LogLevel, "error")
+	if inst1.Log.Level != "warn" || inst1.Log.Output != "stderr" {
+		t.Fatalf("inst1 log override mismatch: %+v", inst1.Log)
 	}
-	if inst0.Node.PushInterval != 42 {
-		t.Errorf("inst0 push_interval: got %d, want 42", inst0.Node.PushInterval)
-	}
-	if inst0.Node.PullInterval != 99 {
-		t.Errorf("inst0 pull_interval: got %d, want 99", inst0.Node.PullInterval)
-	}
-	// Instance 1: overrides log.level, inherits the rest.
-	inst1 := root.Instances[1]
-	if inst1.Log.Level != "warn" {
-		t.Errorf("inst1 log.level: got %q, want %q", inst1.Log.Level, "warn")
-	}
-	if inst1.Log.Output != "stderr" {
-		t.Errorf("inst1 log.output: got %q, want %q", inst1.Log.Output, "stderr")
-	}
-	if inst1.Kernel.Type != "xray" {
-		t.Errorf("inst1 kernel.type: got %q, want %q", inst1.Kernel.Type, "xray")
-	}
-}
 
-func TestLoadRoot_InstanceOrderDoesNotAffectConfigDir(t *testing.T) {
 	yamlTmpl := func(first, second int) string {
 		return fmt.Sprintf(`
 instances:
@@ -501,121 +397,40 @@ instances:
       machine_id: %d
 `, first, second)
 	}
-
-	path1 := writeTemp(t, yamlTmpl(1, 2))
-	path2 := writeTemp(t, yamlTmpl(2, 1))
-	root1, err := LoadRoot(path1)
+	root1, err := LoadRoot(writeTemp(t, yamlTmpl(1, 2)))
 	if err != nil {
-		t.Fatalf("LoadRoot order1: %v", err)
+		t.Fatal(err)
 	}
-	root2, err := LoadRoot(path2)
+	insts1, err := root1.NormalizeInstances()
 	if err != nil {
-		t.Fatalf("LoadRoot order2: %v", err)
+		t.Fatal(err)
 	}
-
-	// Collect the config_dir suffix (relative to base) by InstanceID.
-	suffix := func(instances []Config) map[string]string {
-		m := map[string]string{}
-		for _, inst := range instances {
-			// The config_dir ends with .../{instanceID}, extract last component.
-			m[inst.InstanceID] = filepath.Base(inst.Kernel.ConfigDir)
-		}
-		return m
+	if err := ValidateStartupLayout(insts1); err != nil {
+		t.Fatal(err)
 	}
-	dirs1 := suffix(root1.Instances)
-	dirs2 := suffix(root2.Instances)
-
-	for id, s1 := range dirs1 {
-		s2, ok := dirs2[id]
-		if !ok {
-			t.Fatalf("instance %q missing in reversed order", id)
-		}
-		if s1 != s2 {
-			t.Errorf("instance %q config_dir suffix differs: %q vs %q", id, s1, s2)
+	root2, err := LoadRoot(writeTemp(t, yamlTmpl(2, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	insts2, err := root2.NormalizeInstances()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateStartupLayout(insts2); err != nil {
+		t.Fatal(err)
+	}
+	dirs := map[string]string{}
+	for _, inst := range insts1 {
+		dirs[inst.InstanceID] = filepath.Base(inst.Kernel.ConfigDir)
+	}
+	for _, inst := range insts2 {
+		if dirs[inst.InstanceID] != filepath.Base(inst.Kernel.ConfigDir) {
+			t.Fatalf("instance %q config_dir suffix changed on reorder", inst.InstanceID)
 		}
 	}
 }
 
-func TestInheritFrom_AutoTLSNotForcedWhenChildHasCertMode(t *testing.T) {
-	parent := &Config{Cert: CertConfig{AutoTLS: true, Domain: "example.com"}}
-	child := &Config{Cert: CertConfig{CertMode: "file", CertFile: "/etc/cert.pem"}}
-	child.inheritFrom(parent)
-	if child.Cert.AutoTLS {
-		t.Error("auto_tls should NOT be inherited when child has explicit cert_mode")
-	}
-	if child.Cert.Domain != "example.com" {
-		t.Errorf("domain: got %q, want %q", child.Cert.Domain, "example.com")
-	}
-}
-
-func TestInheritFrom_AutoTLSInheritedWhenChildHasNoCertConfig(t *testing.T) {
-	parent := &Config{Cert: CertConfig{AutoTLS: true, Domain: "example.com"}}
-	child := &Config{}
-	child.inheritFrom(parent)
-	if !child.Cert.AutoTLS {
-		t.Error("auto_tls should be inherited when child has no cert config")
-	}
-}
-
-func TestLoad_RealityMinClientVerDefault(t *testing.T) {
-	path := writeTemp(t, `
-panel:
-  url: "https://panel.example.com"
-machine:
-  token: "secret-token"
-  machine_id: 1
-kernel:
-  type: xray
-`)
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.Kernel.RealityMinClientVer != DefaultRealityMinClientVer {
-		t.Errorf("reality_min_client_ver: got %q, want %q", cfg.Kernel.RealityMinClientVer, DefaultRealityMinClientVer)
-	}
-	if got := cfg.Kernel.RealityMinClientVersion(); got != DefaultRealityMinClientVer {
-		t.Errorf("RealityMinClientVersion(): got %q, want %q", got, DefaultRealityMinClientVer)
-	}
-}
-
-func TestLoad_RealityMinClientVerOverride(t *testing.T) {
-	path := writeTemp(t, `
-panel:
-  url: "https://panel.example.com"
-machine:
-  token: "secret-token"
-  machine_id: 1
-kernel:
-  type: xray
-  reality_min_client_ver: "26.3.27"
-`)
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if got := cfg.Kernel.RealityMinClientVersion(); got != "26.3.27" {
-		t.Errorf("RealityMinClientVersion(): got %q, want %q", got, "26.3.27")
-	}
-}
-
-func TestLoad_RealityMinClientVerInvalid(t *testing.T) {
-	path := writeTemp(t, `
-panel:
-  url: "https://panel.example.com"
-machine:
-  token: "secret-token"
-  machine_id: 1
-kernel:
-  type: xray
-  reality_min_client_ver: "1.2"
-`)
-	if _, err := Load(path); err == nil {
-		t.Fatal("Load should reject a two-segment reality_min_client_ver")
-	}
-}
-
-func TestValidateRealityMinClientVer(t *testing.T) {
+func TestRealityMinClientVerAndTimeSync(t *testing.T) {
 	valid := []string{"0.0.0", "1.8.4", "26.3.27", "255.255.255"}
 	for _, v := range valid {
 		if err := ValidateRealityMinClientVer(v); err != nil {
@@ -628,113 +443,33 @@ func TestValidateRealityMinClientVer(t *testing.T) {
 			t.Errorf("ValidateRealityMinClientVer(%q) = nil, want error", v)
 		}
 	}
-}
 
-func TestRealityMinClientVersion_FallbackForUnvalidatedConfig(t *testing.T) {
-	// Configs built in code never pass through Load; the resolver must still
-	// produce a usable value instead of leaking a malformed one into xray.
-	cases := map[string]string{
-		"":        DefaultRealityMinClientVer,
-		"   ":     DefaultRealityMinClientVer,
-		"broken":  DefaultRealityMinClientVer,
-		"1.2.3.4": DefaultRealityMinClientVer,
-		" 1.8.4 ": "1.8.4",
-		"26.3.27": "26.3.27",
-	}
-	for in, want := range cases {
-		k := KernelConfig{RealityMinClientVer: in}
-		if got := k.RealityMinClientVersion(); got != want {
-			t.Errorf("RealityMinClientVersion(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-func TestInheritFrom_RealityMinClientVer(t *testing.T) {
-	parent := &Config{Kernel: KernelConfig{RealityMinClientVer: "1.8.4"}}
-	child := &Config{}
-	child.inheritFrom(parent)
-	if child.Kernel.RealityMinClientVer != "1.8.4" {
-		t.Errorf("inherited value: got %q, want %q", child.Kernel.RealityMinClientVer, "1.8.4")
-	}
-
-	explicit := &Config{Kernel: KernelConfig{RealityMinClientVer: "0.0.0"}}
-	explicit.inheritFrom(parent)
-	if explicit.Kernel.RealityMinClientVer != "0.0.0" {
-		t.Errorf("explicit value overwritten: got %q", explicit.Kernel.RealityMinClientVer)
-	}
-}
-
-func TestLoad_TimeSyncDefaults(t *testing.T) {
-	path := writeTemp(t, `
+	root, err := LoadRoot(writeTemp(t, `
 panel:
   url: "https://panel.example.com"
 machine:
   token: "secret-token"
   machine_id: 1
-`)
-	cfg, err := Load(path)
+kernel:
+  type: xray
+  reality_min_client_ver: "26.3.27"
+`))
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
 	}
-	if !cfg.TimeSync.IsEnabled() {
-		t.Fatal("time_sync.enabled = false, want default true")
-	}
-	if cfg.TimeSync.Interval != DefaultTimeSyncInterval || cfg.TimeSync.Timeout != DefaultTimeSyncTimeout {
-		t.Fatalf("time_sync interval/timeout = %d/%d", cfg.TimeSync.Interval, cfg.TimeSync.Timeout)
-	}
-	if cfg.TimeSync.WarnOffset != DefaultTimeSyncWarnOffset ||
-		cfg.TimeSync.ErrorOffset != DefaultTimeSyncErrorOffset ||
-		cfg.TimeSync.CriticalOffset != DefaultTimeSyncCriticalOffset {
-		t.Fatalf("time_sync thresholds = %d/%d/%d",
-			cfg.TimeSync.WarnOffset,
-			cfg.TimeSync.ErrorOffset,
-			cfg.TimeSync.CriticalOffset,
-		)
-	}
-	if len(cfg.TimeSync.Servers) != len(DefaultTimeSyncServers) {
-		t.Fatalf("time_sync servers = %v", cfg.TimeSync.Servers)
-	}
-}
-
-func TestLoadRoot_TimeSyncInheritance(t *testing.T) {
-	path := writeTemp(t, `
-time_sync:
-  enabled: false
-  servers:
-    - ntp.example.com
-  interval: 120
-  timeout: 4
-  warn_offset: 6
-  error_offset: 16
-  critical_offset: 26
-instances:
-  - panel:
-      url: "https://panel.example.com"
-    machine:
-      token: "tok-a"
-      machine_id: 1
-  - panel:
-      url: "https://panel.example.com"
-    machine:
-      token: "tok-b"
-      machine_id: 2
-`)
-	root, err := LoadRoot(path)
+	instances, err := root.NormalizeInstances()
 	if err != nil {
-		t.Fatalf("LoadRoot: %v", err)
+		t.Fatal(err)
 	}
-	for i, instance := range root.Instances {
-		if instance.TimeSync.IsEnabled() {
-			t.Fatalf("instances[%d] time sync should be disabled", i)
-		}
-		if instance.TimeSync.Interval != 120 || instance.TimeSync.Servers[0] != "ntp.example.com" {
-			t.Fatalf("instances[%d] time sync = %+v", i, instance.TimeSync)
-		}
+	if err := ValidateStartupLayout(instances); err != nil {
+		t.Fatal(err)
 	}
-}
+	cfg := instances[0]
+	if cfg.Kernel.RealityMinClientVersion() != "26.3.27" || !cfg.TimeSync.IsEnabled() {
+		t.Fatalf("unexpected reality/timesync: %+v / %+v", cfg.Kernel, cfg.TimeSync)
+	}
 
-func TestLoad_TimeSyncRejectsInvalidThresholdOrder(t *testing.T) {
-	path := writeTemp(t, `
+	if _, err := LoadRoot(writeTemp(t, `
 panel:
   url: "https://panel.example.com"
 machine:
@@ -744,13 +479,10 @@ time_sync:
   warn_offset: 20
   error_offset: 10
   critical_offset: 25
-`)
-	if _, err := Load(path); err == nil {
-		t.Fatal("Load() error = nil, want invalid threshold order")
+`)); err == nil {
+		t.Fatal("expected invalid time_sync threshold error")
 	}
-}
 
-func TestValidateStartupLayoutRejectsDifferentTimeSync(t *testing.T) {
 	enabled := true
 	a := &Config{
 		InstanceID: "a",
@@ -772,9 +504,77 @@ func TestValidateStartupLayoutRejectsDifferentTimeSync(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsNodeOnlyPanelCredentials(t *testing.T) {
-	path := writeTemp(t, "panel:\n  url: https://panel.example.test\n  token: fixture\n  node_id: 1\n")
+func TestEveryIntervalRejectsNegativeAndOverflowValues(t *testing.T) {
+	for _, section := range []string{"node", "ws"} {
+		var fields reflect.Type
+		if section == "node" {
+			fields = reflect.TypeOf(NodeConfig{})
+		} else {
+			fields = reflect.TypeOf(WSConfig{})
+		}
+		for index := 0; index < fields.NumField(); index++ {
+			field := fields.Field(index)
+			t.Run(section+"."+field.Name, func(t *testing.T) {
+				for _, invalid := range []int64{-1, 1 << 62} {
+					node, ws := NodeConfig{}, WSConfig{}
+					if section == "node" {
+						reflect.ValueOf(&node).Elem().Field(index).SetInt(invalid)
+					} else {
+						reflect.ValueOf(&ws).Elem().Field(index).SetInt(invalid)
+					}
+					if err := ValidateIntervals(node, ws); err == nil {
+						t.Fatalf("%s 允许 %d", field.Name, invalid)
+					}
+				}
+			})
+		}
+	}
+	if err := ValidateIntervals(NodeConfig{}, WSConfig{}); err != nil {
+		t.Fatal("零值未保留默认语义")
+	}
+	if err := ValidateIntervals(NodeConfig{TrackInterval: 86400}, WSConfig{HandshakeTimeout: 300, BackoffInitial: 3600, BackoffMax: 3600}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateIntervals(NodeConfig{}, WSConfig{BackoffInitial: 61}); err == nil {
+		t.Fatal("未校验默认最大退避与初始值关系")
+	}
+	path := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(path, []byte("panel:\n  url: https://panel.example.test\nmachine:\n  token: test\n  machine_id: 1\nnode:\n  track_interval: -1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := LoadRoot(path); err == nil {
-		t.Fatal("node-only panel credentials accepted")
+		t.Fatal("无效采样周期通过配置加载")
+	}
+}
+
+func TestStandaloneLayoutUsesInstanceIdentity(t *testing.T) {
+	a := &Config{InstanceID: "local-a", Kernel: KernelConfig{ConfigDir: filepath.Join(t.TempDir(), "a")}, Standalone: &StandaloneConfig{Enabled: true}}
+	b := &Config{InstanceID: "local-b", Kernel: KernelConfig{ConfigDir: filepath.Join(t.TempDir(), "b")}, Standalone: &StandaloneConfig{Enabled: true}}
+	if err := ValidateStartupLayout([]*Config{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	autoA, err := a.AutoInstanceID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoB, err := b.AutoInstanceID()
+	if err != nil || autoA == autoB {
+		t.Fatal("目录独立的本地实例生成相同身份")
+	}
+	b.InstanceID = a.InstanceID
+	if err := ValidateStartupLayout([]*Config{a, b}); err == nil {
+		t.Fatal("重复实例身份未拒绝")
+	}
+	b.InstanceID = "local-b"
+	b.Kernel.ConfigDir = a.Kernel.ConfigDir
+	if err := ValidateStartupLayout([]*Config{a, b}); err == nil {
+		t.Fatal("独立运行绕过目录冲突")
+	}
+	b.Kernel.ConfigDir = "other"
+	a.Standalone, b.Standalone = nil, nil
+	a.Panel, b.Panel = PanelConfig{URL: "https://panel.test"}, PanelConfig{URL: "https://panel.test"}
+	a.Machine, b.Machine = &MachineConfig{MachineID: 1, Token: "tok"}, &MachineConfig{MachineID: 1, Token: "tok"}
+	if err := ValidateStartupLayout([]*Config{a, b}); err == nil {
+		t.Fatal("真实面板重复绑定未拒绝")
 	}
 }

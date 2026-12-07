@@ -223,25 +223,26 @@ func buildRelayLandingInbound(kcfg config.KernelConfig, nc *model.NodeSpec, tc k
 
 func buildRelayClientStream(v *model.RelayProxyConfig) M {
 	ss := buildTransportStreamSettings(v.Network, v.NetworkSettings, v.TransportAuth)
+	spec := kernel.ExtractRelayClientTLS(v)
 
-	switch v.TLS {
+	switch spec.Mode {
 	case 1:
 		tlsSettings := M{}
-		if certificate := stringSetting(v.TLSSettings, "certificate"); certificate != "" {
-			tlsSettings["certificates"] = []M{{"certificate": []string{certificate}, "usage": "verify"}}
+		if spec.Certificate != "" {
+			tlsSettings["certificates"] = []M{{"certificate": []string{spec.Certificate}, "usage": "verify"}}
 			tlsSettings["disableSystemRoot"] = true
 		}
-		if alpn := xhttp.ALPN(v.TLSSettings); len(alpn) > 0 {
-			tlsSettings["alpn"] = alpn
+		if len(spec.ALPN) > 0 {
+			tlsSettings["alpn"] = spec.ALPN
 		}
-		if ech := stringSetting(v.TLSSettings, "ech_config"); ech != "" {
-			tlsSettings["echConfigList"] = ech
+		if spec.ECHConfig != "" {
+			tlsSettings["echConfigList"] = spec.ECHConfig
 		}
-		if value := stringSetting(v.TLSSettings, "server_name"); value != "" {
-			tlsSettings["serverName"] = value
+		if spec.ServerName != "" {
+			tlsSettings["serverName"] = spec.ServerName
 		}
-		if value := stringSetting(v.TLSSettings, "fingerprint"); value != "" {
-			tlsSettings["fingerprint"] = value
+		if spec.Fingerprint != "" {
+			tlsSettings["fingerprint"] = spec.Fingerprint
 		}
 		if network, _ := model.NormalizeRelayVLESSNetwork(v.Network); network == "hysteria" {
 			tlsSettings["alpn"] = []string{"h3"}
@@ -249,16 +250,12 @@ func buildRelayClientStream(v *model.RelayProxyConfig) M {
 		ss["security"] = "tls"
 		ss["tlsSettings"] = tlsSettings
 	case 2:
-		fingerprint := stringSetting(v.RealitySettings, "fingerprint")
-		if fingerprint == "" {
-			fingerprint = "chrome"
-		}
 		ss["security"] = "reality"
 		ss["realitySettings"] = M{
-			"fingerprint": fingerprint,
-			"serverName":  stringSetting(v.RealitySettings, "server_name"),
-			"password":    stringSetting(v.RealitySettings, "public_key"),
-			"shortId":     stringSetting(v.RealitySettings, "short_id"),
+			"fingerprint": spec.Fingerprint,
+			"serverName":  spec.ServerName,
+			"password":    spec.PublicKey,
+			"shortId":     spec.ShortID,
 			"spiderX":     "/",
 		}
 	}
@@ -350,11 +347,6 @@ func cloneXrayMap(src map[string]any) M {
 	return out
 }
 
-func stringSetting(settings map[string]any, key string) string {
-	value, _ := settings[key].(string)
-	return value
-}
-
 // GetRelayTraffic 返回跨实例累计的逻辑节点流量，旧中转配置排空后仍保留已结算值。
 func (x *Xray) GetRelayTraffic(_ context.Context) (map[int][2]int64, error) {
 	x.mu.Lock()
@@ -431,37 +423,3 @@ func (x *Xray) GetRelayUserAlive(_ context.Context) (map[int]map[int]map[string]
 	}
 	return out, nil
 }
-
-var _ kernel.RelayUserAliveReader = (*Xray)(nil)
-
-// GetConnectionSnapshot 合并当前实例与排空中的旧实例，避免热重载后漏算旧连接。
-func (x *Xray) GetConnectionSnapshot(_ context.Context) (map[int]int, map[int]map[int]int, error) {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	counts := make(map[int]int)
-	relay := make(map[int]map[int]int)
-	merge := func(ld *LimitDispatcher) {
-		if ld == nil {
-			return
-		}
-		users, nodes := ld.ConnectionSnapshot()
-		for uid, count := range users {
-			counts[uid] += count
-		}
-		for uid, entries := range nodes {
-			if relay[uid] == nil {
-				relay[uid] = make(map[int]int)
-			}
-			for node, count := range entries {
-				relay[uid][node] += count
-			}
-		}
-	}
-	merge(x.limitDispatcher)
-	for _, previous := range x.retired {
-		merge(previous.dispatcher)
-	}
-	return counts, relay, nil
-}
-
-var _ kernel.ConnectionSnapshotReader = (*Xray)(nil)

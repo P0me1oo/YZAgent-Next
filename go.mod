@@ -11,7 +11,6 @@ require (
 	github.com/caddyserver/certmagic v0.25.3-0.20260421143802-60d9d8b415d6
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/gofrs/uuid/v5 v5.5.1
-	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/libdns/alidns v1.0.6
 	github.com/libdns/azure v0.5.0
@@ -37,8 +36,8 @@ require (
 	github.com/libdns/vultr/v2 v2.0.4
 	github.com/miekg/dns v1.1.73
 	github.com/pires/go-proxyproto v0.16.0
-	github.com/sagernet/quic-go v0.61.0-sing-box-mod.7
 	github.com/sagernet/sing v0.9.0-beta.4
+	github.com/sagernet/sing-anytls v0.0.0-20260928104022-580984e4d8cb
 	github.com/sagernet/sing-box v1.14.0
 	github.com/sagernet/sing-quic v0.7.0-beta.4
 	github.com/sagernet/sing-shadowsocks v0.2.8
@@ -50,6 +49,7 @@ require (
 	github.com/vishvananda/netns v0.0.5
 	github.com/xtls/xray-core v1.260327.0 // 由下方 replace 固定到 YZ fork 的可回滚提交
 	go4.org/netipx v0.0.0-20231129151722-fdeea329fbba
+	golang.org/x/mod v0.41.0
 	golang.org/x/net v0.62.0
 	golang.org/x/sys v0.49.0
 	golang.org/x/term v0.47.0
@@ -147,6 +147,7 @@ require (
 	github.com/google/gopacket v1.1.19 // indirect
 	github.com/google/nftables v0.2.1-0.20240414091927-5e242ec57806 // indirect
 	github.com/google/s2a-go v0.1.9 // indirect
+	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.15 // indirect
 	github.com/googleapis/gax-go/v2 v2.22.0 // indirect
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
@@ -232,6 +233,7 @@ require (
 	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1 // indirect
 	github.com/sagernet/netlink v0.0.0-20260814022025-64455d367bbf // indirect
 	github.com/sagernet/nftables v0.3.0-mod.4 // indirect
+	github.com/sagernet/quic-go v0.61.0-sing-box-mod.7 // indirect
 	github.com/sagernet/sing-cloudflared v0.1.3-0.20260706062323-d9787e794aa3 // indirect
 	github.com/sagernet/sing-mux v0.3.5 // indirect
 	github.com/sagernet/sing-openconnect v0.0.0-20260810065514-53aa8058f8df // indirect
@@ -278,7 +280,6 @@ require (
 	golang.org/x/crypto v0.58.1-0.20261009181718-2f1f834330b2 // indirect
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261020153306-9f2b28d4331a // indirect
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f // indirect
-	golang.org/x/mod v0.41.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
@@ -295,15 +296,6 @@ require (
 )
 
 replace github.com/sagernet/sing-box => github.com/P0me1oo/YZ-sing-box v1.16.1
-
-// 上游 v0.0.11 的流关闭状态存在数据竞争；兼容补丁随 Node 固定提交构建。
-replace github.com/anytls/sing-anytls => ./compat/sing-anytls
-
-// SS2022 关闭路径兼容补丁随 Node 源码固定，来源与删除条件见兼容目录。
-replace github.com/sagernet/sing-shadowsocks => ./compat/sing-shadowsocks
-
-// Vision 保留 TLS 对象指针，避免 uintptr 往返触发 Go 指针校验；来源见兼容目录。
-replace github.com/sagernet/sing-vmess => ./compat/sing-vmess
 
 // 上游 v26.10.31 没有对应的 Go module Tag；保留兼容的 require 版本，
 // 并将实际依赖固定到 YZ fork 的发布提交，避免解析到移动分支。

@@ -12,7 +12,7 @@ import (
 )
 
 type accountingKernel struct {
-	kernel.Kernel
+	kernel.ProxyKernel
 	traffic      map[int][2]int64
 	alive        map[int]map[string]bool
 	connections  int
@@ -55,7 +55,7 @@ func TestManagedTrafficCombinesBothProtocolLedgers(t *testing.T) {
 			}
 			state := newState()
 			state.totals = map[int][2]int64{1: {50, 60}, 3: {70, 80}}
-			managed := &Managed{Kernel: base, state: state, direct: direct}
+			managed := &Managed{ProxyKernel: base, state: state, direct: direct}
 			want := map[int][2]int64{1: {150, 260}, 2: {30, 40}, 3: {70, 80}}
 			for range 2 {
 				traffic, alive, count, err := managed.GetUserTraffic(t.Context())
@@ -88,7 +88,7 @@ func TestManagedRetirementPreservesCombinedBaselineAndLateBytes(t *testing.T) {
 				want[0] += 50
 				want[1] += 60
 			}
-			managed := &Managed{Kernel: base, state: state, direct: true}
+			managed := &Managed{ProxyKernel: base, state: state, direct: true}
 			accounting := tracker.New()
 			values, _, _, _ := managed.GetUserTraffic(t.Context())
 			accounting.Process(values, nil, 0)
@@ -96,7 +96,8 @@ func TestManagedRetirementPreservesCombinedBaselineAndLateBytes(t *testing.T) {
 			if len(base.traffic)+len(state.totals) == 0 {
 				t.Fatal("未确认的累计被回收")
 			}
-			if got := accounting.FlushTraffic()[1]; got != want {
+			direct, _ := accounting.FlushScopedTraffic()
+			if got := direct[1]; got != want {
 				t.Fatalf("两份账本结算错误: got=%v want=%v", got, want)
 			}
 			accounting.RetireConfirmed(managed.RetireTraffic)
@@ -108,7 +109,8 @@ func TestManagedRetirementPreservesCombinedBaselineAndLateBytes(t *testing.T) {
 			state.totals[1] = [2]int64{0, 7}
 			values, _, _, _ = managed.GetUserTraffic(t.Context())
 			accounting.Process(values, nil, 0)
-			if got := accounting.FlushTraffic()[1]; got != [2]int64{0, 7} {
+			direct, _ = accounting.FlushScopedTraffic()
+			if got := direct[1]; got != [2]int64{0, 7} {
 				t.Fatalf("迟到下载丢失或重复: %v", got)
 			}
 		})
@@ -129,7 +131,7 @@ func TestManagedRetirementKeepsLiveOrChangedCounters(t *testing.T) {
 			case "proxy-new-bytes":
 				base.beforeRetire = func() { base.traffic[1] = [2]int64{103, 200} }
 			}
-			managed := &Managed{Kernel: base, state: state, direct: true}
+			managed := &Managed{ProxyKernel: base, state: state, direct: true}
 			removed := managed.RetireTraffic(model.TrafficCounters{Users: map[int][2]int64{1: {150, 260}}})
 			if len(removed.Users) != 0 || state.totals[1] != [2]int64{50, 60} {
 				t.Fatalf("活跃或变化后的账本被部分回收: removed=%v wg=%v", removed, state.totals)
@@ -148,7 +150,7 @@ func TestManagedRetirementKeepsLiveOrChangedCounters(t *testing.T) {
 
 func TestManagedConcurrentDownloadAndRetirementKeepsAllBytes(t *testing.T) {
 	base := &accountingKernel{traffic: make(map[int][2]int64)}
-	managed := &Managed{Kernel: base, state: newState(), direct: true}
+	managed := &Managed{ProxyKernel: base, state: newState(), direct: true}
 	accounting := tracker.New()
 	var writers sync.WaitGroup
 	for range 4 {
@@ -165,7 +167,8 @@ func TestManagedConcurrentDownloadAndRetirementKeepsAllBytes(t *testing.T) {
 			t.Fatal(err)
 		}
 		accounting.Process(values, nil, 0)
-		sum += accounting.FlushTraffic()[1][1]
+		direct, _ := accounting.FlushScopedTraffic()
+		sum += direct[1][1]
 		accounting.RetireConfirmed(managed.RetireTraffic)
 	}
 	for range 100 {

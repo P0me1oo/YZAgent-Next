@@ -46,7 +46,7 @@ func TestWireGuardRealityClients(t *testing.T) {
 	node.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{{NodeID: 7, RouteID: 12, Tag: "relay-7", Protocol: "wireguard", Address: "127.0.0.1", Port: landing.ServerPort, WireGuard: sender}}}
 	user := runtimeUser(t, 810)
 	relayStartCore(t, "xray", node, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
-	user.UUID = relayCredential(user, 12)
+	user.UUID = model.RelayCredential(user, 12)
 	singClient := runtimeClientWithTLS(t, node, user, map[string]any{"enabled": true, "server_name": "reality.test", "utls": map[string]any{"enabled": true, "fingerprint": "chrome"}, "reality": map[string]any{"enabled": true, "public_key": publicKey, "short_id": shortID}})
 	for _, network := range []string{"tcp", "udp"} {
 		relayMarkerExchange(t, singClient, "wg", network)

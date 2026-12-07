@@ -12,28 +12,24 @@ import (
 )
 
 func TestPrivateConfigWritersRestrictExistingPermissions(t *testing.T) {
-	root := &config.RootConfig{Instances: []config.Config{{Panel: config.PanelConfig{
-		URL: "https://privacy.example.invalid", NodeID: 1, NodeType: "vless", TokenEnv: "PRIVACY_TEST_KEEP",
-	}}}}
+	newSampleRoot := func() *config.RootConfig {
+		return &config.RootConfig{Instances: []config.Config{{
+			Panel:   config.PanelConfig{URL: "https://privacy.example.invalid"},
+			Machine: &config.MachineConfig{MachineID: 1, TokenEnv: "PRIVACY_TEST_KEEP"},
+		}}}
+	}
 	writers := []struct {
 		name  string
 		write func(string) error
 	}{
-		{"config", func(path string) error { return writeRootConfig(path, root) }},
+		{"config", func(path string) error { return config.SaveRoot(path, newSampleRoot()) }},
 		{"merge_credentials", func(path string) error {
 			return mergeCredentials(path, path, "PRIVACY_TEST_NEW", rand.Text())
 		}},
 		{"prune_credentials", func(path string) error {
-			return pruneCredentialKeys(path, []config.Config{{Panel: config.PanelConfig{TokenEnv: "PRIVACY_TEST_REMOVE"}}})
+			return pruneCredentialKeys(path, []config.Config{{Machine: &config.MachineConfig{TokenEnv: "PRIVACY_TEST_REMOVE"}}})
 		}},
-		{"install_metadata", func(path string) error { return writeInstallMetaVersioned(path, root, "test", "") }},
-		{"migrated_config", func(path string) error {
-			source := path + ".source"
-			if err := os.WriteFile(source, []byte("kernel:\n  config_dir: /etc/xboard-node/instances/test\n"), 0o600); err != nil {
-				return err
-			}
-			return runConfigMigrateRoot([]string{"--config", source, "--output", path, "--from", "/etc/xboard-node", "--to", "/etc/yz-agent"})
-		}},
+		{"install_metadata", func(path string) error { return writeInstallMetaVersioned(path, newSampleRoot(), "test", "") }},
 	}
 	for _, writer := range writers {
 		t.Run(writer.name, func(t *testing.T) {

@@ -27,16 +27,16 @@ func (s *blockTestSink) ReportBlockLog(_ context.Context, batch *accesslog.Batch
 
 func TestBlockLogFlushRetryRestoresExactBatch(t *testing.T) {
 	cfg := &config.Config{Panel: config.PanelConfig{URL: "http://127.0.0.1", NodeID: 7}, Kernel: config.KernelConfig{ConfigDir: t.TempDir()}}
-	s := &Service{cfg: cfg, blockLog: &accesslog.Recorder{NodeID: 7}}
-	s.blockLog.Enable(true)
-	s.blockLog.AddBlock(0, 31, "example.test", "", 443, "udp")
+	s := &Service{cfg: cfg, telemetry: nodeTelemetry{blockLog: &accesslog.Recorder{NodeID: 7}}}
+	s.telemetry.blockLog.Enable(true)
+	s.telemetry.blockLog.AddBlock(0, 31, "example.test", "", 443, "udp")
 	sink := &blockTestSink{enabled: true, fail: true}
 	s.flushBlockLog(t.Context(), sink)
 	if len(sink.batches) != 1 {
 		t.Fatal("没有尝试上报")
 	}
-	restored := &Service{cfg: cfg, blockLog: &accesslog.Recorder{}}
-	if err := restored.blockLog.Restore(restored.blockLogPath()); err != nil {
+	restored := &Service{cfg: cfg, telemetry: nodeTelemetry{blockLog: &accesslog.Recorder{}}}
+	if err := restored.telemetry.blockLog.Restore(restored.blockLogPath()); err != nil {
 		t.Fatal(err)
 	}
 	sink.fail = false
@@ -47,7 +47,7 @@ func TestBlockLogFlushRetryRestoresExactBatch(t *testing.T) {
 	if len(sink.records) != 2 || sink.records[0].NodeID != 7 || sink.records[1] != sink.records[0] {
 		t.Fatal("失败恢复后实际落地或记录内容改变")
 	}
-	if batch, _ := restored.blockLog.Next(); batch != nil {
+	if batch, _ := restored.telemetry.blockLog.Next(); batch != nil {
 		t.Fatal("确认后记录仍未清理")
 	}
 }

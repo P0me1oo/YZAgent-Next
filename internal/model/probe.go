@@ -3,13 +3,12 @@ package model
 import (
 	"slices"
 
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"github.com/P0me1oo/YZ-Agent/internal/probeauth"
 )
 
 // HealthProbeIdentity returns the independent identity only while diagnostics
 // are enabled. It never comes from the ordinary user snapshot.
-func (n *NodeSpec) HealthProbeIdentity() *probeauth.Identity {
+func (n *NodeSpec) HealthProbeIdentity() *HealthProbeIdentity {
 	if n == nil || n.HealthCheck == nil || !n.HealthCheck.Enabled || n.HealthCheck.Identity == nil || n.HealthCheck.Identity.UUID == "" || n.IsRelayLanding() {
 		return nil
 	}
@@ -23,9 +22,9 @@ func WithHealthProbeUsers(n *NodeSpec, users []UserSpec) []UserSpec {
 	if identity == nil {
 		return users
 	}
-	user := UserSpec{ID: probeauth.UserID, UUID: identity.UUID, RelayRoutes: append([]int{}, identity.RelayRoutes...)}
+	user := UserSpec{ID: probeauth.UserID, UUID: identity.UUID, RelayRoutes: CloneRelayRoutes(identity.RelayRoutes)}
 	if identity.WireGuard != nil {
-		user.WireGuard = &panel.WireGuardPeer{PublicKey: identity.WireGuard.PublicKey, Address: slices.Clone(identity.WireGuard.Address)}
+		user.WireGuard = &WireGuardPeer{PublicKey: identity.WireGuard.PublicKey, Address: slices.Clone(identity.WireGuard.Address), ExpiresAt: identity.WireGuard.ExpiresAt}
 	}
 	out := make([]UserSpec, 0, len(users)+1)
 	for _, current := range users {

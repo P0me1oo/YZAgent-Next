@@ -5,12 +5,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 )
 
 func TestNFTRecognizesOwnershipWithoutTableComment(t *testing.T) {
 	b := &systemBackend{scope: "a1b2c3d4e5f6"}
-	rule := Rule{Family: 4, Protocol: "udp", Ports: portset.Range{From: 20000, To: 20100}, Target: 8443}
+	rule := Rule{Family: 4, Protocol: "udp", Ports: model.PortRange{From: 20000, To: 20100}, Target: 8443}
 	output := fmt.Sprintf(`{"nftables":[
 {"table":{"family":"inet","name":"%s"}},
 {"chain":{"name":"ownership"}},

@@ -26,7 +26,6 @@ import (
 	"github.com/gofrs/uuid/v5"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	singJSON "github.com/sagernet/sing/common/json"
 	singM "github.com/sagernet/sing/common/metadata"
@@ -363,7 +362,7 @@ func runtimeClientWithTLS(t *testing.T, node *model.NodeSpec, user model.UserSpe
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := include.Context(context.Background())
+	ctx := ProtocolContext(context.Background())
 	options, err := singJSON.UnmarshalExtendedContext[option.Options](ctx, data)
 	if err != nil {
 		t.Fatalf("解析客户端配置失败: %v", err)

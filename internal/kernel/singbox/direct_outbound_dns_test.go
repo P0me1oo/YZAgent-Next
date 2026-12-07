@@ -55,17 +55,21 @@ func TestLegacyDirectOutboundKernelCompatibility(t *testing.T) {
 						{"ip_cidr": []string{"127.0.0.0/8", "::1/128"}, "outbound": "direct"},
 					}
 				}
-				node.CustomOutbounds = []model.OutboundConfig{{Tag: "direct", Protocol: "freedom", Settings: M{
-					"domainStrategy": tc.strategy, "send_through": tc.source,
-				}}}
+				outboundSettings := M{"send_through": tc.source}
 				if mode.kernelType == "xray" {
+					outboundSettings["domainStrategy"] = tc.strategy
 					// Xray 默认还在 freedom 内拦截私有地址；此例仅放行本机测试目标。
-					node.CustomOutbounds[0].Settings["finalRules"] = []M{{
+					outboundSettings["finalRules"] = []M{{
 						"action": "allow", "ip": []string{"127.0.0.0/8", "::1/128"},
 					}}
+				} else if tc.name == "ipv4" {
+					outboundSettings["domain_strategy"] = "ipv4_only"
+				} else {
+					outboundSettings["domain_strategy"] = "ipv6_only"
 				}
+				node.CustomOutbounds = []model.OutboundConfig{{Tag: "direct", Protocol: "freedom", Settings: outboundSettings}}
 				cfg := directCompatDNSConfig(t, mode.kernelType)
-				var server kernel.Kernel
+				var server kernel.ProxyKernel
 				if mode.kernelType == "xray" {
 					server = xrayKernel.New(cfg)
 				} else {

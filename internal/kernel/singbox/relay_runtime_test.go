@@ -36,7 +36,7 @@ func TestSingBoxRelayRuntime(t *testing.T) {
 					Password: base64.StdEncoding.EncodeToString([]byte(runtimeUser(t, 803).UUID)[:16])}
 				vless := runtimeNode(t, "vless")
 				vless.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless",
-					Proxy: &model.RelayProxyConfig{ID: relayCredential(runtimeUser(t, 804), 0)}}
+					Proxy: &model.RelayProxyConfig{ID: model.RelayCredential(runtimeUser(t, 804), 0)}}
 				ssCore := relayStartCore(t, landingKernel, ss, nil, kernel.TLSCert{}, relayMarkerEcho(t, "ss"))
 				vlessCore := relayStartCore(t, landingKernel, vless, nil, kernel.TLSCert{}, relayMarkerEcho(t, "vless"))
 				node := runtimeNode(t, protocol)
@@ -50,7 +50,7 @@ func TestSingBoxRelayRuntime(t *testing.T) {
 				want := map[int][2]int64{}
 				wantLines := map[int]map[int][2]int64{}
 				client := func(user model.UserSpec, route int) adapter.Outbound {
-					user.UUID = relayCredential(user, route)
+					user.UUID = model.RelayCredential(user, route)
 					return runtimeClient(t, node, user)
 				}
 				transfer := func(outbound adapter.Outbound, user model.UserSpec, nodeID int, marker, network string) {
@@ -156,7 +156,7 @@ func TestSingBoxRelayRuntime(t *testing.T) {
 						t.Fatalf("落地计数错误: %v != %v", totals[nodeID], expected)
 					}
 				}
-				for _, landing := range []kernel.Kernel{ssCore, vlessCore} {
+				for _, landing := range []kernel.ProxyKernel{ssCore, vlessCore} {
 					traffic, _, _, _ := landing.GetUserTraffic(context.Background())
 					if len(traffic) != 0 {
 						t.Fatal("落地重复计入用户流量")
@@ -190,7 +190,7 @@ func TestRelayInternalTLSCertificate(t *testing.T) {
 				user := runtimeUser(t, 2702)
 				user.RelayRoutes = []int{12}
 				relayStartCore(t, entryKind, node, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
-				user.UUID = relayCredential(user, 12)
+				user.UUID = model.RelayCredential(user, 12)
 				for _, network := range []string{"tcp", "udp"} {
 					relayMarkerExchange(t, runtimeClient(t, node, user), "tls", network)
 				}
@@ -208,7 +208,7 @@ func TestSingBoxRelayVLESSTransports(t *testing.T) {
 				landing := runtimeNode(t, "vless")
 				landing.Network, landing.NetworkSettings = network, settings
 				landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless",
-					Proxy: &model.RelayProxyConfig{ID: relayCredential(runtimeUser(t, 805), 0)}}
+					Proxy: &model.RelayProxyConfig{ID: model.RelayCredential(runtimeUser(t, 805), 0)}}
 				relayStartCore(t, landingKernel, landing, nil, kernel.TLSCert{}, relayMarkerEcho(t, "transport"))
 				node := runtimeNode(t, "vless")
 				node.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{{
@@ -217,7 +217,7 @@ func TestSingBoxRelayVLESSTransports(t *testing.T) {
 				}}}
 				user := runtimeUser(t, 806)
 				relayStartCore(t, "singbox", node, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
-				user.UUID = relayCredential(user, 12)
+				user.UUID = model.RelayCredential(user, 12)
 				client := runtimeClient(t, node, user)
 				for _, payloadNetwork := range []string{"tcp", "udp"} {
 					relayMarkerExchange(t, client, "transport", payloadNetwork)
@@ -227,7 +227,7 @@ func TestSingBoxRelayVLESSTransports(t *testing.T) {
 	}
 }
 
-func relayStartCore(t *testing.T, kind string, node *model.NodeSpec, users []model.UserSpec, cert kernel.TLSCert, target string, recorders ...*accesslog.Recorder) kernel.Kernel {
+func relayStartCore(t *testing.T, kind string, node *model.NodeSpec, users []model.UserSpec, cert kernel.TLSCert, target string, recorders ...*accesslog.Recorder) kernel.ProxyKernel {
 	t.Helper()
 	node.CustomRoutes = nil
 	if len(recorders) > 0 && kind == "singbox" && node.Relay == nil {
@@ -239,7 +239,7 @@ func relayStartCore(t *testing.T, kind string, node *model.NodeSpec, users []mod
 	if err != nil {
 		t.Fatal(err)
 	}
-	var core kernel.Kernel
+	var core kernel.ProxyKernel
 	if kind == "singbox" {
 		portNumber, _ := strconv.Atoi(port)
 		// 通过独立 SOCKS 应答夹具重定向目标，受测节点仍完整使用生成的中转规则。

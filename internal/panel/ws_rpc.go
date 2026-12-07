@@ -18,15 +18,14 @@ type StateVersion struct {
 
 type RPCReceipt struct {
 	StateVersion
-	HostMonitoring *bool            `json:"host_monitoring"`
-	RequestID      string           `json:"request_id"`
-	ReportID       string           `json:"report_id"`
-	NodeID         int              `json:"node_id"`
-	Accepted       bool             `json:"accepted"`
-	Code           int              `json:"code"`
-	Telemetry      *TelemetryDemand `json:"telemetry,omitempty"`
-	Result         json.RawMessage  `json:"result,omitempty"`
-	Raw            json.RawMessage  `json:"-"`
+	RequestID string           `json:"request_id"`
+	ReportID  string           `json:"report_id"`
+	NodeID    int              `json:"node_id"`
+	Accepted  bool             `json:"accepted"`
+	Code      int              `json:"code"`
+	Telemetry *TelemetryDemand `json:"telemetry,omitempty"`
+	Result    json.RawMessage  `json:"result,omitempty"`
+	Raw       json.RawMessage  `json:"-"`
 }
 
 type RemoteError struct{ Code int }

@@ -38,15 +38,12 @@ func signTestChecksums(priv ed25519.PrivateKey, checksums string) []byte {
 func upgradeFixture(t *testing.T) (installPaths, upgradeOperations) {
 	t.Helper()
 	paths := installPaths{binDir: t.TempDir()}
-	for _, name := range []string{"xboard-node", "xbctl"} {
-		if err := os.WriteFile(filepath.Join(paths.binDir, name), []byte("old-"+name), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(paths.binary(), []byte("old-yz-agent"), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	pubPEM, priv := testReleaseKeypair(t, 0x42)
-	checksums := fmt.Sprintf("%x  xboard-node-linux-%s\n%x  xbctl-linux-%s\n",
-		sha256.Sum256([]byte("new-xboard-node")), runtime.GOARCH,
-		sha256.Sum256([]byte("new-xbctl")), runtime.GOARCH)
+	artifact := "yz-agent-linux-" + runtime.GOARCH
+	checksums := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte("new-yz-agent")), artifact)
 	signature := signTestChecksums(priv, checksums)
 	ops := upgradeOperations{
 		publicKey: pubPEM,
@@ -57,116 +54,20 @@ func upgradeFixture(t *testing.T) (installPaths, upgradeOperations) {
 				data = []byte(checksums)
 			case "SHA256SUMS.sig":
 				data = signature
-			case "xboard-node-linux-" + runtime.GOARCH:
-				data = []byte("new-xboard-node")
-			case "xbctl-linux-" + runtime.GOARCH:
-				data = []byte("new-xbctl")
+			case artifact:
+				data = []byte("new-yz-agent")
 			default:
-				return errors.New("unexpected artifact")
+				return fmt.Errorf("unexpected artifact: %s", path.Base(url))
 			}
 			return os.WriteFile(destination, data, 0o600)
 		},
 		run: func(string, ...string) ([]byte, error) {
-			return []byte("xboard-node v1.13-yz.23 (test build)"), nil
+			return []byte("yz-agent v1.14.0 (test build)"), nil
 		},
 		restart: func() error { return nil },
 		rename:  os.Rename,
 	}
 	return paths, ops
-}
-
-func TestUpgradeDelegatesNameMigrationBeforeReplacingFiles(t *testing.T) {
-	paths, ops := upgradeFixture(t)
-	ops.run = func(string, ...string) ([]byte, error) { return []byte("yz-agent v1.14.0 (test build)"), nil }
-	called := false
-	ops.migrate = func(node, cli string) error {
-		called = true
-		requireFileContents(t, node, "new-xboard-node")
-		if cli != node {
-			t.Fatal("统一程序必须复用同一下载文件")
-		}
-		requireFileContents(t, paths.installedBinary(), "old-xboard-node")
-		requireFileContents(t, paths.cli(), "old-xbctl")
-		return errors.New("模拟迁移失败")
-	}
-	if _, err := upgradeBinaries(paths, "v1.14.0", ops); err == nil || !called {
-		t.Fatalf("迁移未执行或未返回错误: %v", err)
-	}
-	requireOriginalUpgradeFiles(t, paths)
-}
-
-func TestUpgradePrefersCanonicalArtifactAndDownloadsOnce(t *testing.T) {
-	paths, ops := upgradeFixture(t)
-	pubPEM, priv := testReleaseKeypair(t, 0x42)
-	ops.publicKey = pubPEM
-	artifact := "yz-agent-linux-" + runtime.GOARCH
-	checksums := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte("new-yz-agent")), artifact)
-	signature := signTestChecksums(priv, checksums)
-	downloads := 0
-	ops.download = func(url, destination string) error {
-		switch path.Base(url) {
-		case "SHA256SUMS":
-			return os.WriteFile(destination, []byte(checksums), 0o600)
-		case "SHA256SUMS.sig":
-			return os.WriteFile(destination, signature, 0o600)
-		}
-		if path.Base(url) != artifact {
-			t.Fatalf("新版不应下载历史附件: %s", path.Base(url))
-		}
-		downloads++
-		return os.WriteFile(destination, []byte("new-yz-agent"), 0o600)
-	}
-	ops.run = func(string, ...string) ([]byte, error) { return []byte("yz-agent v1.14.0"), nil }
-	ops.migrate = func(node, cli string) error {
-		if node != cli {
-			t.Fatal("节点和管理命令必须复用同一文件")
-		}
-		requireFileContents(t, node, "new-yz-agent")
-		return nil
-	}
-	if _, err := upgradeBinaries(paths, "v1.14.0", ops); err != nil {
-		t.Fatal(err)
-	}
-	if downloads != 1 {
-		t.Fatalf("程序下载次数 = %d", downloads)
-	}
-	requireNoUpgradeStage(t, paths)
-}
-
-func TestUpgradeAgentInPlaceKeepsAgentFilename(t *testing.T) {
-	paths, ops := upgradeFixture(t)
-	if err := os.Rename(paths.installedBinary(), paths.binary()); err != nil {
-		t.Fatal(err)
-	}
-	ops.run = func(string, ...string) ([]byte, error) { return []byte("yz-agent v1.14.0 (test build)"), nil }
-	ops.migrate = func(node, cli string) error {
-		if node != cli {
-			t.Fatal("统一程序不应下载独立管理器")
-		}
-		return os.Rename(node, paths.binary())
-	}
-	for i := 0; i < 2; i++ {
-		if _, err := upgradeBinaries(paths, "v1.14.0", ops); err != nil {
-			t.Fatal(err)
-		}
-		requireFileContents(t, paths.binary(), "new-xboard-node")
-		if _, err := os.Stat(filepath.Join(paths.binDir, "xboard-node")); !os.IsNotExist(err) {
-			t.Fatalf("升级不应恢复旧文件名: %v", err)
-		}
-		requireNoUpgradeStage(t, paths)
-	}
-}
-
-func TestUpgradeAgentDowngradeUsesMigration(t *testing.T) {
-	paths, ops := upgradeFixture(t)
-	if err := os.Rename(paths.installedBinary(), paths.binary()); err != nil {
-		t.Fatal(err)
-	}
-	called := false
-	ops.migrate = func(node, cli string) error { called = true; return nil }
-	if _, err := upgradeBinaries(paths, "v1.13-yz.23", ops); err != nil || !called {
-		t.Fatalf("历史版本回退必须迁移程序和服务名称: %v", err)
-	}
 }
 
 func requireFileContents(t *testing.T, file, expected string) {
@@ -179,8 +80,7 @@ func requireFileContents(t *testing.T, file, expected string) {
 
 func requireOriginalUpgradeFiles(t *testing.T, paths installPaths) {
 	t.Helper()
-	requireFileContents(t, paths.installedBinary(), "old-xboard-node")
-	requireFileContents(t, paths.cli(), "old-xbctl")
+	requireFileContents(t, paths.binary(), "old-yz-agent")
 	requireNoUpgradeStage(t, paths)
 }
 
@@ -197,22 +97,29 @@ func requireNoUpgradeStage(t *testing.T, paths installPaths) {
 	}
 }
 
-func TestUpgradeUsesTwoCopiesAndSupportsRepeatedCalls(t *testing.T) {
+func TestUpgradeDownloadsSingleCanonicalArtifactAndReplacesInPlace(t *testing.T) {
 	t.Parallel()
 	paths, ops := upgradeFixture(t)
+	downloads := 0
+	download := ops.download
+	ops.download = func(url, destination string) error {
+		base := path.Base(url)
+		if base != "SHA256SUMS" && base != "SHA256SUMS.sig" {
+			downloads++
+		}
+		return download(url, destination)
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		linksChecked := 0
 		ops.rename = func(source, destination string) error {
-			name := filepath.Base(source)
-			if name == "xboard-node" || name == "xbctl" {
-				// 在替换前比较身份，避免 Windows 延迟读取文件编号时读到新版文件。
+			if filepath.Base(source) == "yz-agent" {
 				original, err := os.Stat(destination)
 				if err != nil {
 					t.Fatal(err)
 				}
-				backup, err := os.Stat(filepath.Join(filepath.Dir(source), "previous-"+name))
+				backup, err := os.Stat(filepath.Join(filepath.Dir(source), "previous-yz-agent"))
 				if err != nil || !os.SameFile(original, backup) {
-					t.Fatalf("%s 的备份必须复用原文件，不能复制内容: %v", name, err)
+					t.Fatalf("备份必须硬链接复用原文件: %v", err)
 				}
 				linksChecked++
 			}
@@ -223,34 +130,79 @@ func TestUpgradeUsesTwoCopiesAndSupportsRepeatedCalls(t *testing.T) {
 			if err != nil || len(stages) != 1 {
 				t.Fatalf("升级临时目录 = %v, 错误 = %v", stages, err)
 			}
-			if linksChecked != 2 {
-				t.Fatalf("未确认两份备份的文件身份: %d", linksChecked)
+			if linksChecked != 1 {
+				t.Fatalf("未确认备份硬链接身份: %d", linksChecked)
 			}
-			for _, name := range []string{"xboard-node", "xbctl"} {
-				prefix := "old-"
-				if attempt > 0 {
-					prefix = "new-"
-				}
-				requireFileContents(t, filepath.Join(stages[0], "previous-"+name), prefix+name)
-				requireFileContents(t, filepath.Join(paths.binDir, name), "new-"+name)
+			expectedOld := "old-yz-agent"
+			if attempt > 0 {
+				expectedOld = "new-yz-agent"
 			}
+			requireFileContents(t, filepath.Join(stages[0], "previous-yz-agent"), expectedOld)
+			requireFileContents(t, paths.binary(), "new-yz-agent")
 			return nil
 		}
-		version, err := upgradeBinaries(paths, "latest", ops)
-		if err != nil || version != "v1.13-yz.23" {
-			t.Fatalf("升级结果 = %q, %v", version, err)
+		ver, err := upgradeBinaries(paths, "v1.14.0", ops)
+		if err != nil || ver != "v1.14.0" {
+			t.Fatalf("升级结果 = %q, %v", ver, err)
 		}
 		requireNoUpgradeStage(t, paths)
 	}
+	if downloads != 2 {
+		t.Fatalf("两次升级共应下载 2 次二进制，实际 = %d", downloads)
+	}
+}
+
+func TestUpgradeSupportsLocalPreStagedBinary(t *testing.T) {
+	t.Parallel()
+	paths, ops := upgradeFixture(t)
+	local := filepath.Join(t.TempDir(), "local-yz-agent")
+	if err := os.WriteFile(local, []byte("local-yz-agent-payload"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ops.localBinary = local
+	ops.download = func(string, string) error {
+		t.Fatal("本地二进制模式不应发起远程下载")
+		return nil
+	}
+	ver, err := upgradeBinaries(paths, "v1.14.0", ops)
+	if err != nil || ver != "v1.14.0" {
+		t.Fatalf("本地升级失败: %q, %v", ver, err)
+	}
+	requireFileContents(t, paths.binary(), "local-yz-agent-payload")
+	requireNoUpgradeStage(t, paths)
+}
+
+func TestUpgradeRejectsLegacyOnlyChecksums(t *testing.T) {
+	t.Parallel()
+	paths, ops := upgradeFixture(t)
+	pubPEM, priv := testReleaseKeypair(t, 0x42)
+	ops.publicKey = pubPEM
+	checksums := fmt.Sprintf("%x  xboard-node-linux-%s\n", sha256.Sum256([]byte("legacy")), runtime.GOARCH)
+	sig := signTestChecksums(priv, checksums)
+	ops.download = func(url, destination string) error {
+		switch path.Base(url) {
+		case "SHA256SUMS":
+			return os.WriteFile(destination, []byte(checksums), 0o600)
+		case "SHA256SUMS.sig":
+			return os.WriteFile(destination, sig, 0o600)
+		default:
+			t.Fatalf("不应回退下载旧版附件: %s", url)
+			return nil
+		}
+	}
+	if _, err := upgradeBinaries(paths, "v1.14.0", ops); err == nil {
+		t.Fatal("仅含旧名称产物的校验清单应被拒绝")
+	}
+	requireOriginalUpgradeFiles(t, paths)
 }
 
 func TestUpgradeCleansInterruptedDownloads(t *testing.T) {
 	t.Parallel()
-	for _, artifact := range []string{"SHA256SUMS", "SHA256SUMS.sig", "xboard-node-linux-" + runtime.GOARCH, "xbctl-linux-" + runtime.GOARCH} {
+	for _, artifact := range []string{"SHA256SUMS", "SHA256SUMS.sig", "yz-agent-linux-" + runtime.GOARCH} {
 		t.Run(artifact, func(t *testing.T) {
 			paths, ops := upgradeFixture(t)
-			legacy := filepath.Join(paths.binDir, ".xboard-node.new")
-			if err := os.WriteFile(legacy, []byte("existing-user-file"), 0o600); err != nil {
+			unrelated := filepath.Join(paths.binDir, "unrelated-file")
+			if err := os.WriteFile(unrelated, []byte("existing-user-file"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			download := ops.download
@@ -268,28 +220,28 @@ func TestUpgradeCleansInterruptedDownloads(t *testing.T) {
 				t.Fatalf("升级错误 = %v", err)
 			}
 			requireOriginalUpgradeFiles(t, paths)
-			requireFileContents(t, legacy, "existing-user-file")
+			requireFileContents(t, unrelated, "existing-user-file")
 		})
 	}
 }
 
 func TestUpgradeRejectsInvalidReleaseBeforeReplacement(t *testing.T) {
 	t.Parallel()
-	for _, failure := range []string{"checksum", "version", "custom-directory-support"} {
+	for _, failure := range []string{"checksum", "version"} {
 		t.Run(failure, func(t *testing.T) {
 			paths, ops := upgradeFixture(t)
 			download := ops.download
 			ops.download = func(url, destination string) error {
-				if failure == "checksum" && strings.HasPrefix(path.Base(url), "xbctl-linux-") {
+				if failure == "checksum" && strings.HasPrefix(path.Base(url), "yz-agent-linux-") {
 					return os.WriteFile(destination, []byte("corrupt"), 0o600)
 				}
 				return download(url, destination)
 			}
-			ops.run = func(file string, args ...string) ([]byte, error) {
-				if failure == "version" || failure == "custom-directory-support" && args[0] == "config" {
+			ops.run = func(string, ...string) ([]byte, error) {
+				if failure == "version" {
 					return nil, errors.New("unsupported executable")
 				}
-				return []byte("xboard-node v1.13-yz.23"), nil
+				return []byte("yz-agent v1.14.0"), nil
 			}
 			ops.restart = func() error { t.Fatal("校验失败不能重启服务"); return nil }
 			if _, err := upgradeBinaries(paths, "latest", ops); err == nil {
@@ -302,22 +254,18 @@ func TestUpgradeRejectsInvalidReleaseBeforeReplacement(t *testing.T) {
 
 func TestUpgradeRestoresFilesAfterReplacementError(t *testing.T) {
 	t.Parallel()
-	for _, failedFile := range []string{"xboard-node", "xbctl"} {
-		t.Run(failedFile, func(t *testing.T) {
-			paths, ops := upgradeFixture(t)
-			ops.rename = func(source, destination string) error {
-				if filepath.Base(source) == failedFile {
-					return errors.New("replace failed")
-				}
-				return os.Rename(source, destination)
-			}
-			ops.restart = func() error { t.Fatal("替换失败不能重启服务"); return nil }
-			if _, err := upgradeBinaries(paths, "latest", ops); err == nil {
-				t.Fatal("应报告替换失败")
-			}
-			requireOriginalUpgradeFiles(t, paths)
-		})
+	paths, ops := upgradeFixture(t)
+	ops.rename = func(source, destination string) error {
+		if filepath.Base(source) == "yz-agent" {
+			return errors.New("replace failed")
+		}
+		return os.Rename(source, destination)
 	}
+	ops.restart = func() error { t.Fatal("替换失败不能重启服务"); return nil }
+	if _, err := upgradeBinaries(paths, "latest", ops); err == nil {
+		t.Fatal("应报告替换失败")
+	}
+	requireOriginalUpgradeFiles(t, paths)
 }
 
 func TestUpgradeRestartsOriginalFilesOnFailure(t *testing.T) {
@@ -329,8 +277,7 @@ func TestUpgradeRestartsOriginalFilesOnFailure(t *testing.T) {
 		if restarts == 1 {
 			return errors.New("new service failed")
 		}
-		requireFileContents(t, paths.installedBinary(), "old-xboard-node")
-		requireFileContents(t, paths.cli(), "old-xbctl")
+		requireFileContents(t, paths.binary(), "old-yz-agent")
 		return nil
 	}
 	if _, err := upgradeBinaries(paths, "latest", ops); err == nil || !strings.Contains(err.Error(), "original binaries restored") {
@@ -347,7 +294,7 @@ func TestUpgradePreservesBackupWhenRollbackFails(t *testing.T) {
 	paths, ops := upgradeFixture(t)
 	ops.restart = func() error { return errors.New("restart failed") }
 	ops.rename = func(source, destination string) error {
-		if filepath.Base(source) == "previous-xboard-node" {
+		if filepath.Base(source) == "previous-yz-agent" {
 			return errors.New("restore failed")
 		}
 		return os.Rename(source, destination)
@@ -360,14 +307,12 @@ func TestUpgradePreservesBackupWhenRollbackFails(t *testing.T) {
 	if err != nil || len(stages) != 1 {
 		t.Fatalf("恢复目录 = %v, 错误 = %v", stages, err)
 	}
-	requireFileContents(t, filepath.Join(stages[0], "previous-xboard-node"), "old-xboard-node")
-	requireFileContents(t, paths.cli(), "old-xbctl")
+	requireFileContents(t, filepath.Join(stages[0], "previous-yz-agent"), "old-yz-agent")
 }
 
-// 无论直连还是镜像，必须先取得校验清单和官方签名并验签通过，随后才能下载和核验程序。
-func TestUpgradeDownloadsChecksumsAndSignatureBeforeBinaries(t *testing.T) {
+func TestUpgradeDownloadsChecksumsAndSignatureBeforeBinary(t *testing.T) {
 	paths, ops := upgradeFixture(t)
-	ops.run = func(string, ...string) ([]byte, error) { return []byte("xboard-node v1.20.0"), nil }
+	ops.run = func(string, ...string) ([]byte, error) { return []byte("yz-agent v1.20.0"), nil }
 	download := ops.download
 	var requested []string
 	ops.downloadChecksums = func(url, destination string) error {
@@ -388,7 +333,7 @@ func TestUpgradeDownloadsChecksumsAndSignatureBeforeBinaries(t *testing.T) {
 	if _, err := upgradeBinaries(paths, "v1.20.0", ops); err != nil {
 		t.Fatal(err)
 	}
-	if len(requested) != 4 || requested[0] != "SHA256SUMS" || requested[1] != "SHA256SUMS.sig" {
+	if len(requested) != 3 || requested[0] != "SHA256SUMS" || requested[1] != "SHA256SUMS.sig" {
 		t.Fatalf("下载顺序=%v", requested)
 	}
 }
@@ -449,7 +394,42 @@ func TestChecksumSaveFailureDoesNotSkipVerification(t *testing.T) {
 func TestBase64InjectedReleasePublicKeyVerifiesUpgrade(t *testing.T) {
 	paths, ops := upgradeFixture(t)
 	ops.publicKey = base64.StdEncoding.EncodeToString([]byte(ops.publicKey))
-	if _, err := upgradeBinaries(paths, "v1.13-yz.23", ops); err != nil {
+	if _, err := upgradeBinaries(paths, "v1.14.0", ops); err != nil {
 		t.Fatalf("单行 Base64 注入公钥应通过升级签名校验: %v", err)
+	}
+}
+
+func TestUpgradeRejectsMalformedTargetBeforeDownload(t *testing.T) {
+	for _, version := range []string{"dev", "v01.13.0", "v2.40.1-beta.1"} {
+		t.Run(version, func(t *testing.T) {
+			paths, ops := upgradeFixture(t)
+			ops.download = func(string, string) error {
+				t.Fatal("目标版本无效时仍尝试下载")
+				return nil
+			}
+			if _, err := upgradeBinaries(paths, version, ops); upgradeErrorCode(err) != "latest_version_invalid" {
+				t.Fatalf("未在升级入口拒绝无效目标版本: %v", err)
+			}
+			requireNoUpgradeStage(t, paths)
+		})
+	}
+}
+
+func TestWrongReleaseVersionCannotReplaceInstallation(t *testing.T) {
+	for _, output := range []string{"yz-agent v0.0.1", "xboard-node v2.29.0", "invalid", "yz-agent dev"} {
+		t.Run(output, func(t *testing.T) {
+			paths, ops := upgradeFixture(t)
+			ops.run = func(string, ...string) ([]byte, error) { return []byte(output), nil }
+			ops.restart = func() error { t.Fatal("版本不匹配仍重启"); return nil }
+			if _, err := upgradeBinaries(paths, "v2.29.0", ops); err == nil {
+				t.Fatal("错版本升级报成功")
+			}
+			requireOriginalUpgradeFiles(t, paths)
+		})
+	}
+	for _, actual := range []string{"yz-agent v1.13", "yz-agent 1.13.0", "yz-agent v1.13.0"} {
+		if err := verifyUpgradeVersion("v1.13.0", []byte(actual)); err != nil {
+			t.Fatal("合法版本号比较失败", err)
+		}
 	}
 }

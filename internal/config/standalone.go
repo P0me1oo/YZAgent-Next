@@ -1,116 +1,18 @@
 package config
 
-import "fmt"
+import (
+	"fmt"
+	"net/netip"
+
+	"github.com/P0me1oo/YZ-Agent/internal/model"
+)
 
 // StandaloneConfig describes a locally-managed node that runs without panel
 // handshake, polling, reporting, or WebSocket sync.
 type StandaloneConfig struct {
-	Enabled bool                 `yaml:"enabled"`
-	Node    StandaloneNodeConfig `yaml:"node"`
-	Users   []StandaloneUser     `yaml:"users"`
-}
-
-// StandaloneNodeConfig captures the subset of panel node config that is needed
-// to generate a working local inbound.
-type StandaloneNodeConfig struct {
-	Protocol string `yaml:"protocol"`
-	ListenIP string `yaml:"listen_ip,omitempty"`
-
-	ServerPort  int    `yaml:"server_port"`
-	PortHopping string `yaml:"port_hopping,omitempty"`
-	Network     string `yaml:"network,omitempty"`
-
-	NetworkSettings  map[string]any              `yaml:"network_settings,omitempty"`
-	Routes           []StandaloneRouteRule       `yaml:"routes,omitempty"`
-	CustomRouteRules []StandaloneCustomRouteRule `yaml:"custom_route_rules,omitempty"`
-
-	Cipher    string `yaml:"cipher,omitempty"`
-	Plugin    string `yaml:"plugin,omitempty"`
-	PluginOpt string `yaml:"plugin_opts,omitempty"`
-	ServerKey string `yaml:"server_key,omitempty"`
-
-	TLS         int            `yaml:"tls,omitempty"`
-	Flow        string         `yaml:"flow,omitempty"`
-	Decryption  string         `yaml:"decryption,omitempty"`
-	TLSSettings map[string]any `yaml:"tls_settings,omitempty"`
-
-	Host       string `yaml:"host,omitempty"`
-	ServerName string `yaml:"server_name,omitempty"`
-
-	Version      int    `yaml:"version,omitempty"`
-	UpMbps       int    `yaml:"up_mbps,omitempty"`
-	DownMbps     int    `yaml:"down_mbps,omitempty"`
-	Obfs         string `yaml:"obfs,omitempty"`
-	ObfsPassword string `yaml:"obfs_password,omitempty"`
-
-	CongestionControl string `yaml:"congestion_control,omitempty"`
-	PaddingScheme     string `yaml:"padding_scheme,omitempty"`
-	Transport         string `yaml:"transport,omitempty"`
-	TrafficPattern    string `yaml:"traffic_pattern,omitempty"`
-
-	Multiplex           *StandaloneMultiplexConfig `yaml:"multiplex,omitempty"`
-	AcceptProxyProtocol *bool                      `yaml:"accept_proxy_protocol,omitempty"`
-	AutoFirewall        *bool                      `yaml:"auto_firewall,omitempty"`
-}
-
-type StandaloneRouteRule struct {
-	ID          int      `yaml:"id,omitempty"`
-	Match       []string `yaml:"match,omitempty"`
-	Action      string   `yaml:"action,omitempty"`
-	ActionValue string   `yaml:"action_value,omitempty"`
-	// 附加条件与面板路由相同：protocol 目前只有 bittorrent，port 为逗号分隔的端口或范围，
-	// network 为 tcp 或 udp；它们与 match 同时满足才命中。
-	Protocol []string `yaml:"protocol,omitempty"`
-	Port     string   `yaml:"port,omitempty"`
-	Network  string   `yaml:"network,omitempty"`
-}
-
-type StandaloneCustomRouteRule struct {
-	Name     string                `yaml:"name,omitempty"`
-	Disabled bool                  `yaml:"disabled,omitempty"`
-	Match    StandaloneRouteMatch  `yaml:"match,omitempty"`
-	Action   StandaloneRouteAction `yaml:"action,omitempty"`
-}
-
-type StandaloneRouteMatch struct {
-	Domains        []string `yaml:"domains,omitempty"`
-	DomainSuffixes []string `yaml:"domain_suffixes,omitempty"`
-	IPCIDRs        []string `yaml:"ip_cidrs,omitempty"`
-	Ports          []string `yaml:"ports,omitempty"`
-	Networks       []string `yaml:"networks,omitempty"`
-	SourceCIDRs    []string `yaml:"source_cidrs,omitempty"`
-	SourcePorts    []string `yaml:"source_ports,omitempty"`
-}
-
-type StandaloneRouteAction struct {
-	Type   string `yaml:"type,omitempty"`
-	Target string `yaml:"target,omitempty"`
-}
-
-type StandaloneMultiplexConfig struct {
-	Enabled        bool                    `yaml:"enabled"`
-	Protocol       string                  `yaml:"protocol,omitempty"`
-	MaxConnections int                     `yaml:"max_connections,omitempty"`
-	MinStreams     int                     `yaml:"min_streams,omitempty"`
-	MaxStreams     int                     `yaml:"max_streams,omitempty"`
-	Padding        bool                    `yaml:"padding,omitempty"`
-	Brutal         *StandaloneBrutalConfig `yaml:"brutal,omitempty"`
-}
-
-type StandaloneBrutalConfig struct {
-	Enabled  bool `yaml:"enabled"`
-	UpMbps   int  `yaml:"up_mbps,omitempty"`
-	DownMbps int  `yaml:"down_mbps,omitempty"`
-}
-
-type StandaloneUser struct {
-	ID          int    `yaml:"id"`
-	UUID        string `yaml:"uuid"`
-	SpeedLimit  int    `yaml:"speed_limit,omitempty"`
-	DeviceLimit int    `yaml:"device_limit,omitempty"`
-	// 并发连接数和每秒新建连接数上限，省略或填 0 表示不限制。
-	ConnLimit     int `yaml:"conn_limit,omitempty"`
-	ConnRateLimit int `yaml:"conn_rate_limit,omitempty"`
+	Enabled bool             `yaml:"enabled"`
+	Node    model.NodeSpec   `yaml:"node"`
+	Users   []model.UserSpec `yaml:"users"`
 }
 
 func (c *Config) IsStandalone() bool {
@@ -121,11 +23,25 @@ func (c *Config) validateStandalone() error {
 	if c.Standalone == nil {
 		return fmt.Errorf("standalone config is required when standalone mode is enabled")
 	}
-	if len(c.Nodes) > 0 {
-		return fmt.Errorf("standalone mode does not support top-level 'nodes'")
-	}
 
 	node := c.Standalone.Node
+	if node.AcceptProxyProtocol != nil && *node.AcceptProxyProtocol {
+		if len(node.TrustedProxyIPs) == 0 {
+			return fmt.Errorf("standalone.node.trusted_proxy_ips is required when accept_proxy_protocol is enabled")
+		}
+		if len(node.TrustedProxyIPs) > 128 {
+			return fmt.Errorf("standalone.node.trusted_proxy_ips exceeds limit (128)")
+		}
+		for _, value := range node.TrustedProxyIPs {
+			if ip, err := netip.ParseAddr(value); err == nil {
+				if ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
+					return fmt.Errorf("invalid standalone.node.trusted_proxy_ips entry %q", value)
+				}
+			} else if p, err := netip.ParsePrefix(value); err != nil || p.Bits() == 0 || p.Addr().Is4In6() || p.Addr().IsMulticast() {
+				return fmt.Errorf("invalid standalone.node.trusted_proxy_ips entry %q", value)
+			}
+		}
+	}
 	if node.Protocol == "" {
 		return fmt.Errorf("standalone.node.protocol is required")
 	}

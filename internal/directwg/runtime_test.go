@@ -19,7 +19,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/kernel/singbox"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel/xray"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"github.com/P0me1oo/YZ-Agent/internal/sourcepolicy"
 	"github.com/sagernet/sing-box/common/dialer"
 	wg "github.com/sagernet/sing-box/transport/wireguard"
@@ -146,7 +145,7 @@ func TestDirectWireGuardTCPUDPAndUsers(t *testing.T) {
 			} else {
 				cfg.CustomOutbound = []map[string]any{{"protocol": "freedom", "tag": "direct", "settings": map[string]any{"redirect": "127.0.0.1:0", "finalRules": []map[string]any{{"action": "allow", "network": "tcp,udp", "ip": []string{"127.0.0.1/32"}}}}}}
 			}
-			var base kernel.Kernel
+			var base kernel.ProxyKernel
 			if name == "xray" {
 				base = xray.New(cfg)
 			} else {
@@ -154,8 +153,8 @@ func TestDirectWireGuardTCPUDPAndUsers(t *testing.T) {
 			}
 			k := directwg.Wrap(base)
 			t.Cleanup(k.Stop)
-			n := &model.NodeSpec{Protocol: "wireguard", KernelType: name, ListenIP: "127.0.0.1", ServerPort: port, WireGuard: &panel.WireGuardConfig{PrivateKey: serverPriv, Address: []string{"10.0.0.1/32"}, MTU: 1420}}
-			users := []model.UserSpec{{ID: 1, UUID: "wg-runtime-user", DeviceLimit: 1, WireGuard: &panel.WireGuardPeer{PublicKey: clientPub, Address: []string{"10.0.0.2/32"}}}}
+			n := &model.NodeSpec{Protocol: "wireguard", KernelType: name, ListenIP: "127.0.0.1", ServerPort: port, WireGuard: &model.WireGuardConfig{PrivateKey: serverPriv, Address: []string{"10.0.0.1/32"}, MTU: 1420}}
+			users := []model.UserSpec{{ID: 1, UUID: "wg-runtime-user", DeviceLimit: 1, WireGuard: &model.WireGuardPeer{PublicKey: clientPub, Address: []string{"10.0.0.2/32"}}}}
 			if e = k.Start(t.Context(), n, users, kernel.TLSCert{}); e != nil {
 				t.Fatal(e)
 			}

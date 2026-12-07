@@ -64,9 +64,3 @@ func TestConfigInitRejectsInvalidPrivateTokenInput(t *testing.T) {
 		})
 	}
 }
-
-func TestConfigInitPrivateInputCapabilityHasNoSideEffects(t *testing.T) {
-	if err := runConfigInitWithInput([]string{"--supports-token-stdin"}, iotest.ErrReader(io.ErrUnexpectedEOF)); err != nil {
-		t.Fatal(err)
-	}
-}

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"github.com/P0me1oo/YZ-Agent/internal/sourcepolicy"
 )
 
@@ -26,16 +25,16 @@ func TestRelayFirewallFailureKeepsRuntimeAndIgnoresLegacyPolicy(t *testing.T) {
 	s := newTestService(k)
 	fw := &lifecycleFirewall{kernel: k, err: errors.New("模拟端口放行失败")}
 	s.SetFirewallController(fw)
-	s.lastConfig = landingConfig()
-	s.lastConfig.Relay.EntryNodeID = 1
-	if !s.applyChanges(context.Background(), true, false) || !k.running || fw.releases != 0 || s.firewallNotice.Load() == nil {
+	s.runtime.lastConfig = landingConfig()
+	s.runtime.lastConfig.Relay.EntryNodeID = 1
+	if !s.applyChanges(context.Background(), true, false) || !k.running || fw.releases != 0 || s.firewall.notice.Load() == nil {
 		t.Fatal("放行失败不应停止中转或删除已有规则")
 	}
 	config := landingConfig()
 	config.Relay.EntryNodeID = 1
-	config.Relay.Firewall = &panel.RelayFirewallConfig{Status: "ready", Sources: []string{"192.0.2.1"}}
+	config.Relay.Firewall = &model.RelayFirewallConfig{Status: "ready", Sources: []string{"192.0.2.1"}}
 	fw.err = nil
-	if !s.applyConfigUpdate(context.Background(), config, computeConfigHash(config)) || k.reloadCalls != 0 || s.firewallNotice.Load() != nil {
+	if !s.applyConfigUpdate(context.Background(), config, computeConfigHash(config)) || k.reloadCalls != 0 || s.firewall.notice.Load() != nil {
 		t.Fatal("旧版来源策略不应重建监听，放行成功后应清除重试状态")
 	}
 	fw.err = errors.New("模拟系统规则写入失败")
@@ -50,14 +49,14 @@ func TestRelayFirewallReportsLaterConflictAndRecoveryWithoutConfigChange(t *test
 	s := newTestService(k)
 	fw := &lifecycleFirewall{kernel: k}
 	s.SetFirewallController(fw)
-	s.lastConfig = landingConfig()
-	s.lastConfig.Relay.EntryNodeID = 1
-	if !s.applyChanges(context.Background(), true, false) || s.firewallNotice.Load() != nil {
+	s.runtime.lastConfig = landingConfig()
+	s.runtime.lastConfig.Relay.EntryNodeID = 1
+	if !s.applyChanges(context.Background(), true, false) || s.firewall.notice.Load() != nil {
 		t.Fatal("初始来源规则未成功应用")
 	}
 	fw.err = errors.New("模拟端口规则写入失败")
 	s.trackAndEnforce(context.Background())
-	if s.firewallNotice.Load() == nil || !k.running || fw.releases != 0 {
+	if s.firewall.notice.Load() == nil || !k.running || fw.releases != 0 {
 		t.Fatal("运行后新增冲突必须回报告警并保留监听")
 	}
 	checks := len(fw.ports)
@@ -66,9 +65,9 @@ func TestRelayFirewallReportsLaterConflictAndRecoveryWithoutConfigChange(t *test
 		t.Fatal("每次流量采样不应重复检查防火墙")
 	}
 	fw.err = nil
-	s.lastFirewallRetry = time.Now().Add(-31 * time.Second)
+	s.firewall.lastRetry = time.Now().Add(-31 * time.Second)
 	s.trackAndEnforce(context.Background())
-	if s.firewallNotice.Load() != nil || k.reloadCalls != 0 {
+	if s.firewall.notice.Load() != nil || k.reloadCalls != 0 {
 		t.Fatal("冲突消除后应清除提示且不重载监听")
 	}
 }
@@ -117,22 +116,22 @@ func TestFirewallTracksStartupReloadFailureAndRecovery(t *testing.T) {
 	s := newTestService(k)
 	fw := &lifecycleFirewall{kernel: k}
 	s.SetFirewallController(fw)
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 18443}
-	s.lastUsers = []model.UserSpec{{ID: 1, UUID: "firewall-test-user"}}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 18443}
+	s.runtime.lastUsers = []model.UserSpec{{ID: 1, UUID: "firewall-test-user"}}
 	if !s.applyChanges(ctx, true, false) || len(fw.ports) != 1 {
 		t.Fatal("成功启动后未申请端口")
 	}
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 19443}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 19443}
 	if !s.applyChanges(ctx, true, false) || fw.ports[len(fw.ports)-1] != 19443 {
 		t.Fatal("重载后未同步新端口")
 	}
 	k.reloadErr = errors.New("监听失败")
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 20443}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 20443}
 	if s.applyChanges(ctx, true, false) || k.running || fw.releases != 1 {
 		t.Fatal("重载失败后未停止监听并回收规则")
 	}
 	k.reloadErr = nil
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 21443}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 21443}
 	if !s.applyChanges(ctx, true, false) || !k.running {
 		t.Fatal("修正配置后无法恢复")
 	}
@@ -148,14 +147,14 @@ func TestFirewallFailureCannotReportRunning(t *testing.T) {
 	s := newTestService(k)
 	fw := &lifecycleFirewall{kernel: k, err: errors.New("规则无法写入")}
 	s.SetFirewallController(fw)
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 18443}
-	s.lastUsers = []model.UserSpec{{ID: 1, UUID: "firewall-test-user"}}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 18443}
+	s.runtime.lastUsers = []model.UserSpec{{ID: 1, UUID: "firewall-test-user"}}
 	var status RuntimeStatus
 	s.SetStatusHandler(func(value RuntimeStatus) { status = value })
 	if s.applyChanges(context.Background(), true, false) {
 		t.Fatal("规则失败不能视为启动成功")
 	}
-	if k.running || status != RuntimeFailed || s.appliedState.Config != nil || fw.releases != 1 {
+	if k.running || status != RuntimeFailed || s.runtime.applied.Config != nil || fw.releases != 1 {
 		t.Fatal("防火墙失败后仍保留运行状态或没有回收部分规则")
 	}
 }
@@ -168,10 +167,10 @@ func TestSourceFirewallMustSucceedBeforeFirstListenAndRecovers(t *testing.T) {
 		if !missing {
 			s.SetFirewallController(fw)
 		}
-		s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 18443,
+		s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 18443,
 			SourcePolicy: &sourcepolicy.Policy{Mode: "whitelist", AllowIPs: []string{"198.51.100.7"}}}
-		s.lastUsers = []model.UserSpec{{ID: 1}}
-		if s.startKernel(context.Background(), s.lastConfig, s.lastUsers) || k.startCalls != 0 || k.running || s.runtimeError == nil {
+		s.runtime.lastUsers = []model.UserSpec{{ID: 1}}
+		if s.startKernel(context.Background(), s.runtime.lastConfig, s.runtime.lastUsers) || k.startCalls != 0 || k.running || s.runtime.err == nil {
 			t.Fatal("防火墙失败时出现了监听或未报告失败")
 		}
 		fw.err = nil
@@ -180,9 +179,9 @@ func TestSourceFirewallMustSucceedBeforeFirstListenAndRecovers(t *testing.T) {
 		if k.startCalls != 0 {
 			t.Fatal("没有遵守失败重试间隔")
 		}
-		s.lastFirewallRetry = time.Now().Add(-31 * time.Second)
+		s.firewall.lastRetry = time.Now().Add(-31 * time.Second)
 		s.retrySourceFirewall(context.Background())
-		if k.startCalls != 1 || !k.running || s.runtimeError != nil {
+		if k.startCalls != 1 || !k.running || s.runtime.err != nil {
 			t.Fatal("防火墙恢复后未重新核验并启动")
 		}
 		for _, running := range fw.runningAtApply {
@@ -206,32 +205,32 @@ func TestSourceFirewallRuntimeFailureStopsLandingAndDoesNotBypassOtherErrors(t *
 	s := newTestService(k)
 	fw := &lifecycleFirewall{kernel: k}
 	s.SetFirewallController(fw)
-	s.lastConfig = landingConfig()
-	s.lastConfig.Relay.EntryNodeID = 1
-	s.lastConfig.SourcePolicy = &sourcepolicy.Policy{Mode: "blacklist", BlockIPs: []string{"198.51.100.7"}}
-	if !s.startKernel(context.Background(), s.lastConfig, nil) {
+	s.runtime.lastConfig = landingConfig()
+	s.runtime.lastConfig.Relay.EntryNodeID = 1
+	s.runtime.lastConfig.SourcePolicy = &sourcepolicy.Policy{Mode: "blacklist", BlockIPs: []string{"198.51.100.7"}}
+	if !s.startKernel(context.Background(), s.runtime.lastConfig, nil) {
 		t.Fatal("初始启动失败")
 	}
 	fw.err = errors.New("规则损坏且无权限恢复")
-	s.lastFirewallRetry = time.Now().Add(-6 * time.Second)
+	s.firewall.lastRetry = time.Now().Add(-6 * time.Second)
 	s.trackAndEnforce(context.Background())
-	if k.running || s.runtimeError == nil || s.firewallFailureHash == "" {
+	if k.running || s.runtime.err == nil || s.firewall.failureHash == "" {
 		t.Fatal("来源限制失败时错误地沿用了落地保留监听逻辑")
 	}
 	fw.err = nil
-	s.lastFirewallRetry = time.Now().Add(-31 * time.Second)
+	s.firewall.lastRetry = time.Now().Add(-31 * time.Second)
 	s.retrySourceFirewall(context.Background())
 	if !k.running || k.startCalls != 2 {
 		t.Fatal("落地防火墙恢复后未恢复节点")
 	}
 	fw.err = errors.New("再次失败")
-	s.applyFirewall(context.Background(), s.lastConfig, nil)
+	s.applyFirewall(context.Background(), s.runtime.lastConfig, nil)
 	fw.err = nil
 	k.startErr = errors.New("独立的内核配置错误")
-	s.lastFirewallRetry = time.Now().Add(-31 * time.Second)
+	s.firewall.lastRetry = time.Now().Add(-31 * time.Second)
 	s.retrySourceFirewall(context.Background())
 	starts := k.startCalls
-	s.lastFirewallRetry = time.Now().Add(-31 * time.Second)
+	s.firewall.lastRetry = time.Now().Add(-31 * time.Second)
 	s.retrySourceFirewall(context.Background())
 	if k.startCalls != starts || k.running {
 		t.Fatal("防火墙重试绕过了其他内核错误")
@@ -243,25 +242,25 @@ func TestPoolLandingFirewallFailureDoesNotRestartOrRelease(t *testing.T) {
 	s := newTestService(k)
 	fw := &lifecycleFirewall{kernel: k}
 	s.SetFirewallController(fw)
-	s.lastConfig = landingConfig()
-	s.lastConfig.Relay.EntryNodeID = 0
-	s.lastConfig.Relay.Firewall = &panel.RelayFirewallConfig{Version: 1, Status: "ready", Sources: []string{"192.0.2.1"}, ValidUntil: time.Now().Add(time.Minute).Unix()}
+	s.runtime.lastConfig = landingConfig()
+	s.runtime.lastConfig.Relay.EntryNodeID = 0
+	s.runtime.lastConfig.Relay.Firewall = &model.RelayFirewallConfig{Version: 1, Status: "ready", Sources: []string{"192.0.2.1"}, ValidUntil: time.Now().Add(time.Minute).Unix()}
 	if !s.applyChanges(context.Background(), true, false) || !k.running {
 		t.Fatal("start failed")
 	}
-	config := *s.lastConfig
+	config := *s.runtime.lastConfig
 	relay := *config.Relay
-	relay.Firewall = &panel.RelayFirewallConfig{Version: 1, Status: "pending"}
+	relay.Firewall = &model.RelayFirewallConfig{Version: 1, Status: "pending"}
 	config.Relay = &relay
 	fw.err = errors.New("cannot verify full pool")
 	if !s.applyConfigUpdate(context.Background(), &config, computeConfigHash(&config)) {
 		t.Fatal("update rejected")
 	}
-	if !k.running || fw.releases != 0 || k.reloadCalls != 0 || s.firewallNotice.Load() == nil {
+	if !k.running || fw.releases != 0 || k.reloadCalls != 0 || s.firewall.notice.Load() == nil {
 		t.Fatal("failed policy changed runtime")
 	}
 	fw.err = nil
-	if !s.applyFirewall(context.Background(), &config, nil) || s.firewallNotice.Load() != nil {
+	if !s.applyFirewall(context.Background(), &config, nil) || s.firewall.notice.Load() != nil {
 		t.Fatal("recovery not reported")
 	}
 }
@@ -279,15 +278,15 @@ func TestSourceFirewallSkipsFiveSecondReapplyWhenConfigUnchanged(t *testing.T) {
 			AllowIPs: []string{"198.51.100.7"},
 		},
 	}
-	s.lastConfig = cfg
-	s.lastConfigHash = computeConfigHash(cfg)
-	s.lastUsers = []model.UserSpec{{ID: 1, UUID: "u-1"}}
-	if !s.startKernel(context.Background(), s.lastConfig, s.lastUsers) {
+	s.runtime.lastConfig = cfg
+	s.runtime.lastConfigHash = computeConfigHash(cfg)
+	s.runtime.lastUsers = []model.UserSpec{{ID: 1, UUID: "u-1"}}
+	if !s.startKernel(context.Background(), s.runtime.lastConfig, s.runtime.lastUsers) {
 		t.Fatal("初始启动失败")
 	}
 	initialApplies := len(fw.ports)
 	for _, elapsed := range []time.Duration{6 * time.Second, 15 * time.Second, 35 * time.Second} {
-		s.lastFirewallRetry = time.Now().Add(-elapsed)
+		s.firewall.lastRetry = time.Now().Add(-elapsed)
 		s.trackAndEnforce(context.Background())
 		if len(fw.ports) != initialApplies {
 			t.Fatalf("期望配置未变化且防火墙正常时不应在采样周期重复执行 applyFirewall（elapsed=%s, got=%d, want=%d）", elapsed, len(fw.ports), initialApplies)

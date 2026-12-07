@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"sync"
-	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/devicegate"
 	"github.com/P0me1oo/YZ-Agent/internal/deviceip"
@@ -17,7 +16,7 @@ import (
 
 // Managed 在普通 WG 节点上管理用户隧道，其余协议原样交给现有核心。
 type Managed struct {
-	kernel.Kernel
+	kernel.ProxyKernel
 	mu      sync.Mutex
 	state   *State
 	runtime *Runtime
@@ -26,12 +25,8 @@ type Managed struct {
 	node    *model.NodeSpec
 }
 
-func Wrap(base kernel.Kernel) kernel.Kernel {
-	m := &Managed{Kernel: base, state: newState()}
-	if reader, ok := base.(kernel.UsageReader); ok {
-		return &usageManaged{Managed: m, reader: reader}
-	}
-	return m
+func Wrap(base kernel.ProxyKernel) kernel.ProxyKernel {
+	return &Managed{ProxyKernel: base, state: newState()}
 }
 
 func (m *Managed) RetireTraffic(candidates model.TrafficCounters) model.TrafficCounters {
@@ -42,12 +37,9 @@ func (m *Managed) RetireTraffic(candidates model.TrafficCounters) model.TrafficC
 	m.state.mu.Lock()
 	defer m.state.mu.Unlock()
 	if len(m.state.totals) == 0 && len(m.state.users) == 0 {
-		if retire, ok := m.Kernel.(kernel.TrafficRetirer); ok {
-			return retire.RetireTraffic(candidates)
-		}
-		return model.TrafficCounters{}
+		return m.ProxyKernel.RetireTraffic(candidates)
 	}
-	base, _, _, err := m.Kernel.GetUserTraffic(context.Background())
+	base, _, _, err := m.ProxyKernel.GetUserTraffic(context.Background())
 	if err != nil {
 		return model.TrafficCounters{}
 	}
@@ -63,12 +55,9 @@ func (m *Managed) RetireTraffic(candidates model.TrafficCounters) model.TrafficC
 			parts.Users[id] = base[id]
 		}
 	}
-	out := model.TrafficCounters{Users: make(map[int][2]int64)}
-	if retire, ok := m.Kernel.(kernel.TrafficRetirer); ok {
-		out = retire.RetireTraffic(parts)
-		if out.Users == nil {
-			out.Users = make(map[int][2]int64)
-		}
+	out := m.ProxyKernel.RetireTraffic(parts)
+	if out.Users == nil {
+		out.Users = make(map[int][2]int64)
 	}
 	for id, value := range eligible {
 		_, removed := out.Users[id]
@@ -80,6 +69,7 @@ func (m *Managed) RetireTraffic(candidates model.TrafficCounters) model.TrafficC
 	}
 	return out
 }
+
 func (m *Managed) Start(ctx context.Context, n *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -104,23 +94,24 @@ func (m *Managed) Start(ctx context.Context, n *model.NodeSpec, users []model.Us
 	m.direct = n.IsDirectWireGuard()
 	m.node = n
 	if !m.direct {
-		return m.Kernel.Start(ctx, n, users, tls)
+		return m.ProxyKernel.Start(ctx, n, users, tls)
 	}
-	router, ok := m.Kernel.(Router)
+	router, ok := m.ProxyKernel.(Router)
 	if !ok {
 		return fmt.Errorf("核心未提供普通 WG 路由接口")
 	}
-	if err := m.Kernel.Start(ctx, n, nil, tls); err != nil {
+	if err := m.ProxyKernel.Start(ctx, n, nil, tls); err != nil {
 		return err
 	}
 	runtime, err := start(n, model.WithHealthProbeUsers(n, users), m.state, router)
 	if err != nil {
-		m.Kernel.Stop()
+		m.ProxyKernel.Stop()
 		return err
 	}
 	m.runtime, m.users = runtime, cloneUsers(users)
 	return nil
 }
+
 func (m *Managed) Reload(ctx context.Context, n *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -131,12 +122,15 @@ func (m *Managed) Reload(ctx context.Context, n *model.NodeSpec, users []model.U
 	if direct || n.IsDirectWireGuard() {
 		return m.Start(ctx, n, users, tls)
 	}
-	return m.Kernel.Reload(ctx, n, users, tls)
+	return m.ProxyKernel.Reload(ctx, n, users, tls)
 }
+
 func (m *Managed) Stop() {
 	m.stop(false)
 }
+
 func (m *Managed) StopNow() { m.stop(true) }
+
 func (m *Managed) stop(immediate bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -144,29 +138,31 @@ func (m *Managed) stop(immediate bool) {
 		m.runtime.Close()
 		m.runtime = nil
 	}
-	if stopper, ok := m.Kernel.(kernel.ImmediateStopper); ok && immediate {
-		stopper.StopNow()
+	if immediate {
+		m.ProxyKernel.StopNow()
 	} else {
-		m.Kernel.Stop()
+		m.ProxyKernel.Stop()
 	}
 }
+
 func (m *Managed) IsRunning() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.direct {
-		return m.runtime != nil && m.runtime.ctx.Err() == nil && m.Kernel.IsRunning()
+		return m.runtime != nil && m.runtime.ctx.Err() == nil && m.ProxyKernel.IsRunning()
 	}
-	return m.Kernel.IsRunning()
+	return m.ProxyKernel.IsRunning()
 }
 
 func (m *Managed) UpdateUsers(users []model.UserSpec) (int, int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.direct {
-		return m.Kernel.UpdateUsers(users)
+		return m.ProxyKernel.UpdateUsers(users)
 	}
 	return m.updateLocked(users)
 }
+
 func (m *Managed) updateLocked(users []model.UserSpec) (int, int, error) {
 	if m.runtime == nil {
 		return 0, 0, fmt.Errorf("WireGuard 未运行")
@@ -182,7 +178,7 @@ func (m *Managed) updateLocked(users []model.UserSpec) (int, int, error) {
 func (m *Managed) GetUserTraffic(ctx context.Context) (map[int][2]int64, map[int]map[string]bool, int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	traffic, alive, count, err := m.Kernel.GetUserTraffic(ctx)
+	traffic, alive, count, err := m.ProxyKernel.GetUserTraffic(ctx)
 	if err != nil {
 		return nil, nil, 0, err
 	}
@@ -205,93 +201,47 @@ func (m *Managed) SetSpeedLimitFunc(fn func(string) *rate.Limiter) {
 	m.state.speed = fn
 	m.state.mu.Unlock()
 	// 普通 WG 的限速由外层处理，底层路由没有用户身份；关闭限速时也不给核心传入空函数。
-	m.Kernel.SetSpeedLimitFunc(func(uuid string) *rate.Limiter {
+	m.ProxyKernel.SetSpeedLimitFunc(func(uuid string) *rate.Limiter {
 		if fn == nil || uuid == "" {
 			return nil
 		}
 		return fn(uuid)
 	})
 }
+
 func (m *Managed) SetConnLimiter(l model.ConnLimiter) {
 	m.state.mu.Lock()
 	m.state.connLimiter = l
 	m.state.mu.Unlock()
-	m.Kernel.SetConnLimiter(l)
+	m.ProxyKernel.SetConnLimiter(l)
 }
 
 func (m *Managed) SetDeviceGate(gate *devicegate.Manager) {
 	m.state.mu.Lock()
 	m.state.deviceGate = gate
 	m.state.mu.Unlock()
-	if consumer, ok := m.Kernel.(kernel.DeviceGateConsumer); ok {
-		consumer.SetDeviceGate(gate)
-	}
+	m.ProxyKernel.SetDeviceGate(gate)
 }
-func (m *Managed) UpdateGlobalDevices(users map[int][]string) {
-	copyUsers := make(map[int][]string, len(users))
-	for id, ips := range users {
-		copyUsers[id] = append([]string(nil), ips...)
-	}
-	m.state.mu.Lock()
-	m.state.global = copyUsers
-	m.state.globalAt = time.Now()
-	m.state.mu.Unlock()
-	m.Kernel.UpdateGlobalDevices(users)
-}
-func (m *Managed) ClearGlobalDevices() {
-	m.state.mu.Lock()
-	m.state.global = nil
-	m.state.globalAt = time.Time{}
-	m.state.mu.Unlock()
-	m.Kernel.ClearGlobalDevices()
-}
-func (m *Managed) NeedsStableSpeedLimiter() bool {
-	v, ok := m.Kernel.(kernel.StableSpeedLimiterConsumer)
-	return ok && v.NeedsStableSpeedLimiter()
-}
-func (m *Managed) RefreshSpeedLimits() {
-	if v, ok := m.Kernel.(kernel.SpeedLimitRefresher); ok {
-		v.RefreshSpeedLimits()
-	}
-}
+
 func (m *Managed) GetRelayTraffic(ctx context.Context) (map[int][2]int64, error) {
-	if v, ok := m.Kernel.(kernel.RelayTrafficReader); ok {
+	if v, ok := m.ProxyKernel.(kernel.RelayTelemetry); ok {
 		return v.GetRelayTraffic(ctx)
 	}
 	return nil, nil
 }
+
 func (m *Managed) GetRelayUserTraffic(ctx context.Context) (map[int]map[int][2]int64, error) {
-	if v, ok := m.Kernel.(kernel.RelayUserTrafficReader); ok {
+	if v, ok := m.ProxyKernel.(kernel.RelayTelemetry); ok {
 		return v.GetRelayUserTraffic(ctx)
 	}
 	return nil, nil
 }
+
 func (m *Managed) GetRelayUserAlive(ctx context.Context) (map[int]map[int]map[string]bool, error) {
-	if v, ok := m.Kernel.(kernel.RelayUserAliveReader); ok {
+	if v, ok := m.ProxyKernel.(kernel.RelayTelemetry); ok {
 		return v.GetRelayUserAlive(ctx)
 	}
 	return nil, nil
-}
-func (m *Managed) GetConnectionSnapshot(ctx context.Context) (map[int]int, map[int]map[int]int, error) {
-	m.mu.Lock()
-	direct := m.direct
-	m.mu.Unlock()
-	if !direct {
-		if v, ok := m.Kernel.(kernel.ConnectionSnapshotReader); ok {
-			return v.GetConnectionSnapshot(ctx)
-		}
-		return nil, nil, nil
-	}
-	m.state.mu.Lock()
-	defer m.state.mu.Unlock()
-	counts := make(map[int]int)
-	for id, u := range m.state.users {
-		if id <= 0 {
-			continue
-		}
-		counts[id] = len(u.connections)
-	}
-	return counts, nil, nil
 }
 
 func cloneUsers(users []model.UserSpec) []model.UserSpec {
@@ -305,11 +255,9 @@ func cloneUsers(users []model.UserSpec) []model.UserSpec {
 // ProbeDial 透传诊断请求，保持包装后的双核心检查能力。
 func (m *Managed) ProbeDial(ctx context.Context, tag, network, address string) (net.Conn, error) {
 	m.mu.Lock()
-	base := m.Kernel
+	base := m.ProxyKernel
 	m.mu.Unlock()
-	if probe, ok := base.(interface {
-		ProbeDial(context.Context, string, string, string) (net.Conn, error)
-	}); ok {
+	if probe, ok := base.(kernel.HealthProber); ok {
 		return probe.ProbeDial(ctx, tag, network, address)
 	}
 	return nil, fmt.Errorf("核心不支持链路检查")
@@ -328,9 +276,7 @@ func (m *Managed) BeginHealthProbe(
 		return m.state.probe.Begin(ctx, destinations, sources)
 	}
 	m.mu.Unlock()
-	if probe, ok := m.Kernel.(interface {
-		BeginHealthProbe(context.Context, []string, []string) (func(), error)
-	}); ok {
+	if probe, ok := m.ProxyKernel.(kernel.HealthProber); ok {
 		return probe.BeginHealthProbe(ctx, destinations, sources)
 	}
 	return nil, probeauth.ErrDenied
@@ -342,10 +288,7 @@ func (m *Managed) GetIPConnectionSnapshot(ctx context.Context) (map[int]map[stri
 	direct := m.direct
 	m.mu.Unlock()
 	if !direct {
-		if reader, ok := m.Kernel.(kernel.IPConnectionSnapshotReader); ok {
-			return reader.GetIPConnectionSnapshot(ctx)
-		}
-		return nil, nil
+		return m.ProxyKernel.GetIPConnectionSnapshot(ctx)
 	}
 	m.state.mu.Lock()
 	defer m.state.mu.Unlock()
@@ -366,4 +309,8 @@ func (m *Managed) GetIPConnectionSnapshot(ctx context.Context) (map[int]map[stri
 	return counts, nil
 }
 
-var _ kernel.IPConnectionSnapshotReader = (*Managed)(nil)
+var (
+	_ kernel.ProxyKernel    = (*Managed)(nil)
+	_ kernel.RelayTelemetry = (*Managed)(nil)
+	_ kernel.HealthProber   = (*Managed)(nil)
+)

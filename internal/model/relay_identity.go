@@ -7,6 +7,12 @@ import (
 	"strings"
 )
 
+// RelayUserName 生成仅用于核心内部选路的账号名，不包含可用于认证的原始凭据。
+func RelayUserName(user UserSpec, routeID int) string {
+	digest := sha256.Sum256([]byte(user.UUID))
+	return fmt.Sprintf("relay-u%d-r%d-%x", user.ID, routeID, digest[:16])
+}
+
 func RelayCredential(user UserSpec, route int) string {
 	if len(user.UUID) != 36 {
 		return ""

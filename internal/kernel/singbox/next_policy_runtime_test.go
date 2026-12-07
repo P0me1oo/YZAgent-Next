@@ -15,7 +15,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	singM "github.com/sagernet/sing/common/metadata"
 )
 
@@ -69,11 +68,17 @@ func TestNextExportedPolicySnapshots(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var wire panel.NodeConfig
+			var wire model.NodeSpec
 			if err = json.Unmarshal(raw, &wire); err != nil {
 				t.Fatal(err)
 			}
-			node := model.NodeSpecFromPanel(&wire)
+			node := func() *model.NodeSpec {
+				c := (&wire).Clone()
+				if c != nil {
+					c.PanelManaged = true
+				}
+				return c
+			}()
 			err = model.ValidateNodeSpec(node, config.KernelConfig{Type: kind})
 			if err != nil {
 				t.Fatal(err)
@@ -103,11 +108,17 @@ func TestNextConfiguredExitBlockAndRemovalRuntime(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var wire panel.NodeConfig
+			var wire model.NodeSpec
 			if err = json.Unmarshal(raw, &wire); err != nil {
 				t.Fatal(err)
 			}
-			node := model.NodeSpecFromPanel(&wire)
+			node := func() *model.NodeSpec {
+				c := (&wire).Clone()
+				if c != nil {
+					c.PanelManaged = true
+				}
+				return c
+			}()
 			node.ServerPort = runtimeDualPort(t)
 			node.ListenIP = "127.0.0.1"
 			// A real local SOCKS exit has a distinguishable response from the default exit.
@@ -169,11 +180,17 @@ func TestNextAllConfiguredExitProtocolsStartBothCores(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var wire panel.NodeConfig
+				var wire model.NodeSpec
 				if err = json.Unmarshal(raw, &wire); err != nil {
 					t.Fatal(err)
 				}
-				node := model.NodeSpecFromPanel(&wire)
+				node := func() *model.NodeSpec {
+					c := (&wire).Clone()
+					if c != nil {
+						c.PanelManaged = true
+					}
+					return c
+				}()
 				err = model.ValidateNodeSpec(node, config.KernelConfig{Type: kind})
 				if err != nil {
 					t.Fatal(err)

@@ -48,10 +48,9 @@ import (
 //
 // Priority Logic (when CertMode is empty):
 //
-//  1. "http" (if auto_tls is true)
-//  2. "content" (if both CertContent and KeyContent are provided)
-//  3. "file" (if both CertFile and KeyFile paths are provided)
-//  4. "none" (default)
+//  1. "content" (if both CertContent and KeyContent are provided)
+//  2. "file" (if both CertFile and KeyFile paths are provided)
+//  3. "none" (default)
 type Manager struct {
 	status      atomic.Pointer[Status]
 	fileSources map[string]bool
@@ -237,7 +236,7 @@ func acmeFingerprint(cfg config.CertConfig) string {
 	b.WriteString(strings.ToLower(strings.TrimSpace(cfg.CertMode)))
 	b.WriteByte('|')
 	b.WriteString(strings.TrimSpace(cfg.Domain))
-	fmt.Fprintf(&b, "|%s|%d|%t|", cfg.CertDir, cfg.HTTPPort, cfg.AutoTLS)
+	fmt.Fprintf(&b, "|%s|%d|", cfg.CertDir, cfg.HTTPPort)
 	b.WriteByte('|')
 	b.WriteString(strings.TrimSpace(cfg.Email))
 	b.WriteByte('|')
@@ -260,9 +259,6 @@ func resolveModeFor(cfg config.CertConfig) string {
 	if mode != "" {
 		return mode
 	}
-	if cfg.AutoTLS {
-		return "http"
-	}
 	if cfg.CertContent != "" && cfg.KeyContent != "" {
 		return "content"
 	}
@@ -272,25 +268,8 @@ func resolveModeFor(cfg config.CertConfig) string {
 	return "none"
 }
 
-// resolveMode returns the effective cert mode, handling backward compat for auto_tls.
 func (m *Manager) resolveMode() string {
-	mode := strings.ToLower(strings.TrimSpace(m.cfg.CertMode))
-	if mode != "" {
-		return mode
-	}
-	// Backward compat: auto_tls: true → "http"
-	if m.cfg.AutoTLS {
-		return "http"
-	}
-	// Inline PEM content provided → "content"
-	if m.cfg.CertContent != "" && m.cfg.KeyContent != "" {
-		return "content"
-	}
-	// If cert/key file paths are provided → "file"
-	if m.cfg.CertFile != "" && m.cfg.KeyFile != "" {
-		return "file"
-	}
-	return "none"
+	return resolveModeFor(m.cfg)
 }
 
 func (m *Manager) HasCert() bool {

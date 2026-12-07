@@ -21,25 +21,23 @@ func (s *Service) blockLogPath() string {
 }
 
 func (s *Service) initializeBlockLog() {
-	sink, ok := s.sink.(controlplane.BlockLogSink)
-	if !ok || s.blockLog == nil {
+	if s.cp == nil || !s.cp.SupportsReporting() || s.telemetry.blockLog == nil {
 		return
 	}
-	if err := s.blockLog.Restore(s.blockLogPath()); err != nil {
+	if err := s.telemetry.blockLog.Restore(s.blockLogPath()); err != nil {
 		nlog.Core().Warn("路由拦截记录缓存恢复失败，保留原文件", "error", err)
-		// 不覆盖用途不明或损坏的缓存，代理服务仍可继续运行。
-		s.blockLogFailed = true
+		s.telemetry.blockLogFailed = true
 		return
 	}
-	s.blockLog.Enable(sink.BlockLogEnabled())
+	s.telemetry.blockLog.Enable(s.cp.BlockLogEnabled())
 }
 
 // 上报有独立的协程和超时，不与流量结算或连接回调相互等待。
 func (s *Service) startBlockLog(ctx context.Context) func() {
-	sink, ok := s.sink.(controlplane.BlockLogSink)
-	if !ok || s.blockLog == nil || s.blockLogFailed {
+	if s.cp == nil || !s.cp.SupportsReporting() || s.telemetry.blockLog == nil || s.telemetry.blockLogFailed {
 		return func() {}
 	}
+	sink := s.cp
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -51,7 +49,7 @@ func (s *Service) startBlockLog(ctx context.Context) func() {
 			case <-run.Done():
 				return
 			case <-ticker.C:
-				s.blockLog.Enable(sink.BlockLogEnabled())
+				s.telemetry.blockLog.Enable(sink.BlockLogEnabled())
 				flush, stop := context.WithTimeout(run, 10*time.Second)
 				s.flushBlockLog(flush, sink)
 				stop()
@@ -61,8 +59,7 @@ func (s *Service) startBlockLog(ctx context.Context) func() {
 	return func() {
 		cancel()
 		<-done
-		// Run 的退出分支已停止核心；这里只停止采集并保存最后的队列。
-		s.blockLog.Enable(false)
+		s.telemetry.blockLog.Enable(false)
 		flush, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
 		s.flushBlockLog(flush, sink)
@@ -72,23 +69,23 @@ func (s *Service) startBlockLog(ctx context.Context) func() {
 func (s *Service) flushBlockLog(ctx context.Context, sink controlplane.BlockLogSink) {
 	path := s.blockLogPath()
 	defer func() {
-		if err := s.blockLog.Save(path); err != nil {
+		if err := s.telemetry.blockLog.Save(path); err != nil {
 			nlog.Core().Warn("路由拦截记录缓存保存失败", "error", err)
 		}
-		if count := s.blockLog.Dropped(); count > 0 {
+		if count := s.telemetry.blockLog.Dropped(); count > 0 {
 			nlog.Core().Warn("路由拦截记录队列已满，部分记录未保存", "count", count)
 		}
 	}()
-	if _, err := s.blockLog.Next(); err != nil {
+	if _, err := s.telemetry.blockLog.Next(); err != nil {
 		return
 	}
-	count, err := s.blockLog.Checkpoint(path)
+	count, err := s.telemetry.blockLog.Checkpoint(path)
 	if err != nil {
 		nlog.Core().Warn("路由拦截记录缓存保存失败", "error", err)
 		return
 	}
 	for i := 0; i < count && ctx.Err() == nil; i++ {
-		batch, err := s.blockLog.Next()
+		batch, err := s.telemetry.blockLog.Next()
 		if err != nil {
 			nlog.Core().Warn("路由拦截记录批次创建失败")
 			return
@@ -100,6 +97,6 @@ func (s *Service) flushBlockLog(ctx context.Context, sink controlplane.BlockLogS
 			nlog.Core().Warn("路由拦截记录上报未确认", "error", err)
 			return
 		}
-		s.blockLog.Ack(batch.ID)
+		s.telemetry.blockLog.Ack(batch.ID)
 	}
 }

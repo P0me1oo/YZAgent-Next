@@ -25,7 +25,7 @@ func TestLegacyDirectOutboundReloadMode(t *testing.T) {
 			}}}
 			legacy := *native
 			legacy.CustomOutbounds = []model.OutboundConfig{{Tag: "direct", Protocol: "direct", Settings: M{
-				"sendThrough": tc.source,
+				"send_through": tc.source,
 			}}}
 			cfg := config.KernelConfig{Type: "singbox", LogLevel: "fatal", ConfigDir: t.TempDir()}
 			user := runtimeUser(t, 9301)
@@ -71,11 +71,11 @@ func TestLegacyDirectOutboundReloadMode(t *testing.T) {
 func TestLegacyDirectOutboundInvalidConfigRecovery(t *testing.T) {
 	valid := runtimeNode(t, "shadowsocks2022-128")
 	valid.CustomOutbounds = []model.OutboundConfig{{Tag: "direct", Protocol: "direct", Settings: M{
-		"domainStrategy": "ForceIPv4", "send_through": "127.0.0.2",
+		"domain_strategy": "ipv4_only", "send_through": "127.0.0.2",
 	}}}
 	invalid := *valid
 	invalid.CustomOutbounds = []model.OutboundConfig{{Tag: "direct", Protocol: "direct", Settings: M{
-		"domainStrategy": "ForceIPv6", "send_through": "127.0.0.2",
+		"domain_strategy": "ipv6_only", "send_through": "127.0.0.2",
 	}}}
 	user := runtimeUser(t, 9302)
 	users := []model.UserSpec{user}
@@ -83,7 +83,7 @@ func TestLegacyDirectOutboundInvalidConfigRecovery(t *testing.T) {
 	t.Cleanup(s.Stop)
 	checkError := func(err error) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), "custom_outbounds[0]") || !strings.Contains(err.Error(), "domainStrategy") {
+		if err == nil || !strings.Contains(err.Error(), "custom_outbounds[0]") || !strings.Contains(err.Error(), "domain_strategy") {
 			t.Fatalf("未返回出站转换的准确原因: %v", err)
 		}
 	}

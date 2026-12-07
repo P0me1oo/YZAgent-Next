@@ -16,7 +16,7 @@ import (
 func TestOperationsProbeBothCoresExcludesUserAccounting(t *testing.T) {
 	for _, name := range []string{"xray", "singbox"} {
 		t.Run(name, func(t *testing.T) {
-			var k kernel.Kernel
+			var k kernel.ProxyKernel
 			if name == "xray" {
 				k = xkernel.New(config.KernelConfig{CustomOutbound: []map[string]any{{
 					"tag": "direct", "protocol": "freedom",

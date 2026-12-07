@@ -71,7 +71,7 @@ func TestWireGuardCrossHost(t *testing.T) {
 		t.Fatal("必须指定测试端口")
 	}
 	cfg := config.KernelConfig{Type: kind, LogLevel: "fatal", ConfigDir: t.TempDir()}
-	newCore := func() kernel.Kernel {
+	newCore := func() kernel.ProxyKernel {
 		if kind == "xray" {
 			return xray.New(cfg)
 		}
@@ -129,7 +129,7 @@ func TestWireGuardCrossHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer core.Stop()
-	user.UUID = relayCredential(user, 12)
+	user.UUID = model.RelayCredential(user, 12)
 	client := runtimeClient(t, node, user)
 	target := Mtd.ParseSocksaddr("198.51.100.10:80")
 	// 每个方向、每个并发数传输相同总量，收到应答后才记为成功。

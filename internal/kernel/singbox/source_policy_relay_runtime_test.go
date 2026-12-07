@@ -50,7 +50,7 @@ func TestSourcePolicyRelayRuntime(t *testing.T) {
 			check := func(route int, pass bool, port string) {
 				t.Helper()
 				routed := user
-				routed.UUID = relayCredential(user, route)
+				routed.UUID = model.RelayCredential(user, route)
 				client := routeTestClient(t, entry, routed)
 				marker := "direct"
 				if route == 12 {
@@ -66,7 +66,7 @@ func TestSourcePolicyRelayRuntime(t *testing.T) {
 					}
 				}
 			}
-			reload := func(core kernel.Kernel, n *model.NodeSpec, users []model.UserSpec) {
+			reload := func(core kernel.ProxyKernel, n *model.NodeSpec, users []model.UserSpec) {
 				t.Helper()
 				if err := core.Reload(t.Context(), n, users, kernel.TLSCert{}); err != nil {
 					t.Fatal(err)

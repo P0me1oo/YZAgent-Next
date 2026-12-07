@@ -74,9 +74,9 @@ func TestValidateCustomOutbounds(t *testing.T) {
 			wantErr:   "custom_outbounds[0].settings.proxy_tag is reserved",
 		},
 		{
-			name:      "reserved camel case key in settings",
+			name:      "camel case proxyTag rejected",
 			outbounds: []OutboundConfig{{Tag: "proxy", Protocol: "socks", Settings: map[string]any{"proxyTag": "bad", "server": "2.2.2.2", "server_port": 1080}}},
-			wantErr:   "custom_outbounds[0].settings.proxyTag is reserved",
+			wantErr:   `unsupported setting "proxyTag"`,
 		},
 		{
 			name:      "invalid server_port",
@@ -84,9 +84,9 @@ func TestValidateCustomOutbounds(t *testing.T) {
 			wantErr:   "custom_outbounds[0].settings.server_port must be between 1 and 65535",
 		},
 		{
-			name:      "invalid camel case serverPort",
+			name:      "camel case serverPort rejected",
 			outbounds: []OutboundConfig{{Tag: "proxy", Protocol: "socks", Settings: map[string]any{"server": "2.2.2.2", "serverPort": 70000}}},
-			wantErr:   "custom_outbounds[0].settings.serverPort must be between 1 and 65535",
+			wantErr:   `unsupported setting "serverPort"`,
 		},
 	}
 

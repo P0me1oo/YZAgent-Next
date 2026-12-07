@@ -16,7 +16,7 @@ func TestLeaseCacheExpiryClosesSingboxTCPAndUDP(t *testing.T) {
 	gate.SetUsers([]int{1})
 	tracker := NewConnTracker(0)
 	tracker.SetUserMap(map[string]int{"lease-cache-test": 1})
-	tracker.deviceGate.Store(gate)
+	tracker.SetDeviceGate(gate)
 	server, peer := net.Pipe()
 	wrapped := tracker.RoutedConnection(t.Context(), server, testInboundContext("lease-cache-test", "8.8.8.8"), nil, nil)
 	t.Cleanup(func() { _ = wrapped.Close(); _ = peer.Close() })

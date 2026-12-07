@@ -5,8 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/P0me1oo/YZ-Agent/internal/config"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
+	"gopkg.in/yaml.v3"
 )
 
 func TestPanelRouteConditionsNormalizes(t *testing.T) {
@@ -69,15 +68,14 @@ func TestRouteSniffProtocols(t *testing.T) {
 }
 
 func TestPanelRouteFieldsMapping(t *testing.T) {
-	var nc panel.NodeConfig
+	var spec NodeSpec
 	payload := `{"protocol":"vless","routes":[
 		{"id":3,"match":[],"action":"block","protocol":["bittorrent"],"port":"25, 6881-6889","network":"udp"},
 		{"id":4,"match":["example.com"],"action":"direct"}
 	]}`
-	if err := json.Unmarshal([]byte(payload), &nc); err != nil {
+	if err := json.Unmarshal([]byte(payload), &spec); err != nil {
 		t.Fatal(err)
 	}
-	spec := NodeSpecFromPanel(&nc)
 	want := RouteRule{ID: 3, Action: "block", Protocols: []string{"bittorrent"}, Ports: []string{"25", "6881-6889"}, Networks: []string{"udp"}}
 	if !reflect.DeepEqual(spec.Routes[0], want) {
 		t.Fatalf("route = %#v, want %#v", spec.Routes[0], want)
@@ -94,18 +92,17 @@ func TestRouteRuleSerializationKeepsLegacyShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) != `{"ID":1,"Match":["example.com"],"Action":"block","ActionValue":""}` {
+	if string(data) != `{"id":1,"match":["example.com"],"action":"block"}` {
 		t.Fatalf("legacy route json = %s", data)
 	}
 }
 
 func TestStandaloneRouteConditions(t *testing.T) {
-	spec := NodeSpecFromStandalone(&config.Config{Standalone: &config.StandaloneConfig{
-		Enabled: true,
-		Node: config.StandaloneNodeConfig{Protocol: "vless", Routes: []config.StandaloneRouteRule{{
-			ID: 1, Action: "block", Protocol: []string{"bittorrent"}, Port: "6881-6889", Network: "tcp",
-		}}},
-	}})
+	var spec NodeSpec
+	raw := "protocol: vless\nroutes:\n  - id: 1\n    action: block\n    protocol: [bittorrent]\n    port: 6881-6889\n    network: tcp\n"
+	if err := yaml.Unmarshal([]byte(raw), &spec); err != nil {
+		t.Fatal(err)
+	}
 	want := RouteRule{ID: 1, Action: "block", Protocols: []string{"bittorrent"}, Ports: []string{"6881-6889"}, Networks: []string{"tcp"}}
 	if !reflect.DeepEqual(spec.Routes[0], want) {
 		t.Fatalf("standalone route = %#v, want %#v", spec.Routes[0], want)

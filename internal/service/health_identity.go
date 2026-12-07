@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 )
 
@@ -34,8 +35,6 @@ func healthProbeSources(ctx context.Context, forwarding string) ([]string, error
 		lookup, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		ips, err := net.DefaultResolver.LookupNetIP(lookup, "ip", forwarding)
-		// A broken forwarding endpoint must not suppress the local/relay
-		// checks. Its own protocol request reports the DNS or source failure.
 		if err != nil {
 			slices.Sort(sources)
 			return slices.Compact(sources), nil
@@ -53,9 +52,7 @@ func healthProbeSources(ctx context.Context, forwarding string) ([]string, error
 func (s *Service) beginHealthProbe(
 	ctx context.Context, destinations []string, forwarding string,
 ) (func(), error) {
-	probe, ok := s.kernel.(interface {
-		BeginHealthProbe(context.Context, []string, []string) (func(), error)
-	})
+	probe, ok := s.runtime.kernel.(kernel.HealthProber)
 	if !ok {
 		return nil, errors.New("核心不支持独立探测身份")
 	}

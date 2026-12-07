@@ -21,6 +21,10 @@ func TestIPConnectionsMergeDrainingInstances(t *testing.T) {
 	if err != nil || counts[1]["8.8.8.8"] != 4 || len(counts[1]) != 3 || counts[1]["2606:4700:1:2::1"] != 2 {
 		t.Fatalf("热重载连接汇总错误: %v %v", counts, err)
 	}
+	usage := core.ReadUserUsage(context.Background(), []int{1})
+	if got := usage.Users[1]; got == nil || got.Count != 10 || got.IPConnections()["8.8.8.8"] != 4 || got.IPConnections()["2606:4700:1:2::1"] != 2 || got.IPConnections()["2606:4700:1:2::2"] != 2 || len(got.IPConnections()) != 3 {
+		t.Fatalf("按需实时采样连接汇总错误: %+v", got)
+	}
 	for _, d := range []*LimitDispatcher{current, previous} {
 		for _, ip := range []string{"8.8.8.8", "8.8.8.8", "2606:4700:1:2::1", "2606:4700:1:2::2", "127.0.0.1"} {
 			d.delConn(email, ip)

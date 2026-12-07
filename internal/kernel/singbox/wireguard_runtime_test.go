@@ -34,7 +34,7 @@ func TestWireGuardRelayReload(t *testing.T) {
 				user := runtimeUser(t, 950)
 				core := relayStartCore(t, entryKind, entry, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
 				selected := user
-				selected.UUID = relayCredential(user, 12)
+				selected.UUID = model.RelayCredential(user, 12)
 				for run := 0; run < 2; run++ {
 					if run > 0 {
 						if err := core.Reload(t.Context(), entry, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
@@ -89,7 +89,7 @@ func TestWireGuardRelayRuntime(t *testing.T) {
 					cert := runtimeCertificate(t)
 					entry := relayStartCore(t, entryKernel, node, []model.UserSpec{user, retained}, cert, relayMarkerEcho(t, "direct"))
 					selected := user
-					selected.UUID = relayCredential(user, 12)
+					selected.UUID = model.RelayCredential(user, 12)
 					for _, network := range []string{"tcp", "udp"} {
 						relayMarkerExchange(t, runtimeClient(t, node, selected), "wg", network)
 					}
@@ -175,7 +175,7 @@ func TestWireGuardMultipleLandingsAndTraffic(t *testing.T) {
 		t.Run(entryKernel, func(t *testing.T) {
 			node := runtimeNode(t, "vless")
 			node.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11}
-			var landings []kernel.Kernel
+			var landings []kernel.ProxyKernel
 			for i, kind := range []string{"xray", "singbox"} {
 				sender, receiver := runtimeWireGuardPair(t)
 				landing := runtimeNode(t, "wireguard")
@@ -187,7 +187,7 @@ func TestWireGuardMultipleLandingsAndTraffic(t *testing.T) {
 			entry := relayStartCore(t, entryKernel, node, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
 			for i, marker := range []string{"xray", "singbox"} {
 				selected := user
-				selected.UUID = relayCredential(user, 12+i)
+				selected.UUID = model.RelayCredential(user, 12+i)
 				for _, network := range []string{"tcp", "udp"} {
 					relayMarkerExchange(t, runtimeClient(t, node, selected), marker, network)
 				}

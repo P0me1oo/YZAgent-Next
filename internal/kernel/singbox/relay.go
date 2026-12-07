@@ -2,7 +2,6 @@ package singbox
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"strings"
 
@@ -19,44 +18,18 @@ type relayIdentity struct {
 	UUID   string
 }
 
-// 线路身份只用于核心内部选路，日志中的名称不包含可用于认证的原始凭据。
-func relayUserName(user model.UserSpec, routeID int) string {
-	digest := sha256.Sum256([]byte(user.UUID))
-	return fmt.Sprintf("relay-u%d-r%d-%x", user.ID, routeID, digest[:16])
-}
-
-// 与面板 applyVlessRoute 保持一致；HY2 必须保留原始字符串的大小写。
-func relayCredential(user model.UserSpec, routeID int) string {
-	if len(user.UUID) != 36 {
-		return ""
-	}
-	return user.UUID[:14] + fmt.Sprintf("%04x", routeID) + user.UUID[18:]
-}
-
-func relayRouteIDs(nc *model.NodeSpec) []int {
-	if !nc.IsRelayEntry() {
-		return nil
-	}
-	ids := make([]int, 0, len(nc.Relay.Children)+1)
-	ids = append(ids, nc.Relay.RouteID)
-	for _, child := range nc.Relay.Children {
-		ids = append(ids, child.RouteID)
-	}
-	return ids
-}
-
 func configureRelayUsers(inbound M, nc *model.NodeSpec, users []model.UserSpec) {
 	if inbound == nil || !nc.IsRelayEntry() {
 		return
 	}
-	routes := relayRouteIDs(nc)
+	routes := nc.RelayRouteIDs()
 	aliases := make([]M, 0, len(users)*len(routes))
 	for _, user := range users {
 		for _, routeID := range routes {
 			if !user.AllowsRelayRoute(routeID) {
 				continue
 			}
-			credential := relayCredential(user, routeID)
+			credential := model.RelayCredential(user, routeID)
 			alias := M{"name": relayAuthName(nc, user, routeID)}
 			switch nc.Protocol {
 			case "vless", "vmess":
@@ -200,6 +173,9 @@ func buildRelayLandingInbound(nc *model.NodeSpec, tc kernel.TLSCert) M {
 	landing := *nc
 	landing.Relay = nil
 	landing.Protocol = strings.ToLower(strings.TrimSpace(nc.Relay.Protocol))
+	if landing.Protocol == "hysteria" && landing.Version == 0 {
+		landing.Version = 2
+	}
 	if nc.Relay.ListenPort != 0 {
 		landing.ServerPort = nc.Relay.ListenPort
 	}
@@ -279,49 +255,7 @@ func (s *SingBox) GetRelayUserAlive(context.Context) (map[int]map[int]map[string
 	if ct == nil {
 		return nil, nil
 	}
-	return ct.relaySourceSnapshot(), nil
-}
-
-var _ kernel.RelayTrafficReader = (*SingBox)(nil)
-var _ kernel.RelayUserTrafficReader = (*SingBox)(nil)
-var _ kernel.RelayUserAliveReader = (*SingBox)(nil)
-
-// GetConnectionSnapshot 读取用户连接计数，并按入口实际出网节点拆分。
-func (s *SingBox) GetConnectionSnapshot(context.Context) (map[int]int, map[int]map[int]int, error) {
-	ct := s.connTrackerSafe()
-	if ct == nil {
-		return nil, nil, nil
-	}
-	counts := make(map[int]int)
-	ct.usersMu.RLock()
-	for uid, stats := range ct.users {
-		if n := stats.currentConns(); n > 0 {
-			counts[uid] = n
-		}
-	}
-	ct.usersMu.RUnlock()
-	relay := make(map[int]map[int]int)
-	ct.relaySourceMu.Lock()
-	for key, ips := range ct.relaySources {
-		for _, n := range ips {
-			if n > 0 {
-				if relay[key.userID] == nil {
-					relay[key.userID] = make(map[int]int)
-				}
-				relay[key.userID][key.nodeID] += n
-			}
-		}
-	}
-	ct.relaySourceMu.Unlock()
-	return counts, relay, nil
-}
-
-var _ kernel.ConnectionSnapshotReader = (*SingBox)(nil)
-
-// relaySourceKey 标识中转入口上的用户和实际出网节点，节点 0 表示入口直连。
-type relaySourceKey struct {
-	userID int
-	nodeID int
+	return ct.sessions.RelayUserAlive(), nil
 }
 
 // trackRelaySource 在中转入口登记本连接的来源 IP，返回关闭时的回收函数；其他节点返回 nil。
@@ -340,55 +274,7 @@ func (t *ConnTracker) trackRelaySource(userID int, outbound adapter.Outbound, so
 	if !entry {
 		return nil
 	}
-
-	key := relaySourceKey{userID: userID, nodeID: nodeID}
-	t.relaySourceMu.Lock()
-	if t.relaySources == nil {
-		t.relaySources = make(map[relaySourceKey]map[string]int)
-	}
-	if t.relaySources[key] == nil {
-		t.relaySources[key] = make(map[string]int)
-	}
-	t.relaySources[key][sourceIP]++
-	t.relaySourceMu.Unlock()
-
-	return func() {
-		t.relaySourceMu.Lock()
-		defer t.relaySourceMu.Unlock()
-		ips := t.relaySources[key]
-		if ips == nil {
-			return
-		}
-		if ips[sourceIP]--; ips[sourceIP] <= 0 {
-			delete(ips, sourceIP)
-		}
-		if len(ips) == 0 {
-			delete(t.relaySources, key)
-		}
-	}
-}
-
-func (t *ConnTracker) relaySourceSnapshot() map[int]map[int]map[string]bool {
-	t.relaySourceMu.Lock()
-	defer t.relaySourceMu.Unlock()
-	if len(t.relaySources) == 0 {
-		return nil
-	}
-	out := make(map[int]map[int]map[string]bool)
-	for key, ips := range t.relaySources {
-		if len(ips) == 0 {
-			continue
-		}
-		if out[key.userID] == nil {
-			out[key.userID] = make(map[int]map[string]bool)
-		}
-		set := make(map[string]bool, len(ips))
-		for ip := range ips {
-			set[ip] = true
-		}
-		out[key.userID][key.nodeID] = set
-	}
-	return out
+	return t.sessions.TrackRelaySource(userID, nodeID, sourceIP)
 }
 
 func (t *ConnTracker) setNodeUsers(nc *model.NodeSpec, users []model.UserSpec) {
@@ -401,16 +287,13 @@ func (t *ConnTracker) replaceNodeUsers(nc *model.NodeSpec, users []model.UserSpe
 	probeNames := make(map[string]bool)
 	identities := make(map[string]relayIdentity)
 	userMap := buildUserMap(users)
-	if nc.Protocol == "naive" && nc.NaiveUsername != "uuid" && nc.HealthProbeIdentity() != nil {
-		userMap["-1"] = probeauth.UserID
-	}
 	loadKeys := make(map[string]int)
 	nodes := make(map[string]int)
 	if nc.IsRelayLanding() {
 		userMap = make(map[string]int)
 	} else if nc.IsRelayEntry() {
 		userMap = make(map[string]int)
-		routes := relayRouteIDs(nc)
+		routes := nc.RelayRouteIDs()
 		for _, user := range users {
 			for _, route := range routes {
 				if !user.AllowsRelayRoute(route) {
@@ -438,15 +321,18 @@ func (t *ConnTracker) replaceNodeUsers(nc *model.NodeSpec, users []model.UserSpe
 	t.relayEntry = nc.IsRelayEntry()
 	t.relayAccounting = nc.IsRelayEntry() && nc.Relay.Accounting == "routes"
 	t.anonymous = nc.IsDirectWireGuard() || nc.IsRelayLanding()
+	ids := make([]int, 0, len(userMap))
 	for _, uid := range userMap {
 		if uid <= 0 {
 			continue
 		}
+		ids = append(ids, uid)
 		if t.users[uid] == nil {
-			t.users[uid] = &userStats{userTraffic: t.traffic.user(uid), ips: make(map[string]int)}
+			t.users[uid] = &userStats{userTraffic: t.traffic.user(uid)}
 		}
 	}
 	t.usersMu.Unlock()
+	t.sessions.EnsureUsers(ids...)
 	var allowed map[string]bool
 	if nc.IsRelayEntry() {
 		allowed = make(map[string]bool, len(userMap))
@@ -484,37 +370,35 @@ func (t *ConnTracker) resolveUser(name string, outbound adapter.Outbound) (strin
 func relayAuthName(nc *model.NodeSpec, user model.UserSpec, route int) string {
 	switch nc.Protocol {
 	case "socks", "http", "naive", "mieru":
-		return relayCredential(user, route)
+		return model.RelayCredential(user, route)
 	default:
-		return relayUserName(user, route)
+		return model.RelayUserName(user, route)
 	}
 }
 
 func relayClientTLS(p *model.RelayProxyConfig) M {
-	settings := p.TLSSettings
-	if p.TLS == 2 {
-		settings = p.RealitySettings
-	}
-	tls := M{"enabled": true, "server_name": settings["server_name"]}
-	if p.TLS == 1 {
-		if certificate, _ := settings["certificate"].(string); certificate != "" {
-			tls["certificate"] = []string{certificate}
+	spec := kernel.ExtractRelayClientTLS(p)
+	tls := M{"enabled": true, "server_name": spec.RawSNI}
+	if spec.Mode == 1 {
+		if spec.Certificate != "" {
+			tls["certificate"] = []string{spec.Certificate}
 		}
-		if alpn := settings["alpn"]; alpn != nil {
-			tls["alpn"] = alpn
+		if spec.RawALPN != nil {
+			tls["alpn"] = spec.RawALPN
 		}
-		if ech, _ := settings["ech_config"].(string); ech != "" {
-			tls["ech"] = M{"enabled": true, "config": []string{ech}}
+		if spec.ECHConfig != "" {
+			tls["ech"] = M{"enabled": true, "config": []string{spec.ECHConfig}}
 		}
 	}
-	if fingerprint, _ := settings["fingerprint"].(string); fingerprint != "" {
-		tls["utls"] = M{"enabled": true, "fingerprint": fingerprint}
+	if spec.Fingerprint != "" {
+		tls["utls"] = M{"enabled": true, "fingerprint": spec.Fingerprint}
 	}
-	if p.TLS == 2 {
-		tls["reality"] = M{"enabled": true, "public_key": settings["public_key"], "short_id": settings["short_id"]}
-		if tls["utls"] == nil {
-			tls["utls"] = M{"enabled": true, "fingerprint": "chrome"}
+	if spec.Mode == 2 {
+		shortID := spec.RawShortID
+		if spec.ShortID != "" {
+			shortID = spec.ShortID
 		}
+		tls["reality"] = M{"enabled": true, "public_key": spec.RawPubKey, "short_id": shortID}
 	}
 	return tls
 }

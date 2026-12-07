@@ -26,6 +26,7 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/devicegate"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
+	"github.com/P0me1oo/YZ-Agent/internal/nlog"
 	"github.com/P0me1oo/YZ-Agent/internal/systemwg"
 	"github.com/P0me1oo/YZ-Agent/internal/timesync"
 )
@@ -79,9 +80,18 @@ func New(cfg config.KernelConfig) *SingBox {
 	}
 }
 
-var _ kernel.Kernel = (*SingBox)(nil)
+var (
+	_ kernel.ProxyKernel    = (*SingBox)(nil)
+	_ kernel.RelayTelemetry = (*SingBox)(nil)
+	_ kernel.HealthProber   = (*SingBox)(nil)
+)
 
-func (s *SingBox) Name() string { return "sing-box" }
+func (s *SingBox) Name() string                { return "sing-box" }
+func (*SingBox) NeedsStableSpeedLimiter() bool { return false }
+
+func (s *SingBox) logger() *nlog.NodeLog {
+	return nlog.Scoped(s.cfg.LogScope, s.cfg.LogNodeID, "singbox")
+}
 
 func (s *SingBox) Protocols() []string {
 	return []string{
@@ -182,15 +192,8 @@ func (s *SingBox) startLocked(prepareCtx context.Context, nodeConfig *model.Node
 	// 在开放监听前注册统计器，首个连接也必须纳入同一份用户统计。
 	tracker := NewConnTracker(0)
 	tracker.blockLog = s.blockLog
-	tracker.deviceGate.Store(s.deviceGate)
+	tracker.SetDeviceGate(s.deviceGate)
 	tracker.traffic = s.traffic
-	if previous := s.connTracker; previous != nil {
-		// 设备快照更新时整体替换 map，可共享只读快照；沿用时间戳以保留原过期语义。
-		previous.globalMu.RLock()
-		tracker.globalDevices = previous.globalDevices
-		tracker.globalLastUpdate = previous.globalLastUpdate
-		previous.globalMu.RUnlock()
-	}
 	tracker.setNodeUsers(nodeConfig, users)
 	if s.speedLimitFunc != nil {
 		tracker.SetSpeedLimitFunc(s.speedLimitFunc)
@@ -418,7 +421,7 @@ func (s *SingBox) SetDeviceGate(gate *devicegate.Manager) {
 	defer s.mu.Unlock()
 	s.deviceGate = gate
 	if s.connTracker != nil {
-		s.connTracker.deviceGate.Store(gate)
+		s.connTracker.SetDeviceGate(gate)
 	}
 }
 
@@ -429,24 +432,6 @@ func (s *SingBox) SetConnLimiter(limiter model.ConnLimiter) {
 	s.connLimiter = limiter
 	if s.connTracker != nil {
 		s.connTracker.SetConnLimiter(limiter)
-	}
-}
-
-// UpdateGlobalDevices updates the global device state from panel (for multi-node).
-func (s *SingBox) UpdateGlobalDevices(users map[int][]string) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.connTracker != nil {
-		s.connTracker.UpdateGlobalDevices(users)
-	}
-}
-
-// ClearGlobalDevices clears the global device state (on WS disconnect).
-func (s *SingBox) ClearGlobalDevices() {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.connTracker != nil {
-		s.connTracker.ClearGlobalDevices()
 	}
 }
 
@@ -467,7 +452,7 @@ func (s *SingBox) UpdateUsers(users []model.UserSpec) (added, removed int, err e
 	toAdd, toRemove := kernel.UserDiff(s.users, users)
 	added, removed = len(toAdd), len(toRemove)
 
-	if added == 0 && removed == 0 && !relayPermissionsChanged(s.users, users) {
+	if added == 0 && removed == 0 && !model.RelayPermissionsChanged(s.users, users) {
 		// Only limits may have changed — update tracker map.
 		if s.connTracker != nil {
 			s.connTracker.setNodeUsers(s.nodeConfig, users)

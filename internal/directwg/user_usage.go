@@ -7,20 +7,14 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 )
 
-// Only cores with a batch reader advertise the optional capability through Wrap.
-type usageManaged struct {
-	*Managed
-	reader kernel.UsageReader
-}
-
-func (m *usageManaged) ReadUserUsage(ctx context.Context, ids []int) kernel.UsageSample {
+func (m *Managed) ReadUserUsage(ctx context.Context, ids []int) kernel.UsageSample {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	proxyIDs := ids
 	if m.direct {
 		proxyIDs = nil
 	}
-	sample := m.reader.ReadUserUsage(ctx, proxyIDs)
+	sample := m.ProxyKernel.ReadUserUsage(ctx, proxyIDs)
 	// Both ledgers survive a protocol change. Only the active protocol owns presence.
 	m.state.mu.Lock()
 	defer m.state.mu.Unlock()
@@ -49,6 +43,9 @@ func (m *usageManaged) ReadUserUsage(ctx context.Context, ids []int) kernel.Usag
 		row := result.Users[id]
 		if row != nil {
 			row.Count = n
+			for conn := range user.connections {
+				row.AddConnections(user.connectionIPs[conn], 1)
+			}
 		}
 		if !validAt(user, now) {
 			continue

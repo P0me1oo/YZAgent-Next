@@ -20,7 +20,7 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/google/uuid"
+	"github.com/gofrs/uuid/v5"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/core"
 	confserial "github.com/xtls/xray-core/infra/conf/serial"
@@ -62,7 +62,7 @@ func xhttpTestPort(t *testing.T) int {
 
 func xhttpTestServer(t *testing.T, alpn string) (int, string, M) {
 	t.Helper()
-	port, id := xhttpTestPort(t), uuid.NewString()
+	port, id := xhttpTestPort(t), uuid.Must(uuid.NewV4()).String()
 	n := &model.NodeSpec{Protocol: "vless", Network: "xhttp", ServerPort: port, ListenIP: "127.0.0.1", NetworkSettings: M{"path": "/audit"}}
 	cert := kernel.TLSCert{}
 	security := M{}
@@ -186,7 +186,7 @@ func TestXHTTPActualSplit(t *testing.T) {
 			up, _ := strconv.Atoi(u.Port())
 			down, _ := strconv.Atoi(d.Port())
 			pin := sha256.Sum256(download.Certificate().Raw)
-			client := xhttpTestClient(t, up, id, M{"path": "/audit", "mode": mode, "downloadSettings": M{"address": "127.0.0.1", "port": down, "network": "xhttp", "security": "tls", "tlsSettings": M{"pinnedPeerCertSha256": hex.EncodeToString(pin[:]), "alpn": []string{"h2"}}, "xhttpSettings": M{"path": "/audit", "headers": []any{}}}}, nil)
+			client := xhttpTestClient(t, up, id, M{"path": "/audit", "mode": mode, "downloadSettings": M{"address": "127.0.0.1", "port": down, "network": "xhttp", "security": "tls", "tlsSettings": M{"pinnedPeerCertSha256": hex.EncodeToString(pin[:]), "alpn": []string{"h2"}}, "xhttpSettings": M{"path": "/audit", "headers": M{}}}}, nil)
 			xhttpTestExchange(t, client)
 			if ug.Load() != 0 || uu.Load() == 0 || dg.Load() == 0 || du.Load() != 0 {
 				t.Fatal("upload and download were not separated")

@@ -60,7 +60,7 @@ func TestDeviceHandoverWSBusyRetryKeepsSocketAndBusinessSequence(t *testing.T) {
 	ws.writeCh = make(chan wsMessage, 2)
 	ws.connected.Store(true)
 	client := NewClient(config.PanelConfig{URL: server.URL, NodeID: 7})
-	client.deviceHandoverWS.Store(true)
+	client.policy().deviceHandoverWS.Store(true)
 	client.SetWebSocketProvider(func() *WSClient { return ws })
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
@@ -117,7 +117,7 @@ func TestDeviceHandoverWSUsesRPCAndFallsBackWithSameAdmissionAfterLostAck(t *tes
 			var httpCalls atomic.Int32
 			var mu sync.Mutex
 			var admitted map[string]interface{}
-			var wsEvents []string
+			var receivedEvents []string
 			run, lease := strings.Repeat("a", 32), strings.Repeat("b", 32)
 			upgrader := websocket.Upgrader{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -139,7 +139,7 @@ func TestDeviceHandoverWSUsesRPCAndFallsBackWithSameAdmissionAfterLostAck(t *tes
 							return
 						}
 						mu.Lock()
-						wsEvents = append(wsEvents, msg.Event)
+						receivedEvents = append(receivedEvents, msg.Event)
 						mu.Unlock()
 						var result interface{}
 						switch msg.Event {
@@ -192,7 +192,7 @@ func TestDeviceHandoverWSUsesRPCAndFallsBackWithSameAdmissionAfterLostAck(t *tes
 			t.Cleanup(server.Close)
 			ws := deviceTestSocket(t, server.URL)
 			client := NewClient(config.PanelConfig{URL: server.URL, MachineID: 3, NodeID: 7, Token: "device-http-test-only"})
-			client.deviceHandoverWS.Store(true)
+			client.policy().deviceHandoverWS.Store(true)
 			client.SetWebSocketProvider(func() *WSClient { return ws })
 			if reply, err := client.BeginDeviceSession(t.Context(), run); err != nil || reply.Run != run {
 				t.Fatalf("建立会话失败：%v", err)
@@ -215,7 +215,7 @@ func TestDeviceHandoverWSUsesRPCAndFallsBackWithSameAdmissionAfterLostAck(t *tes
 				t.Errorf("HTTP 调用数：%d，期望 %d", httpCalls.Load(), wantHTTP)
 			}
 			mu.Lock()
-			if !reflect.DeepEqual(wsEvents, []string{"device.begin", "device.sync", "device.sync", "device.admit"}) {
+			if !reflect.DeepEqual(receivedEvents, []string{"device.begin", "device.sync", "device.sync", "device.admit"}) {
 				t.Error("设备请求未全部复用长连接")
 			}
 			mu.Unlock()
@@ -267,7 +267,7 @@ func TestMalformedDeviceReceiptCannotContaminateHTTPFallback(t *testing.T) {
 			ws.writeCh = make(chan wsMessage, 1)
 			ws.connected.Store(true)
 			client := NewClient(config.PanelConfig{URL: server.URL, NodeID: 7})
-			client.deviceHandoverWS.Store(true)
+			client.policy().deviceHandoverWS.Store(true)
 			client.SetWebSocketProvider(func() *WSClient { return ws })
 			done := make(chan struct{})
 			go func() {

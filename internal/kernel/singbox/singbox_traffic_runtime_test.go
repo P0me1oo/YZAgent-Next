@@ -12,7 +12,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/directwg"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 )
 
 func TestProtocolSwitchKeepsUnreportedTraffic(t *testing.T) {
@@ -28,7 +27,7 @@ func TestProtocolSwitchKeepsUnreportedTraffic(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			user.WireGuard = &panel.WireGuardPeer{
+			user.WireGuard = &model.WireGuardPeer{
 				PublicKey: base64.StdEncoding.EncodeToString(peer.PublicKey().Bytes()), Address: []string{"10.123.0.2/32"},
 			}
 			base := relayStartCore(
@@ -61,7 +60,7 @@ func TestProtocolSwitchKeepsUnreportedTraffic(t *testing.T) {
 			}
 			next := *node
 			next.Protocol = "wireguard"
-			next.WireGuard = &panel.WireGuardConfig{
+			next.WireGuard = &model.WireGuardConfig{
 				PrivateKey: base64.StdEncoding.EncodeToString(key.Bytes()), Address: []string{"10.123.0.1/32"}, MTU: 1420,
 			}
 			for range 2 {

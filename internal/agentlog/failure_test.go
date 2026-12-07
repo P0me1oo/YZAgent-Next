@@ -114,7 +114,11 @@ func TestCorruptCacheReportsAfterPolicyAndIsNeverOverwritten(t *testing.T) {
 	output := make(diagnosticWriter, 4)
 	nlog.Init(output, slog.LevelInfo, false)
 	t.Cleanup(func() { nlog.Init(os.Stdout, slog.LevelInfo, false); nlog.ConfigureLogPolicies(nil) })
-	stop := Start(context.Background(), cfg)
+	client := panel.NewClient(cfg.Panel)
+	if _, err := client.HandshakeContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stop := StartWithClient(context.Background(), cfg, client)
 	defer stop()
 	select {
 	case text := <-output:

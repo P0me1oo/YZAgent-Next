@@ -23,8 +23,6 @@ func TestNodeProxyProtocolWithPanelRelay(t *testing.T) {
 					user := runtimeUser(t, 2601)
 					target := runtimeEcho(t)
 					landing := runtimeNode(t, transit)
-					// 落地开启接收后，入口未附带 PROXY 头的原有内部连接仍须正常认证。
-					landing.AcceptProxyProtocol = new(true)
 					landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: transit}
 					child := model.RelayChild{NodeID: 7, Tag: "relay-7", RouteID: 12, Protocol: transit,
 						Address: "127.0.0.1", Port: landing.ServerPort}
@@ -39,10 +37,12 @@ func TestNodeProxyProtocolWithPanelRelay(t *testing.T) {
 					landingCore := relayStartCore(t, landingKind, landing, nil, kernel.TLSCert{}, target.String())
 					entry := runtimeNode(t, "vless")
 					entry.AcceptProxyProtocol = new(true)
+					entry.AccessPolicyVersion = 1
+					entry.TrustedProxyIPs = []string{"127.0.0.1/32"}
 					entry.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{child}}
 					core := relayStartCore(t, entryKind, entry, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "wrong-route"))
 					clientUser := user
-					clientUser.UUID = relayCredential(user, 12)
+					clientUser.UUID = model.RelayCredential(user, 12)
 					destination := singM.ParseSocksaddr("198.51.100.10:80")
 					for _, version := range []byte{1, 2} {
 						forwarded := *entry
@@ -52,7 +52,7 @@ func TestNodeProxyProtocolWithPanelRelay(t *testing.T) {
 						if err != nil || !ips[user.ID]["203.0.114.99"] {
 							t.Fatal("中转入口未按 PROXY 头记录真实用户来源")
 						}
-						alive, err := core.(kernel.RelayUserAliveReader).GetRelayUserAlive(context.Background())
+						alive, err := core.(kernel.RelayTelemetry).GetRelayUserAlive(context.Background())
 						if err != nil || !alive[user.ID][7]["203.0.114.99"] {
 							t.Fatal("真实来源未归入所选落地线路")
 						}
@@ -63,7 +63,7 @@ func TestNodeProxyProtocolWithPanelRelay(t *testing.T) {
 					deadline := time.Now().Add(3 * time.Second)
 					for {
 						traffic, _, _, err := core.GetUserTraffic(context.Background())
-						lines, lineErr := core.(kernel.RelayUserTrafficReader).GetRelayUserTraffic(context.Background())
+						lines, lineErr := core.(kernel.RelayTelemetry).GetRelayUserTraffic(context.Background())
 						if err == nil && lineErr == nil && traffic[user.ID] == want && lines[user.ID][7] == want {
 							break
 						}

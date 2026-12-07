@@ -26,8 +26,7 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
-	"github.com/google/uuid"
+	"github.com/gofrs/uuid/v5"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/include"
@@ -94,7 +93,7 @@ func TestHysteria2RelayRuntime(t *testing.T) {
 				Protocol: "shadowsocks", ListenIP: "127.0.0.1", ServerPort: hy2TestPort(t, "tcp"),
 				Cipher: "2022-blake3-aes-128-gcm",
 				Relay: &model.RelayConfig{
-					Mode: panel.RelayModeLanding, Protocol: "shadowsocks",
+					Mode: model.RelayModeLanding, Protocol: "shadowsocks",
 					Cipher: "2022-blake3-aes-128-gcm", Password: base64.StdEncoding.EncodeToString(ssKey),
 				},
 			}
@@ -102,7 +101,7 @@ func TestHysteria2RelayRuntime(t *testing.T) {
 				Protocol: "vless", ListenIP: "127.0.0.1", ServerPort: hy2TestPort(t, "tcp"),
 				Network: "tcp", Decryption: "none",
 				Relay: &model.RelayConfig{
-					Mode: panel.RelayModeLanding, Protocol: "vless",
+					Mode: model.RelayModeLanding, Protocol: "vless",
 					Proxy: &model.RelayProxyConfig{ID: internalID.String()},
 				},
 			}
@@ -112,7 +111,7 @@ func TestHysteria2RelayRuntime(t *testing.T) {
 				Protocol: "hysteria", Version: 2, ListenIP: "127.0.0.1",
 				ServerPort: hy2TestPort(t, "udp"), UpMbps: 100, DownMbps: 100,
 				Relay: &model.RelayConfig{
-					Mode: panel.RelayModeEntry, RouteID: 11,
+					Mode: model.RelayModeEntry, RouteID: 11,
 					Children: []model.RelayChild{
 						{NodeID: 7, Tag: "relay-7", RouteID: 12, Protocol: ss.Protocol, Address: ss.ListenIP,
 							Port: ss.ServerPort, Cipher: ss.Cipher, Password: ss.Relay.Password},
@@ -267,7 +266,7 @@ func hy2StartKernel(t *testing.T, node *model.NodeSpec, users []model.UserSpec, 
 
 func hy2TestUUID(t *testing.T) uuid.UUID {
 	t.Helper()
-	id, err := uuid.NewRandom()
+	id, err := uuid.NewV4()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +275,7 @@ func hy2TestUUID(t *testing.T) uuid.UUID {
 
 func hy2RouteAuth(t *testing.T, user model.UserSpec, route uint16) string {
 	t.Helper()
-	id, err := uuid.Parse(user.UUID)
+	id, err := uuid.FromString(user.UUID)
 	if err != nil {
 		t.Fatal(err)
 	}

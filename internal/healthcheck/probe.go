@@ -13,22 +13,9 @@ import (
 	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/deviceip"
-	"github.com/P0me1oo/YZ-Agent/internal/probeauth"
 	"github.com/P0me1oo/YZ-Agent/internal/xhttp"
 )
 
-type Config struct {
-	Identity         *probeauth.Identity       `json:"identity,omitempty"`
-	Clients          map[string]map[string]any `json:"clients,omitempty"`
-	Forwarding       map[string]any            `json:"forwarding,omitempty"`
-	ForwardingSource string                    `json:"forwarding_source,omitempty"`
-	ForwardingError  string                    `json:"forwarding_error,omitempty"`
-	Generation       string                    `json:"generation,omitempty"`
-	Enabled          bool                      `json:"enabled"`
-	URL              string                    `json:"url"`
-	Interval         int                       `json:"interval"`
-	Request          string                    `json:"request,omitempty"`
-}
 type Step struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`

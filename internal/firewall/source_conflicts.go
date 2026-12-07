@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 )
 
 func (b *systemBackend) checkUFWSourceConflicts(allows []Rule, existing []ufwRule) error {
@@ -103,7 +103,7 @@ func publicPortsOverlap(text string, allows []Rule) bool {
 		if !ok {
 			continue
 		}
-		ranges, err := portset.Parse(ports)
+		ranges, err := model.ParsePortRanges(ports)
 		if err != nil {
 			return true
 		}
@@ -138,7 +138,7 @@ func richRuleMayOverlap(text string, wanted Rule) bool {
 	if strings.Contains(tail, `protocol="udp"`) {
 		protocol = "udp"
 	}
-	ranges, err := portset.Parse(ports)
+	ranges, err := model.ParsePortRanges(ports)
 	if err != nil {
 		return true
 	}

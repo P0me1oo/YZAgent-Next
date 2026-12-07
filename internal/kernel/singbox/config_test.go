@@ -1,512 +1,409 @@
 package singbox
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
+	"github.com/sagernet/sing-box/option"
+	singjson "github.com/sagernet/sing/common/json"
 )
 
-var testUsersPanel = []panel.User{
+var testUsersPanel = []model.UserSpec{
 	{ID: 1, UUID: "aaaaaaaa-1111-2222-3333-444444444444", SpeedLimit: 0, DeviceLimit: 0},
 	{ID: 2, UUID: "bbbbbbbb-5555-6666-7777-888888888888", SpeedLimit: 3, DeviceLimit: 2},
 }
 
-// --- Shadowsocks ---
+var testUsers = model.CloneUsers(testUsersPanel)
 
-var testUsers = model.UserSpecsFromPanel(testUsersPanel)
-
-func testNodeSpec(nc *panel.NodeConfig) *model.NodeSpec { return model.NodeSpecFromPanel(nc) }
-
-func testRouteRules(r []panel.RouteRule) []model.RouteRule {
-	if r == nil {
+func testNodeSpec(nc *model.NodeSpec) *model.NodeSpec {
+	if nc == nil {
 		return nil
 	}
-	return model.NodeSpecFromPanel(&panel.NodeConfig{Routes: r}).Routes
+	c := nc.Clone()
+	c.PanelManaged = true
+	if c.Flow == "none" {
+		c.Flow = ""
+	}
+	return c
 }
 
-func TestBuildInbound_Shadowsocks(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "shadowsocks",
-		ServerPort: 111,
-		Cipher:     "aes-128-gcm",
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	assertMapValue(t, inbound, "type", "shadowsocks")
-	assertMapValue(t, inbound, "method", "aes-128-gcm")
-	assertMapValue(t, inbound, "listen_port", 111)
-
-	users := inbound["users"].([]M)
-	if len(users) != 2 {
-		t.Fatalf("users: got %d, want 2", len(users))
-	}
-	assertMapValue(t, users[0], "name", "aaaaaaaa-1111-2222-3333-444444444444")
-	assertMapValue(t, users[0], "password", "aaaaaaaa-1111-2222-3333-444444444444")
+func testRouteRules(r []model.RouteRule) []model.RouteRule {
+	return r
 }
 
-func TestBuildInbound_Shadowsocks2022(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "shadowsocks",
-		ServerPort: 222,
-		Cipher:     "2022-blake3-aes-128-gcm",
-		ServerKey:  "base64serverkey==",
+func validTestTLSCert(t *testing.T) kernel.TLSCert {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
 	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	assertMapValue(t, inbound, "method", "2022-blake3-aes-128-gcm")
-	assertMapValue(t, inbound, "password", "base64serverkey==")
-}
-
-// --- VMess ---
-
-func TestBuildInbound_VMess(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "vmess",
-		ServerPort: 443,
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "example.com"},
+		DNSNames:     []string{"example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	assertMapValue(t, inbound, "type", "vmess")
-	assertMapValue(t, inbound, "tag", "vmess-in")
-
-	users := inbound["users"].([]M)
-	assertMapValue(t, users[0], "uuid", "aaaaaaaa-1111-2222-3333-444444444444")
-	assertMapValue(t, users[0], "alterId", 0)
-}
-
-func TestBuildInbound_VMess_WithTLS(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "vmess",
-		ServerPort: 443,
-		TLS:        1,
-		ServerName: "example.com",
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
 	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
-	tls := inbound["tls"].(M)
-	assertMapValue(t, tls, "enabled", true)
-	assertMapValue(t, tls, "server_name", "example.com")
-	assertMapValue(t, tls, "certificate", []string{"CERT"})
-	assertMapValue(t, tls, "key", []string{"KEY"})
-}
-
-// Panel tls=1 with cert_mode none (no paths): inbound must be plain — TLS terminated at nginx/CDN.
-func TestBuildInbound_VMess_TLS_PanelOn_NoCertFiles(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "vmess",
-		ServerPort: 8888,
-		Network:    "ws",
-		TLS:        1,
-		ServerName: "example.com",
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
 	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	if _, exists := inbound["tls"]; exists {
-		t.Fatal("expected no tls block when cert/key paths are empty (nginx offload)")
+	return kernel.TLSCert{
+		CertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		KeyPEM:  pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
 	}
 }
 
-func TestBuildInbound_VMess_NoTLS(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "vmess",
-		ServerPort: 80,
-		TLS:        0,
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	if _, exists := inbound["tls"]; exists {
-		t.Error("should not have TLS when tls=0")
-	}
-}
-
-func TestBuildInbound_VMess_WithWebSocket(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "vmess",
-		ServerPort: 80,
-		Network:    "ws",
-		NetworkSettings: map[string]interface{}{
-			"path": "/ws",
-			"headers": map[string]interface{}{
-				"Host": "example.com",
+func TestBuildInbound(t *testing.T) {
+	stubCert := kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")}
+	cases := []struct {
+		name  string
+		nc    *model.NodeSpec
+		cert  kernel.TLSCert
+		check func(*testing.T, M)
+	}{
+		{
+			name: "shadowsocks",
+			nc:   &model.NodeSpec{Protocol: "shadowsocks", ServerPort: 111, Cipher: "aes-128-gcm"},
+			check: func(t *testing.T, inbound M) {
+				assertMapValue(t, inbound, "type", "shadowsocks")
+				assertMapValue(t, inbound, "method", "aes-128-gcm")
+				assertMapValue(t, inbound, "listen_port", 111)
+				users := inbound["users"].([]M)
+				if len(users) != 2 {
+					t.Fatalf("users: got %d, want 2", len(users))
+				}
+				assertMapValue(t, users[0], "name", testUsers[0].UUID)
+				assertMapValue(t, users[0], "password", testUsers[0].UUID)
+			},
+		},
+		{
+			name: "shadowsocks_2022",
+			nc:   &model.NodeSpec{Protocol: "shadowsocks", ServerPort: 222, Cipher: "2022-blake3-aes-128-gcm", ServerKey: "base64serverkey=="},
+			check: func(t *testing.T, inbound M) {
+				assertMapValue(t, inbound, "method", "2022-blake3-aes-128-gcm")
+				assertMapValue(t, inbound, "password", "base64serverkey==")
+			},
+		},
+		{
+			name: "vmess_plain",
+			nc:   &model.NodeSpec{Protocol: "vmess", ServerPort: 443},
+			check: func(t *testing.T, inbound M) {
+				assertMapValue(t, inbound, "type", "vmess")
+				assertMapValue(t, inbound, "tag", "vmess-in")
+				users := inbound["users"].([]M)
+				assertMapValue(t, users[0], "uuid", testUsers[0].UUID)
+				assertMapValue(t, users[0], "alterId", 0)
+				if _, exists := inbound["tls"]; exists {
+					t.Error("should not have TLS when tls=0")
+				}
+			},
+		},
+		{
+			name: "vmess_with_tls",
+			nc:   &model.NodeSpec{Protocol: "vmess", ServerPort: 443, TLS: 1, ServerName: "example.com"},
+			cert: stubCert,
+			check: func(t *testing.T, inbound M) {
+				tls := inbound["tls"].(M)
+				assertMapValue(t, tls, "enabled", true)
+				assertMapValue(t, tls, "server_name", "example.com")
+				assertMapValue(t, tls, "certificate", []string{"CERT"})
+				assertMapValue(t, tls, "key", []string{"KEY"})
+			},
+		},
+		{
+			name: "vmess_tls_offloaded_no_cert",
+			nc:   &model.NodeSpec{Protocol: "vmess", ServerPort: 8888, Network: "ws", TLS: 1, ServerName: "example.com"},
+			check: func(t *testing.T, inbound M) {
+				if _, exists := inbound["tls"]; exists {
+					t.Fatal("expected no tls block when cert/key paths are empty (nginx offload)")
+				}
+			},
+		},
+		{
+			name: "vmess_websocket",
+			nc: &model.NodeSpec{
+				Protocol: "vmess", ServerPort: 80, Network: "ws",
+				NetworkSettings: map[string]any{"path": "/ws", "headers": map[string]any{"Host": "example.com"}},
+			},
+			check: func(t *testing.T, inbound M) {
+				transport := inbound["transport"].(M)
+				assertMapValue(t, transport, "type", "ws")
+				assertMapValue(t, transport, "path", "/ws")
+			},
+		},
+		{
+			name: "vmess_grpc_camel",
+			nc: &model.NodeSpec{
+				Protocol: "vmess", ServerPort: 443, Network: "grpc",
+				NetworkSettings: map[string]any{"serviceName": "mygrpc"},
+			},
+			check: func(t *testing.T, inbound M) {
+				transport := inbound["transport"].(M)
+				assertMapValue(t, transport, "type", "grpc")
+				assertMapValue(t, transport, "service_name", "mygrpc")
+			},
+		},
+		{
+			name: "vmess_grpc_snake",
+			nc: &model.NodeSpec{
+				Protocol: "vmess", ServerPort: 443, Network: "grpc",
+				NetworkSettings: map[string]any{"service_name": "mygrpc-snake"},
+			},
+			check: func(t *testing.T, inbound M) {
+				transport := inbound["transport"].(M)
+				assertMapValue(t, transport, "type", "grpc")
+				assertMapValue(t, transport, "service_name", "mygrpc-snake")
+			},
+		},
+		{
+			name: "vmess_h2",
+			nc: &model.NodeSpec{
+				Protocol: "vmess", ServerPort: 443, Network: "h2",
+				NetworkSettings: map[string]any{"path": "/h2path", "host": "example.com"},
+			},
+			check: func(t *testing.T, inbound M) {
+				transport := inbound["transport"].(M)
+				assertMapValue(t, transport, "type", "http")
+				assertMapValue(t, transport, "path", "/h2path")
+			},
+		},
+		{
+			name: "vmess_httpupgrade",
+			nc: &model.NodeSpec{
+				Protocol: "vmess", ServerPort: 443, Network: "httpupgrade",
+				NetworkSettings: map[string]any{"path": "/upgrade", "host": "example.com"},
+			},
+			check: func(t *testing.T, inbound M) {
+				transport := inbound["transport"].(M)
+				assertMapValue(t, transport, "type", "httpupgrade")
+				assertMapValue(t, transport, "path", "/upgrade")
+				assertMapValue(t, transport, "host", "example.com")
+			},
+		},
+		{
+			name: "vless_with_flow",
+			nc:   &model.NodeSpec{Protocol: "vless", ServerPort: 443, Flow: "xtls-rprx-vision"},
+			check: func(t *testing.T, inbound M) {
+				assertMapValue(t, inbound, "type", "vless")
+				users := inbound["users"].([]M)
+				assertMapValue(t, users[0], "uuid", testUsers[0].UUID)
+				assertMapValue(t, users[0], "flow", "xtls-rprx-vision")
+			},
+		},
+		{
+			name: "vless_reality",
+			nc: &model.NodeSpec{
+				Protocol: "vless", ServerPort: 443, TLS: 2,
+				TLSSettings: map[string]any{
+					"private_key": "test-private-key",
+					"short_id":    "abc123",
+					"dest":        "www.example.com:443",
+					"server_name": "www.example.com",
+				},
+			},
+			check: func(t *testing.T, inbound M) {
+				tls := inbound["tls"].(M)
+				assertMapValue(t, tls, "enabled", true)
+				reality := tls["reality"].(M)
+				assertMapValue(t, reality, "enabled", true)
+				assertMapValue(t, reality, "private_key", "test-private-key")
+				handshake := reality["handshake"].(M)
+				assertMapValue(t, handshake, "server", "www.example.com")
+				assertMapValue(t, handshake, "server_port", 443)
+			},
+		},
+		{
+			name: "vless_reality_short_id_array",
+			nc: &model.NodeSpec{
+				Protocol: "vless", ServerPort: 443, TLS: 2,
+				TLSSettings: map[string]any{
+					"private_key": "pk",
+					"short_id":    []any{"id1", "id2"},
+					"dest":        "example.com",
+				},
+			},
+			check: func(t *testing.T, inbound M) {
+				ids := inbound["tls"].(M)["reality"].(M)["short_id"].([]string)
+				if len(ids) != 2 {
+					t.Errorf("short_id: got %d entries, want 2", len(ids))
+				}
+			},
+		},
+		{
+			name: "trojan_reality",
+			nc: &model.NodeSpec{
+				Protocol: "trojan", ServerPort: 443, TLS: 2,
+				TLSSettings: map[string]any{
+					"private_key": "test-private-key",
+					"dest":        "gateway.example.com:8443",
+					"server_name": "cdn.example.com",
+				},
+			},
+			check: func(t *testing.T, inbound M) {
+				tls := inbound["tls"].(M)
+				assertMapValue(t, tls, "enabled", true)
+				assertMapValue(t, tls, "server_name", "cdn.example.com")
+				reality := tls["reality"].(M)
+				assertMapValue(t, reality, "enabled", true)
+				assertMapValue(t, reality, "private_key", "test-private-key")
+				handshake := reality["handshake"].(M)
+				assertMapValue(t, handshake, "server", "gateway.example.com")
+				assertMapValue(t, handshake, "server_port", 8443)
+			},
+		},
+		{
+			name: "trojan_no_tls_without_cert",
+			nc:   &model.NodeSpec{Protocol: "trojan", ServerPort: 80, TLS: 0},
+			check: func(t *testing.T, inbound M) {
+				if _, exists := inbound["tls"]; exists {
+					t.Fatal("expected no tls when cert paths are empty and tls=0")
+				}
+			},
+		},
+		{
+			name: "trojan_with_tls",
+			nc:   &model.NodeSpec{Protocol: "trojan", ServerPort: 443, TLS: 1, ServerName: "example.com"},
+			cert: stubCert,
+			check: func(t *testing.T, inbound M) {
+				assertMapValue(t, inbound["tls"].(M), "enabled", true)
+			},
+		},
+		{
+			name: "hysteria2_with_obfs",
+			nc:   &model.NodeSpec{Protocol: "hysteria", ServerPort: 444, Version: 2, Obfs: "salamander", ObfsPassword: "secret"},
+			cert: stubCert,
+			check: func(t *testing.T, inbound M) {
+				assertMapValue(t, inbound, "type", "hysteria2")
+				assertMapValue(t, inbound["users"].([]M)[0], "password", testUsers[0].UUID)
+				assertMapValue(t, inbound["tls"].(M), "enabled", true)
+				obfs := inbound["obfs"].(M)
+				assertMapValue(t, obfs, "type", "salamander")
+				assertMapValue(t, obfs, "password", "secret")
+			},
+		},
+		{
+			name: "tuic",
+			nc:   &model.NodeSpec{Protocol: "tuic", ServerPort: 555, CongestionControl: "bbr"},
+			cert: stubCert,
+			check: func(t *testing.T, inbound M) {
+				assertMapValue(t, inbound, "type", "tuic")
+				assertMapValue(t, inbound, "congestion_control", "bbr")
+				users := inbound["users"].([]M)
+				assertMapValue(t, users[0], "uuid", testUsers[0].UUID)
+				assertMapValue(t, users[0], "password", testUsers[0].UUID)
+			},
+		},
+		{
+			name: "anytls_with_padding",
+			nc:   &model.NodeSpec{Protocol: "anytls", ServerPort: 443, PaddingScheme: "stop=8\n0=30-30"},
+			cert: stubCert,
+			check: func(t *testing.T, inbound M) {
+				assertMapValue(t, inbound, "type", "anytls")
+				assertMapValue(t, inbound, "padding_scheme", "stop=8\n0=30-30")
+				assertMapValue(t, inbound["users"].([]M)[0], "password", testUsers[0].UUID)
+			},
+		},
+		{
+			name: "anytls_no_padding",
+			nc:   &model.NodeSpec{Protocol: "anytls", ServerPort: 443},
+			cert: stubCert,
+			check: func(t *testing.T, inbound M) {
+				if _, exists := inbound["padding_scheme"]; exists {
+					t.Error("should not have padding_scheme when empty")
+				}
+			},
+		},
+		{
+			name: "naive",
+			nc:   &model.NodeSpec{Protocol: "naive", ServerPort: 443, TLS: 1},
+			cert: stubCert,
+			check: func(t *testing.T, inbound M) {
+				assertMapValue(t, inbound, "type", "naive")
+				users := inbound["users"].([]M)
+				assertMapValue(t, users[0], "username", testUsers[0].UUID)
+				assertMapValue(t, users[0], "password", testUsers[0].UUID)
+				assertMapValue(t, inbound["tls"].(M), "enabled", true)
+			},
+		},
+		{
+			name: "socks",
+			nc:   &model.NodeSpec{Protocol: "socks", ServerPort: 1080},
+			check: func(t *testing.T, inbound M) {
+				assertMapValue(t, inbound, "type", "socks")
+				users := inbound["users"].([]M)
+				assertMapValue(t, users[0], "username", testUsers[0].UUID)
+				assertMapValue(t, users[0], "password", testUsers[0].UUID)
+				if _, exists := inbound["tls"]; exists {
+					t.Error("socks should not have TLS")
+				}
+			},
+		},
+		{
+			name: "http_plain_and_tls",
+			nc:   &model.NodeSpec{Protocol: "http", ServerPort: 443, TLS: 1},
+			cert: stubCert,
+			check: func(t *testing.T, inbound M) {
+				assertMapValue(t, inbound, "type", "http")
+				assertMapValue(t, inbound["users"].([]M)[0], "username", testUsers[0].UUID)
+				assertMapValue(t, inbound["tls"].(M), "enabled", true)
+			},
+		},
+		{
+			name: "unknown_protocol",
+			nc:   &model.NodeSpec{Protocol: "unknown-proto", ServerPort: 999},
+			check: func(t *testing.T, inbound M) {
+				if inbound != nil {
+					t.Errorf("unknown protocol should return nil, got %v", inbound)
+				}
 			},
 		},
 	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	transport := inbound["transport"].(M)
-	assertMapValue(t, transport, "type", "ws")
-	assertMapValue(t, transport, "path", "/ws")
-}
 
-func TestBuildInbound_VMess_WithGRPC(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "vmess",
-		ServerPort: 443,
-		Network:    "grpc",
-		NetworkSettings: map[string]interface{}{
-			"serviceName": "mygrpc",
-		},
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	transport := inbound["transport"].(M)
-	assertMapValue(t, transport, "type", "grpc")
-	assertMapValue(t, transport, "service_name", "mygrpc")
-}
-
-func TestBuildInbound_VMess_WithGRPCSnakeCaseServiceName(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "vmess",
-		ServerPort: 443,
-		Network:    "grpc",
-		NetworkSettings: map[string]interface{}{
-			"service_name": "mygrpc-snake",
-		},
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	transport := inbound["transport"].(M)
-	assertMapValue(t, transport, "type", "grpc")
-	assertMapValue(t, transport, "service_name", "mygrpc-snake")
-}
-
-func TestBuildInbound_VMess_WithH2(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "vmess",
-		ServerPort: 443,
-		Network:    "h2",
-		NetworkSettings: map[string]interface{}{
-			"path": "/h2path",
-			"host": "example.com",
-		},
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	transport := inbound["transport"].(M)
-	assertMapValue(t, transport, "type", "http")
-	assertMapValue(t, transport, "path", "/h2path")
-}
-
-func TestBuildInbound_VMess_WithHTTPUpgrade(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "vmess",
-		ServerPort: 443,
-		Network:    "httpupgrade",
-		NetworkSettings: map[string]interface{}{
-			"path": "/upgrade",
-			"host": "example.com",
-		},
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	transport := inbound["transport"].(M)
-	assertMapValue(t, transport, "type", "httpupgrade")
-	assertMapValue(t, transport, "path", "/upgrade")
-	assertMapValue(t, transport, "host", "example.com")
-}
-
-// --- VLESS ---
-
-func TestBuildInbound_VLESS(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "vless",
-		ServerPort: 443,
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	assertMapValue(t, inbound, "type", "vless")
-
-	users := inbound["users"].([]M)
-	assertMapValue(t, users[0], "uuid", "aaaaaaaa-1111-2222-3333-444444444444")
-}
-
-func TestBuildInbound_VLESS_WithFlow(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "vless",
-		ServerPort: 443,
-		Flow:       "xtls-rprx-vision",
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	users := inbound["users"].([]M)
-	assertMapValue(t, users[0], "flow", "xtls-rprx-vision")
-}
-
-func TestBuildInbound_VLESS_Reality(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "vless",
-		ServerPort: 443,
-		TLS:        2,
-		TLSSettings: map[string]interface{}{
-			"private_key": "test-private-key",
-			"short_id":    "abc123",
-			"dest":        "www.example.com:443",
-			"server_name": "www.example.com",
-		},
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	tls := inbound["tls"].(M)
-	assertMapValue(t, tls, "enabled", true)
-
-	reality := tls["reality"].(M)
-	assertMapValue(t, reality, "enabled", true)
-	assertMapValue(t, reality, "private_key", "test-private-key")
-
-	handshake := reality["handshake"].(M)
-	assertMapValue(t, handshake, "server", "www.example.com")
-	assertMapValue(t, handshake, "server_port", 443)
-}
-
-func TestBuildInbound_VLESS_Reality_ShortIDArray(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "vless",
-		ServerPort: 443,
-		TLS:        2,
-		TLSSettings: map[string]interface{}{
-			"private_key": "pk",
-			"short_id":    []interface{}{"id1", "id2"},
-			"dest":        "example.com",
-		},
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	reality := inbound["tls"].(M)["reality"].(M)
-	ids := reality["short_id"].([]string)
-	if len(ids) != 2 {
-		t.Errorf("short_id: got %d entries, want 2", len(ids))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inbound := buildInbound(testNodeSpec(tc.nc), testUsers, tc.cert)
+			tc.check(t, inbound)
+		})
 	}
 }
 
-// --- Trojan ---
-
-func TestBuildInbound_Trojan_Reality(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "trojan",
-		ServerPort: 443,
-		TLS:        2,
-		TLSSettings: map[string]interface{}{
-			"private_key": "test-private-key",
-			"dest":        "gateway.example.com:8443",
-			"server_name": "cdn.example.com",
-		},
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	tls := inbound["tls"].(M)
-	assertMapValue(t, tls, "enabled", true)
-	assertMapValue(t, tls, "server_name", "cdn.example.com")
-
-	reality := tls["reality"].(M)
-	assertMapValue(t, reality, "enabled", true)
-	assertMapValue(t, reality, "private_key", "test-private-key")
-
-	handshake := reality["handshake"].(M)
-	assertMapValue(t, handshake, "server", "gateway.example.com")
-	assertMapValue(t, handshake, "server_port", 8443)
-}
-
-func TestBuildInbound_Trojan_NoTLS(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "trojan",
-		ServerPort: 80,
-		TLS:        0,
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	// Without certificate paths there is no TLS layer; sing-box trojan needs certs or Reality.
-	if _, exists := inbound["tls"]; exists {
-		t.Fatal("expected no tls when cert paths are empty and tls=0")
+func TestBuildConfig_RejectsHysteriaV1(t *testing.T) {
+	stubCert := kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")}
+	for _, version := range []int{0, 1} {
+		nc := &model.NodeSpec{Protocol: "hysteria", ServerPort: 444, Version: version}
+		if inbound := buildInbound(testNodeSpec(nc), testUsers, stubCert); inbound != nil {
+			t.Fatalf("version %d: expected nil inbound, got %v", version, inbound)
+		}
+		if _, err := buildConfig(config.KernelConfig{LogLevel: "warn"}, testNodeSpec(nc), testUsers, stubCert); err == nil {
+			t.Fatalf("version %d: expected buildConfig error for hysteria v1", version)
+		}
 	}
 }
-
-func TestBuildInbound_Trojan_WithTLS(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "trojan",
-		ServerPort: 443,
-		TLS:        1,
-		ServerName: "example.com",
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
-	tls := inbound["tls"].(M)
-	assertMapValue(t, tls, "enabled", true)
-}
-
-// --- Hysteria ---
-
-func TestBuildInbound_Hysteria2(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "hysteria",
-		ServerPort: 444,
-		Version:    2,
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
-	assertMapValue(t, inbound, "type", "hysteria2")
-
-	users := inbound["users"].([]M)
-	assertMapValue(t, users[0], "password", "aaaaaaaa-1111-2222-3333-444444444444")
-
-	tls := inbound["tls"].(M)
-	assertMapValue(t, tls, "enabled", true)
-}
-
-func TestBuildInbound_Hysteria2_WithObfs(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:     "hysteria",
-		ServerPort:   444,
-		Version:      2,
-		Obfs:         "salamander",
-		ObfsPassword: "secret",
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
-	obfs := inbound["obfs"].(M)
-	assertMapValue(t, obfs, "type", "salamander")
-	assertMapValue(t, obfs, "password", "secret")
-}
-
-func TestBuildInbound_Hysteria1(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "hysteria",
-		ServerPort: 444,
-		Version:    0,
-		UpMbps:     100,
-		DownMbps:   200,
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
-	assertMapValue(t, inbound, "type", "hysteria")
-	assertMapValue(t, inbound, "up_mbps", 100)
-	assertMapValue(t, inbound, "down_mbps", 200)
-
-	users := inbound["users"].([]M)
-	assertMapValue(t, users[0], "auth_str", "aaaaaaaa-1111-2222-3333-444444444444")
-}
-
-// --- TUIC ---
-
-func TestBuildInbound_TUIC(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:          "tuic",
-		ServerPort:        555,
-		CongestionControl: "bbr",
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
-	assertMapValue(t, inbound, "type", "tuic")
-	assertMapValue(t, inbound, "congestion_control", "bbr")
-
-	users := inbound["users"].([]M)
-	assertMapValue(t, users[0], "uuid", "aaaaaaaa-1111-2222-3333-444444444444")
-	assertMapValue(t, users[0], "password", "aaaaaaaa-1111-2222-3333-444444444444")
-}
-
-// --- AnyTLS ---
-
-func TestBuildInbound_AnyTLS(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:      "anytls",
-		ServerPort:    443,
-		PaddingScheme: "stop=8\n0=30-30",
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
-	assertMapValue(t, inbound, "type", "anytls")
-	assertMapValue(t, inbound, "padding_scheme", "stop=8\n0=30-30")
-
-	users := inbound["users"].([]M)
-	assertMapValue(t, users[0], "password", "aaaaaaaa-1111-2222-3333-444444444444")
-}
-
-func TestBuildInbound_AnyTLS_NoPaddingScheme(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "anytls",
-		ServerPort: 443,
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
-	if _, exists := inbound["padding_scheme"]; exists {
-		t.Error("should not have padding_scheme when empty")
-	}
-}
-
-// --- Naive ---
-
-func TestBuildInbound_Naive(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "naive",
-		ServerPort: 443,
-		TLS:        1,
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
-	assertMapValue(t, inbound, "type", "naive")
-
-	users := inbound["users"].([]M)
-	assertMapValue(t, users[0], "username", "1")
-	assertMapValue(t, users[0], "password", "aaaaaaaa-1111-2222-3333-444444444444")
-
-	tls := inbound["tls"].(M)
-	assertMapValue(t, tls, "enabled", true)
-}
-
-// --- Socks ---
-
-func TestBuildInbound_Socks(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "socks",
-		ServerPort: 1080,
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	assertMapValue(t, inbound, "type", "socks")
-
-	users := inbound["users"].([]M)
-	assertMapValue(t, users[0], "username", "aaaaaaaa-1111-2222-3333-444444444444")
-	assertMapValue(t, users[0], "password", "aaaaaaaa-1111-2222-3333-444444444444")
-
-	if _, exists := inbound["tls"]; exists {
-		t.Error("socks should not have TLS")
-	}
-}
-
-// --- HTTP ---
-
-func TestBuildInbound_HTTP(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "http",
-		ServerPort: 8080,
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	assertMapValue(t, inbound, "type", "http")
-
-	users := inbound["users"].([]M)
-	assertMapValue(t, users[0], "username", "aaaaaaaa-1111-2222-3333-444444444444")
-}
-
-func TestBuildInbound_HTTP_WithTLS(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "http",
-		ServerPort: 443,
-		TLS:        1,
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
-	tls := inbound["tls"].(M)
-	assertMapValue(t, tls, "enabled", true)
-}
-
-// --- Unknown protocol ---
-
-func TestBuildInbound_Unknown(t *testing.T) {
-	nc := &panel.NodeConfig{
-		Protocol:   "unknown-proto",
-		ServerPort: 999,
-	}
-	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
-	if inbound != nil {
-		t.Errorf("unknown protocol should return nil, got %v", inbound)
-	}
-}
-
-// --- buildConfig ---
 
 func TestBuildConfig(t *testing.T) {
 	kcfg := config.KernelConfig{LogLevel: "info"}
-	nc := &panel.NodeConfig{
-		Protocol:   "shadowsocks",
-		ServerPort: 111,
-		Cipher:     "aes-128-gcm",
-	}
+	nc := &model.NodeSpec{Protocol: "shadowsocks", ServerPort: 111, Cipher: "aes-128-gcm"}
 	cfg := mustBuildConfig(t, kcfg, testNodeSpec(nc), testUsers, kernel.TLSCert{})
-
-	data, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatalf("marshal config: %v", err)
-	}
-	if len(data) == 0 {
-		t.Error("empty JSON output")
-	}
 
 	logCfg := cfg["log"].(M)
 	assertMapValue(t, logCfg, "level", "info")
@@ -530,289 +427,301 @@ func TestBuildConfig_OutboundPriority(t *testing.T) {
 	kcfg := config.KernelConfig{
 		LogLevel: "info",
 		CustomOutbound: []map[string]any{
-			{"tag": "block", "type": "dns"}, // Local static override
+			{"tag": "block", "type": "dns"},
 		},
 	}
-	nc := &panel.NodeConfig{
+	nc := &model.NodeSpec{
 		Protocol:   "shadowsocks",
 		ServerPort: 111,
 		Cipher:     "aes-128-gcm",
-		CustomOutbounds: []panel.OutboundConfig{
-			{Tag: "direct", Protocol: "socks", Settings: map[string]any{"address": "1.2.3.4"}}, // Panel override
+		CustomOutbounds: []model.OutboundConfig{
+			{Tag: "direct", Protocol: "socks", Settings: map[string]any{"address": "1.2.3.4"}},
 		},
 	}
 
 	cfg := mustBuildConfig(t, kcfg, testNodeSpec(nc), testUsers, kernel.TLSCert{})
 	outbounds := cfg["outbounds"].([]M)
-
-	// We have 2 overrides in input, so we should have exactly 2 outbounds total
-	// (no auto-generated defaults for these tags)
 	if len(outbounds) != 2 {
 		t.Errorf("outbounds: got %d, want 2", len(outbounds))
 	}
 
-	foundDirect := false
-	foundBlock := false
-
+	var foundDirect, foundBlock bool
 	for _, o := range outbounds {
-		tag := o["tag"].(string)
-		if tag == "direct" {
+		switch o["tag"].(string) {
+		case "direct":
 			foundDirect = true
 			if o["type"] != "socks" {
-				t.Errorf("expected 'direct' outbound to be type 'socks' (panel priority), got %v", o["type"])
+				t.Errorf("expected 'direct' outbound to be type 'socks', got %v", o["type"])
 			}
-		}
-		if tag == "block" {
+		case "block":
 			foundBlock = true
 			if o["type"] != "dns" {
-				t.Errorf("expected 'block' outbound to be type 'dns' (static config priority), got %v", o["type"])
+				t.Errorf("expected 'block' outbound to be type 'dns', got %v", o["type"])
 			}
 		}
 	}
-
 	if !foundDirect || !foundBlock {
 		t.Errorf("missing outbounds: direct=%v, block=%v", foundDirect, foundBlock)
 	}
 }
 
-func TestBuildConfig_AllProtocols_ValidJSON(t *testing.T) {
+func TestBuildConfig_AllProtocols_RealSingBoxDecoder(t *testing.T) {
+	cert := validTestTLSCert(t)
+	ss2022Key := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
+	realityKey := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+
 	protocols := []struct {
 		name string
-		nc   *panel.NodeConfig
+		nc   *model.NodeSpec
 	}{
-		{"shadowsocks", &panel.NodeConfig{Protocol: "shadowsocks", ServerPort: 111, Cipher: "aes-128-gcm"}},
-		{"vmess", &panel.NodeConfig{Protocol: "vmess", ServerPort: 443}},
-		{"vless", &panel.NodeConfig{Protocol: "vless", ServerPort: 443}},
-		{"trojan", &panel.NodeConfig{Protocol: "trojan", ServerPort: 443}},
-		{"hysteria2", &panel.NodeConfig{Protocol: "hysteria", ServerPort: 444, Version: 2}},
-		{"hysteria1", &panel.NodeConfig{Protocol: "hysteria", ServerPort: 444, Version: 1}},
-		{"tuic", &panel.NodeConfig{Protocol: "tuic", ServerPort: 555}},
-		{"anytls", &panel.NodeConfig{Protocol: "anytls", ServerPort: 443}},
-		{"naive", &panel.NodeConfig{Protocol: "naive", ServerPort: 443}},
-		{"socks", &panel.NodeConfig{Protocol: "socks", ServerPort: 1080}},
-		{"http", &panel.NodeConfig{Protocol: "http", ServerPort: 8080}},
+		{"shadowsocks", &model.NodeSpec{Protocol: "shadowsocks", ServerPort: 111, Cipher: "aes-128-gcm"}},
+		{"shadowsocks-2022", &model.NodeSpec{Protocol: "shadowsocks", ServerPort: 222, Cipher: "2022-blake3-aes-128-gcm", ServerKey: ss2022Key}},
+		{"vmess-ws-tls", &model.NodeSpec{Protocol: "vmess", ServerPort: 443, Network: "ws", TLS: 1, ServerName: "example.com", NetworkSettings: map[string]any{"path": "/ws"}}},
+		{"vless-vision-tls", &model.NodeSpec{Protocol: "vless", ServerPort: 443, Flow: "xtls-rprx-vision", TLS: 1, ServerName: "example.com"}},
+		{"vless-reality", &model.NodeSpec{
+			Protocol: "vless", ServerPort: 443, TLS: 2, Flow: "xtls-rprx-vision",
+			TLSSettings: map[string]any{"private_key": realityKey, "short_id": "01234567", "dest": "www.example.com:443", "server_name": "www.example.com"},
+		}},
+		{"trojan", &model.NodeSpec{Protocol: "trojan", ServerPort: 443, TLS: 1, ServerName: "example.com"}},
+		{"hysteria2", &model.NodeSpec{Protocol: "hysteria", ServerPort: 444, Version: 2, Obfs: "salamander", ObfsPassword: "secret"}},
+		{"tuic", &model.NodeSpec{Protocol: "tuic", ServerPort: 555, CongestionControl: "bbr"}},
+		{"anytls", &model.NodeSpec{Protocol: "anytls", ServerPort: 443, PaddingScheme: "stop=8\n0=30-30"}},
+		{"naive", &model.NodeSpec{Protocol: "naive", ServerPort: 443, TLS: 1, ServerName: "example.com"}},
+		{"socks", &model.NodeSpec{Protocol: "socks", ServerPort: 1080}},
+		{"http", &model.NodeSpec{Protocol: "http", ServerPort: 8080, TLS: 1, ServerName: "example.com"}},
 	}
 
+	ctx := ProtocolContext(t.Context())
 	for _, tc := range protocols {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := mustBuildConfig(t, config.KernelConfig{LogLevel: "warn"}, testNodeSpec(tc.nc), testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
+			cfg := mustBuildConfig(t, config.KernelConfig{LogLevel: "warn"}, testNodeSpec(tc.nc), testUsers, cert)
 			data, err := json.Marshal(cfg)
 			if err != nil {
 				t.Fatalf("marshal %s: %v", tc.name, err)
 			}
-			var parsed map[string]interface{}
-			if err := json.Unmarshal(data, &parsed); err != nil {
-				t.Fatalf("round-trip %s: %v", tc.name, err)
+			var opts option.Options
+			if err := singjson.UnmarshalContext(ctx, data, &opts); err != nil {
+				t.Fatalf("sing-box rejected %s config: %v\njson: %s", tc.name, err, data)
+			}
+			if len(opts.Inbounds) != 1 || len(opts.Outbounds) < 2 {
+				t.Fatalf("unexpected decoded sing-box counts: inbounds=%d outbounds=%d", len(opts.Inbounds), len(opts.Outbounds))
 			}
 		})
 	}
 }
 
-// --- Routes ---
-
-func TestBuildRoutes_Default(t *testing.T) {
-	route := buildRoutes(nil, nil, nil)
-	assertMapValue(t, route, "final", "direct")
-
-	rules := route["rules"].([]M)
-	if len(rules) < 5 {
-		t.Fatalf("expected at least 5 default rules, got %d", len(rules))
-	}
-	assertMapValue(t, rules[0], "outbound", "block")
-	assertMapValue(t, rules[1], "outbound", "block")
-	assertMapValue(t, rules[2], "action", "resolve")
-	assertMapValue(t, rules[3], "outbound", "block")
-	assertMapValue(t, rules[4], "outbound", "block")
-}
-
-func TestBuildRoutes_WithCustomRules(t *testing.T) {
-	rules := []panel.RouteRule{
-		{ID: 1, Match: []string{"blocked.com"}, Action: "block"},
-		{ID: 2, Match: []string{"10.0.0.0/8"}, Action: "block"},
-		{ID: 3, Match: []string{"allowed.com"}, Action: "direct"},
-	}
-	route := buildRoutes(testRouteRules(rules), nil, nil)
-	allRules := route["rules"].([]M)
-
-	if len(allRules) != 8 {
-		t.Fatalf("rules count: got %d, want 8", len(allRules))
-	}
-
-	assertMapValue(t, allRules[3], "outbound", "yz-panel-block-1")
-	if _, ok := allRules[3]["domain_suffix"]; !ok {
-		t.Error("domain rule should use domain_suffix")
-	}
-
-	assertMapValue(t, allRules[4], "outbound", "yz-panel-block-2")
-	if _, ok := allRules[4]["ip_cidr"]; !ok {
-		t.Error("IP rule should use ip_cidr")
-	}
-}
-
-func TestBuildRoutes_MultiMatch(t *testing.T) {
-	// A single route with mixed domain + CIDR matches should produce separate rules
-	// Wildcard *.evil.com should become evil.com for domain_suffix
-	rules := []panel.RouteRule{
-		{ID: 1, Match: []string{"*.evil.com", "bad.org", "192.168.1.0/24"}, Action: "block"},
-		{ID: 2, Match: []string{"*.bypass.com"}, Action: "direct"},
-	}
-	route := buildRoutes(testRouteRules(rules), nil, nil)
-	allRules := route["rules"].([]M)
-
-	// 面板 IP 拦截要求提前解析，随后执行面板拦截与默认保护。
-	if len(allRules) != 8 {
-		t.Fatalf("rules count: got %d, want 8", len(allRules))
-	}
-
-	// 第一条面板规则：域名。
-	domains := allRules[3]["domain_suffix"].([]string)
-	if len(domains) != 2 || domains[0] != "evil.com" || domains[1] != "bad.org" {
-		t.Errorf("domain_suffix: got %v, want [evil.com bad.org]", domains)
-	}
-	assertMapValue(t, allRules[3], "outbound", "yz-panel-block-1")
-
-	// 第二条面板规则：网段。
-	cidrs := allRules[4]["ip_cidr"].([]string)
-	if len(cidrs) != 1 || cidrs[0] != "192.168.1.0/24" {
-		t.Errorf("ip_cidr: got %v, want [192.168.1.0/24]", cidrs)
-	}
-	assertMapValue(t, allRules[4], "outbound", "yz-panel-block-1")
-
-	// 第三条面板规则：直连域名。
-	directDomains := allRules[7]["domain_suffix"].([]string)
-	if len(directDomains) != 1 || directDomains[0] != "bypass.com" {
-		t.Errorf("direct domain_suffix: got %v, want [bypass.com]", directDomains)
-	}
-	assertMapValue(t, allRules[7], "outbound", "direct")
-}
-
-func TestBuildRoutes_WithCustomRouteRules(t *testing.T) {
-	customRules := []model.CustomRouteRule{
+func TestBuildRoutes(t *testing.T) {
+	cases := []struct {
+		name   string
+		panel  []model.RouteRule
+		custom []model.CustomRouteRule
+		raw    []map[string]any
+		check  func(*testing.T, M, []M)
+	}{
 		{
-			Name: "direct-mixed",
-			Match: model.RouteMatch{
-				Domains:        []string{"full.example.com"},
-				DomainSuffixes: []string{"example.org"},
-				IPCIDRs:        []string{"1.1.1.0/24"},
-				Ports:          []string{"53", "1000-1002"},
-				Networks:       []string{"tcp"},
-				SourceCIDRs:    []string{"10.10.0.0/16"},
-				SourcePorts:    []string{"2000-2001"},
+			name: "default",
+			check: func(t *testing.T, route M, rules []M) {
+				assertMapValue(t, route, "final", "direct")
+				if len(rules) < 5 {
+					t.Fatalf("expected at least 5 default rules, got %d", len(rules))
+				}
+				assertMapValue(t, rules[0], "outbound", "block")
+				assertMapValue(t, rules[1], "outbound", "block")
+				assertMapValue(t, rules[2], "action", "resolve")
+				assertMapValue(t, rules[3], "outbound", "block")
+				assertMapValue(t, rules[4], "outbound", "block")
 			},
-			Action: model.RouteAction{Type: "direct"},
+		},
+		{
+			name: "panel_rules",
+			panel: []model.RouteRule{
+				{ID: 1, Match: []string{"blocked.com"}, Action: "block"},
+				{ID: 2, Match: []string{"10.0.0.0/8"}, Action: "block"},
+				{ID: 3, Match: []string{"allowed.com"}, Action: "direct"},
+			},
+			check: func(t *testing.T, _ M, rules []M) {
+				if len(rules) != 8 {
+					t.Fatalf("rules count: got %d, want 8", len(rules))
+				}
+				assertMapValue(t, rules[3], "outbound", "yz-panel-block-1")
+				if _, ok := rules[3]["domain_suffix"]; !ok {
+					t.Error("domain rule should use domain_suffix")
+				}
+				assertMapValue(t, rules[4], "outbound", "yz-panel-block-2")
+				if _, ok := rules[4]["ip_cidr"]; !ok {
+					t.Error("IP rule should use ip_cidr")
+				}
+			},
+		},
+		{
+			name: "multi_match",
+			panel: []model.RouteRule{
+				{ID: 1, Match: []string{"*.evil.com", "bad.org", "192.168.1.0/24"}, Action: "block"},
+				{ID: 2, Match: []string{"*.bypass.com"}, Action: "direct"},
+			},
+			check: func(t *testing.T, _ M, rules []M) {
+				if len(rules) != 8 {
+					t.Fatalf("rules count: got %d, want 8", len(rules))
+				}
+				domains := rules[3]["domain_suffix"].([]string)
+				if len(domains) != 2 || domains[0] != "evil.com" || domains[1] != "bad.org" {
+					t.Errorf("domain_suffix: got %v, want [evil.com bad.org]", domains)
+				}
+				assertMapValue(t, rules[3], "outbound", "yz-panel-block-1")
+				cidrs := rules[4]["ip_cidr"].([]string)
+				if len(cidrs) != 1 || cidrs[0] != "192.168.1.0/24" {
+					t.Errorf("ip_cidr: got %v, want [192.168.1.0/24]", cidrs)
+				}
+				assertMapValue(t, rules[4], "outbound", "yz-panel-block-1")
+				directDomains := rules[7]["domain_suffix"].([]string)
+				if len(directDomains) != 1 || directDomains[0] != "bypass.com" {
+					t.Errorf("direct domain_suffix: got %v, want [bypass.com]", directDomains)
+				}
+				assertMapValue(t, rules[7], "outbound", "direct")
+			},
+		},
+		{
+			name: "custom_route_rules",
+			custom: []model.CustomRouteRule{{
+				Name: "direct-mixed",
+				Match: model.RouteMatch{
+					Domains:        []string{"full.example.com"},
+					DomainSuffixes: []string{"example.org"},
+					IPCIDRs:        []string{"1.1.1.0/24"},
+					Ports:          []string{"53", "1000-1002"},
+					Networks:       []string{"tcp"},
+					SourceCIDRs:    []string{"10.10.0.0/16"},
+					SourcePorts:    []string{"2000-2001"},
+				},
+				Action: model.RouteAction{Type: "direct"},
+			}},
+			check: func(t *testing.T, _ M, rules []M) {
+				if len(rules) != 9 {
+					t.Fatalf("rules count: got %d, want 9", len(rules))
+				}
+				if rules[0]["domain"].([]string)[0] != "full.example.com" {
+					t.Fatalf("unexpected exact domain rule: %v", rules[0])
+				}
+				if rules[1]["domain_suffix"].([]string)[0] != "example.org" {
+					t.Fatalf("unexpected domain suffix rule: %v", rules[1])
+				}
+				if rules[2]["ip_cidr"].([]string)[0] != "1.1.1.0/24" {
+					t.Fatalf("unexpected ip cidr rule: %v", rules[2])
+				}
+				for _, rule := range rules[:3] {
+					if rule["port"].([]int)[0] != 53 || rule["network"].([]string)[0] != "tcp" ||
+						rule["source_ip_cidr"].([]string)[0] != "10.10.0.0/16" || rule["source_port_range"].([]string)[0] != "2000:2001" {
+						t.Fatalf("custom address rule lost its other conditions: %v", rule)
+					}
+				}
+			},
+		},
+		{
+			name: "structured_custom_rules_first",
+			custom: []model.CustomRouteRule{{
+				Match:  model.RouteMatch{DomainSuffixes: []string{"structured.example"}},
+				Action: model.RouteAction{Type: "direct"},
+			}},
+			raw: []map[string]any{{"domain": []string{"raw.example.com"}, "outbound": "raw-tag"}},
+			check: func(t *testing.T, _ M, rules []M) {
+				if rules[0]["outbound"] != "direct" {
+					t.Fatalf("expected structured route first, got %v", rules[0]["outbound"])
+				}
+				if rules[1]["outbound"] != "raw-tag" {
+					t.Fatalf("expected raw custom route second, got %v", rules[1]["outbound"])
+				}
+			},
 		},
 	}
-	route := buildRoutes(nil, customRules, nil)
-	allRules := route["rules"].([]M)
-	if len(allRules) != 9 {
-		t.Fatalf("rules count: got %d, want 9", len(allRules))
-	}
-	if allRules[0]["domain"].([]string)[0] != "full.example.com" {
-		t.Fatalf("unexpected exact domain rule: %v", allRules[0])
-	}
-	if allRules[1]["domain_suffix"].([]string)[0] != "example.org" {
-		t.Fatalf("unexpected domain suffix rule: %v", allRules[1])
-	}
-	if allRules[2]["ip_cidr"].([]string)[0] != "1.1.1.0/24" {
-		t.Fatalf("unexpected ip cidr rule: %v", allRules[2])
-	}
-	for _, rule := range allRules[:3] {
-		if rule["port"].([]int)[0] != 53 || rule["network"].([]string)[0] != "tcp" ||
-			rule["source_ip_cidr"].([]string)[0] != "10.10.0.0/16" || rule["source_port_range"].([]string)[0] != "2000:2001" {
-			t.Fatalf("custom address rule lost its other conditions: %v", rule)
-		}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			route := buildRoutes(testRouteRules(tc.panel), tc.custom, tc.raw)
+			tc.check(t, route, route["rules"].([]M))
+		})
 	}
 }
 
-func TestBuildRoutes_StructuredCustomRulesRemainFirst(t *testing.T) {
-	raw := []map[string]any{{"domain": []string{"raw.example.com"}, "outbound": "raw-tag"}}
-	custom := []model.CustomRouteRule{{
-		Match:  model.RouteMatch{DomainSuffixes: []string{"structured.example"}},
-		Action: model.RouteAction{Type: "direct"},
-	}}
-	route := buildRoutes(nil, custom, raw)
-	allRules := route["rules"].([]M)
-	if allRules[0]["outbound"] != "direct" {
-		t.Fatalf("expected structured route first, got %v", allRules[0]["outbound"])
+func TestBuildTLSConfig(t *testing.T) {
+	stubCert := kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")}
+	cases := []struct {
+		name       string
+		nc         *model.NodeSpec
+		cert       kernel.TLSCert
+		expectNil  bool
+		serverName string
+	}{
+		{"with_cert", &model.NodeSpec{ServerName: "example.com"}, stubCert, false, "example.com"},
+		{"no_cert", &model.NodeSpec{ServerName: "example.com"}, kernel.TLSCert{}, true, ""},
+		{"fallback_to_host", &model.NodeSpec{Host: "fallback.com"}, stubCert, false, "fallback.com"},
+		{"tls_settings_override", &model.NodeSpec{ServerName: "original.com", TLSSettings: map[string]any{"server_name": "override.com"}}, stubCert, false, "override.com"},
 	}
-	if allRules[1]["outbound"] != "raw-tag" {
-		t.Fatalf("expected raw custom route second, got %v", allRules[1]["outbound"])
-	}
-}
-
-// --- TLS Config ---
-
-func TestBuildTLSConfig_WithCert(t *testing.T) {
-	nc := &panel.NodeConfig{ServerName: "example.com"}
-	tls := buildTLSConfig(testNodeSpec(nc), kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
-	assertMapValue(t, tls, "enabled", true)
-	assertMapValue(t, tls, "server_name", "example.com")
-	assertMapValue(t, tls, "certificate", []string{"CERT"})
-	assertMapValue(t, tls, "key", []string{"KEY"})
-}
-
-func TestBuildTLSConfig_NoCert(t *testing.T) {
-	nc := &panel.NodeConfig{ServerName: "example.com"}
-	tls := buildTLSConfig(testNodeSpec(nc), kernel.TLSCert{})
-	if tls != nil {
-		t.Fatalf("expected nil tls config when cert paths are empty, got %+v", tls)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tls := buildTLSConfig(testNodeSpec(tc.nc), tc.cert)
+			if tc.expectNil {
+				if tls != nil {
+					t.Fatalf("expected nil tls config, got %+v", tls)
+				}
+				return
+			}
+			assertMapValue(t, tls, "enabled", true)
+			assertMapValue(t, tls, "server_name", tc.serverName)
+			assertMapValue(t, tls, "certificate", []string{"CERT"})
+			assertMapValue(t, tls, "key", []string{"KEY"})
+		})
 	}
 }
 
-func TestBuildTLSConfig_FallbackToHost(t *testing.T) {
-	nc := &panel.NodeConfig{Host: "fallback.com"}
-	tls := buildTLSConfig(testNodeSpec(nc), kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
-	assertMapValue(t, tls, "server_name", "fallback.com")
-}
-
-func TestBuildTLSConfig_TLSSettingsOverride(t *testing.T) {
-	nc := &panel.NodeConfig{
-		ServerName: "original.com",
-		TLSSettings: map[string]interface{}{
-			"server_name": "override.com",
+func TestApplyTransport(t *testing.T) {
+	cases := []struct {
+		name  string
+		nc    *model.NodeSpec
+		check func(*testing.T, M)
+	}{
+		{
+			name: "tcp_omits_transport",
+			nc:   &model.NodeSpec{Network: "tcp"},
+			check: func(t *testing.T, base M) {
+				if _, exists := base["transport"]; exists {
+					t.Error("tcp should not add transport")
+				}
+			},
+		},
+		{
+			name: "empty_omits_transport",
+			nc:   &model.NodeSpec{Network: ""},
+			check: func(t *testing.T, base M) {
+				if _, exists := base["transport"]; exists {
+					t.Error("empty network should not add transport")
+				}
+			},
+		},
+		{
+			name: "ws_max_early_data",
+			nc: &model.NodeSpec{
+				Network: "ws",
+				NetworkSettings: map[string]any{
+					"path":                   "/ws",
+					"max_early_data":         2048,
+					"early_data_header_name": "Sec-WebSocket-Protocol",
+				},
+			},
+			check: func(t *testing.T, base M) {
+				transport := base["transport"].(M)
+				assertMapValue(t, transport, "max_early_data", 2048)
+				assertMapValue(t, transport, "early_data_header_name", "Sec-WebSocket-Protocol")
+			},
 		},
 	}
-	tls := buildTLSConfig(testNodeSpec(nc), kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
-	assertMapValue(t, tls, "server_name", "override.com")
-}
-
-// --- Transport ---
-
-func TestApplyTransport_TCP(t *testing.T) {
-	base := M{}
-	nc := &panel.NodeConfig{Network: "tcp"}
-	applyTransport(base, testNodeSpec(nc))
-	if _, exists := base["transport"]; exists {
-		t.Error("tcp should not add transport")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := M{}
+			applyTransport(base, testNodeSpec(tc.nc))
+			tc.check(t, base)
+		})
 	}
 }
-
-func TestApplyTransport_Empty(t *testing.T) {
-	base := M{}
-	nc := &panel.NodeConfig{Network: ""}
-	applyTransport(base, testNodeSpec(nc))
-	if _, exists := base["transport"]; exists {
-		t.Error("empty network should not add transport")
-	}
-}
-
-func TestApplyTransport_WS_MaxEarlyData(t *testing.T) {
-	base := M{}
-	nc := &panel.NodeConfig{
-		Network: "ws",
-		NetworkSettings: map[string]interface{}{
-			"path":                   "/ws",
-			"max_early_data":         2048,
-			"early_data_header_name": "Sec-WebSocket-Protocol",
-		},
-	}
-	applyTransport(base, testNodeSpec(nc))
-	transport := base["transport"].(M)
-	assertMapValue(t, transport, "max_early_data", 2048)
-	assertMapValue(t, transport, "early_data_header_name", "Sec-WebSocket-Protocol")
-}
-
-// --- helpers ---
 
 func assertMapValue(t *testing.T, m M, key string, expected interface{}) {
 	t.Helper()
@@ -863,7 +772,7 @@ func TestExtractECHInbound(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := extractECHInbound(tt.tls)
+			result := kernel.ExtractECHSpec(tt.tls).SingBoxInbound()
 			if tt.expectNil {
 				if result != nil {
 					t.Errorf("expected nil, got %v", result)
@@ -876,21 +785,16 @@ func TestExtractECHInbound(t *testing.T) {
 			if result["enabled"] != true {
 				t.Errorf("expected enabled=true, got %v", result["enabled"])
 			}
-			if tt.expectKey != nil {
-				if !reflect.DeepEqual(result["key"], tt.expectKey) {
-					t.Errorf("key: got %v, want %v", result["key"], tt.expectKey)
-				}
+			if tt.expectKey != nil && !reflect.DeepEqual(result["key"], tt.expectKey) {
+				t.Errorf("key: got %v, want %v", result["key"], tt.expectKey)
 			}
 		})
 	}
 }
 
 func TestNaiveUUIDIdentityMapping(t *testing.T) {
-	n := &panel.NodeConfig{Protocol: "naive", ServerPort: 443, TLS: 1, NaiveUsername: "uuid"}
+	n := &model.NodeSpec{Protocol: "naive", ServerPort: 443, TLS: 1}
 	spec := testNodeSpec(n)
-	if spec.NaiveUsername != "uuid" {
-		t.Fatal("Naive username mode lost")
-	}
 	inbound := buildInbound(spec, testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
 	users := inbound["users"].([]M)
 	if users[0]["username"] != testUsers[0].UUID {

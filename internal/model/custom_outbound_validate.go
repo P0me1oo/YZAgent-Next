@@ -48,7 +48,7 @@ func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType str
 				return fmt.Errorf("custom_outbounds[%d].protocol %q is not supported by kernel %q", i, outbound.Protocol, kernelType)
 			}
 		}
-		if err := validateOutboundSettings(i, protocol, outbound.Settings); err != nil {
+		if err := validateOutboundSettings(i, protocol, kernelType, outbound.Settings); err != nil {
 			return err
 		}
 		key := strings.ToLower(tag)
@@ -78,7 +78,7 @@ func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType str
 	return nil
 }
 
-func validateOutboundSettings(index int, protocol string, settings map[string]any) error {
+func validateOutboundSettings(index int, protocol, kernelType string, settings map[string]any) error {
 	// 直连和拦截出站可以没有任何参数，其余协议至少要给出连接信息。
 	if len(settings) == 0 {
 		if !OutboundNeedsSettings(protocol) {
@@ -86,12 +86,24 @@ func validateOutboundSettings(index int, protocol string, settings map[string]an
 		}
 		return fmt.Errorf("custom_outbounds[%d].settings is required", index)
 	}
-	for _, reservedKey := range []string{"tag", "protocol", "proxy_tag", "proxyTag"} {
+	for _, reservedKey := range []string{"tag", "protocol", "proxy_tag"} {
 		if _, exists := settings[reservedKey]; exists {
 			return fmt.Errorf("custom_outbounds[%d].settings.%s is reserved", index, reservedKey)
 		}
 	}
-	for _, field := range []string{"server", "uuid", "password", "method", "cipher", "private_key", "secret_key", "privateKey", "secretKey"} {
+	for _, unsupported := range []string{"proxyTag", "serverPort", "sendThrough", "privateKey"} {
+		if _, exists := settings[unsupported]; exists {
+			return fmt.Errorf("custom_outbounds[%d].settings: unsupported setting %q", index, unsupported)
+		}
+	}
+	if kernelType != "xray" {
+		for _, unsupported := range []string{"secretKey", "domainStrategy"} {
+			if _, exists := settings[unsupported]; exists {
+				return fmt.Errorf("custom_outbounds[%d].settings: unsupported setting %q", index, unsupported)
+			}
+		}
+	}
+	for _, field := range []string{"server", "uuid", "password", "method", "cipher", "private_key", "secret_key"} {
 		if value, ok := settings[field]; ok {
 			if strings.TrimSpace(fmt.Sprintf("%v", value)) == "" {
 				return fmt.Errorf("custom_outbounds[%d].settings.%s must not be blank", index, field)
@@ -101,11 +113,6 @@ func validateOutboundSettings(index int, protocol string, settings map[string]an
 	if value, ok := settings["server_port"]; ok {
 		if _, err := asPort(value); err != nil {
 			return fmt.Errorf("custom_outbounds[%d].settings.server_port %w", index, err)
-		}
-	}
-	if value, ok := settings["serverPort"]; ok {
-		if _, err := asPort(value); err != nil {
-			return fmt.Errorf("custom_outbounds[%d].settings.serverPort %w", index, err)
 		}
 	}
 	return nil

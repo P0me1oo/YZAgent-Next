@@ -11,10 +11,9 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/balancer"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"golang.org/x/time/rate"
 )
 
-// Gateway 是独立的四层入口，不解析或重复扣除用户流量。
+// Gateway 是独立的四层入口，仅实现 kernel.Runtime，不解析或重复扣除用户流量。
 type Gateway struct {
 	mu      sync.Mutex
 	runtime *balancer.Runtime
@@ -46,11 +45,13 @@ func (g *Gateway) Start(ctx context.Context, node *model.NodeSpec, _ []model.Use
 	g.config = clone(node)
 	return nil
 }
+
 func clone(node *model.NodeSpec) *model.NodeSpec {
 	result := *node
 	result.Balancer = balancer.CloneConfig(node.Balancer)
 	return &result
 }
+
 func (g *Gateway) Reload(ctx context.Context, node *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -71,6 +72,7 @@ func (g *Gateway) Reload(ctx context.Context, node *model.NodeSpec, users []mode
 	g.mu.Unlock()
 	return g.Start(ctx, node, users, tls)
 }
+
 func (g *Gateway) Stop() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -79,22 +81,13 @@ func (g *Gateway) Stop() {
 		g.runtime = nil
 	}
 }
+
 func (g *Gateway) StopNow() { g.Stop() }
+
 func (g *Gateway) IsRunning() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.runtime != nil && g.runtime.Running()
 }
 
-func (*Gateway) UpdateUsers([]model.UserSpec) (int, int, error) { return 0, 0, nil }
-func (*Gateway) GetUserTraffic(context.Context) (map[int][2]int64, map[int]map[string]bool, int, error) {
-	return nil, nil, 0, nil
-}
-
-func (*Gateway) SetSpeedLimitFunc(func(string) *rate.Limiter) {}
-func (*Gateway) SetDeviceLimitFunc(func(string) (int, bool))  {}
-func (*Gateway) SetConnLimiter(model.ConnLimiter)             {}
-func (*Gateway) UpdateGlobalDevices(map[int][]string)         {}
-func (*Gateway) ClearGlobalDevices()                          {}
-
-var _ kernel.Kernel = (*Gateway)(nil)
+var _ kernel.Runtime = (*Gateway)(nil)

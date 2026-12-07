@@ -6,12 +6,11 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"github.com/xtls/xray-core/infra/conf/serial"
 )
 
-func relayEntryNode() *panel.NodeConfig {
-	return &panel.NodeConfig{
+func relayEntryNode() *model.NodeSpec {
+	return &model.NodeSpec{
 		Protocol:   "vless",
 		ServerPort: 24443,
 		Network:    "tcp",
@@ -22,10 +21,10 @@ func relayEntryNode() *panel.NodeConfig {
 			"server_name": "www.example.com",
 			"short_id":    "0123abcd",
 		},
-		Relay: &panel.RelayConfig{
-			Mode:    panel.RelayModeEntry,
+		Relay: &model.RelayConfig{
+			Mode:    model.RelayModeEntry,
 			RouteID: 11,
-			Children: []panel.RelayChild{
+			Children: []model.RelayChild{
 				{
 					NodeID:   7,
 					Tag:      "relay-7",
@@ -51,13 +50,13 @@ func relayEntryNode() *panel.NodeConfig {
 	}
 }
 
-func relayLandingNode() *panel.NodeConfig {
-	return &panel.NodeConfig{
+func relayLandingNode() *model.NodeSpec {
+	return &model.NodeSpec{
 		Protocol:   "shadowsocks",
 		ServerPort: 28388,
 		Cipher:     "2022-blake3-aes-128-gcm",
-		Relay: &panel.RelayConfig{
-			Mode:        panel.RelayModeLanding,
+		Relay: &model.RelayConfig{
+			Mode:        model.RelayModeLanding,
 			Protocol:    "shadowsocks",
 			ListenPort:  28388,
 			Cipher:      "2022-blake3-aes-128-gcm",
@@ -67,7 +66,7 @@ func relayLandingNode() *panel.NodeConfig {
 	}
 }
 
-func relayVLESSChild(network string, tlsMode int) panel.RelayChild {
+func relayVLESSChild(network string, tlsMode int) model.RelayChild {
 	settings := map[string]interface{}{}
 	switch network {
 	case "ws", "httpupgrade", "xhttp":
@@ -77,14 +76,14 @@ func relayVLESSChild(network string, tlsMode int) panel.RelayChild {
 		settings["serviceName"] = "relay"
 	}
 
-	return panel.RelayChild{
+	return model.RelayChild{
 		NodeID:   17,
 		Tag:      "relay-17",
 		RouteID:  17,
 		Protocol: "vless",
 		Address:  "10.0.0.17",
 		Port:     29388,
-		Proxy: &panel.RelayProxyConfig{
+		Proxy: &model.RelayProxyConfig{
 			ID:              "11111111-2222-0000-8444-555555555555",
 			Network:         network,
 			NetworkSettings: settings,
@@ -105,8 +104,8 @@ func relayVLESSChild(network string, tlsMode int) panel.RelayChild {
 	}
 }
 
-func relayVLESSLandingNode(network string, tlsMode int) *panel.NodeConfig {
-	return &panel.NodeConfig{
+func relayVLESSLandingNode(network string, tlsMode int) *model.NodeSpec {
+	return &model.NodeSpec{
 		Protocol:        "vless",
 		ServerPort:      29388,
 		Network:         network,
@@ -118,12 +117,12 @@ func relayVLESSLandingNode(network string, tlsMode int) *panel.NodeConfig {
 			"server_name": "landing.example.com",
 			"short_id":    "89abcdef",
 		},
-		Relay: &panel.RelayConfig{
-			Mode:        panel.RelayModeLanding,
+		Relay: &model.RelayConfig{
+			Mode:        model.RelayModeLanding,
 			Protocol:    "vless",
 			ListenPort:  29388,
 			EntryNodeID: 3,
-			Proxy: &panel.RelayProxyConfig{
+			Proxy: &model.RelayProxyConfig{
 				ID:            "11111111-2222-0000-8444-555555555555",
 				TransportAuth: "relay-hysteria-test-auth",
 			},
@@ -312,7 +311,7 @@ func TestBuildConfig_RelayVLESSTransportMatrixParses(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.network+"-tls-"+string(rune('0'+tc.tls)), func(t *testing.T) {
 			entry := relayEntryNode()
-			entry.Relay.Children = []panel.RelayChild{relayVLESSChild(tc.network, tc.tls)}
+			entry.Relay.Children = []model.RelayChild{relayVLESSChild(tc.network, tc.tls)}
 			entryRaw, err := marshalConfig(testKernelCfg, testNodeSpec(entry), testUsers, kernel.TLSCert{})
 			if err != nil {
 				t.Fatalf("marshal entry: %v", err)
@@ -373,7 +372,7 @@ func TestBuildConfig_RelayVLESSSupportsEncryption(t *testing.T) {
 	entry := relayEntryNode()
 	child := relayVLESSChild("tcp", 0)
 	child.Proxy.Encryption = encryption
-	entry.Relay.Children = []panel.RelayChild{child}
+	entry.Relay.Children = []model.RelayChild{child}
 	entryRaw, err := marshalConfig(testKernelCfg, testNodeSpec(entry), testUsers, kernel.TLSCert{})
 	if err != nil {
 		t.Fatalf("marshal entry: %v", err)

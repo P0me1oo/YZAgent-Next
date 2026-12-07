@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/P0me1oo/YZ-Agent/internal/config"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"github.com/P0me1oo/YZ-Agent/internal/privacy"
 	"github.com/P0me1oo/YZ-Agent/internal/privacy/privacytest"
 )
@@ -29,29 +27,29 @@ func TestNodeSpecFromPanelValidated_EncryptedCustomConfig(t *testing.T) {
 				if err != nil || !privacy.IsEncrypted(stored) {
 					t.Fatalf("custom config must be encrypted: %v", err)
 				}
-				node := &panel.NodeConfig{Protocol: "shadowsocks", ServerPort: 8388,
-					CustomRouteRules: []panel.CustomRouteRule{{
-						Action: panel.RouteAction{Type: "route", Target: "custom-exit"},
-						Match:  panel.RouteMatch{DomainSuffixes: []string{"example.com"}},
+				node := &NodeSpec{Protocol: "shadowsocks", ServerPort: 8388,
+					CustomRouteRules: []CustomRouteRule{{
+						Action: RouteAction{Type: "route", Target: "custom-exit"},
+						Match:  RouteMatch{DomainSuffixes: []string{"example.com"}},
 					}},
 				}
-				kcfg := config.KernelConfig{Type: kernel, CustomConfig: path}
+				kcfg := KernelConfig{Type: kernel, CustomConfig: path}
 				for attempt := 0; attempt < 2; attempt++ {
-					if _, err := NodeSpecFromPanelValidated(node, kcfg); err != nil {
+					if _, err := validateClonedSpec(node, kcfg); err != nil {
 						t.Fatalf("startup/reload validation failed: %v", err)
 					}
 				}
 				duplicate := kcfg
 				duplicate.CustomOutbound = []map[string]any{{"tag": "custom-exit"}}
-				if _, err := NodeSpecFromPanelValidated(node, duplicate); err == nil || !strings.Contains(err.Error(), "duplicates") {
+				if _, err := validateClonedSpec(node, duplicate); err == nil || !strings.Contains(err.Error(), "duplicates") {
 					t.Fatalf("decrypted outbound collisions must still be rejected: %v", err)
 				}
 				privacy.Bind(dir, nil, nil, true)
-				if _, err := NodeSpecFromPanelValidated(node, kcfg); err == nil || !strings.Contains(err.Error(), "read custom config") {
+				if _, err := validateClonedSpec(node, kcfg); err == nil || !strings.Contains(err.Error(), "read custom config") {
 					t.Fatalf("unbound encrypted config must fail at reading: %v", err)
 				}
 				privacy.Bind(dir, state, nil, true)
-				if _, err := NodeSpecFromPanelValidated(node, kcfg); err != nil {
+				if _, err := validateClonedSpec(node, kcfg); err != nil {
 					t.Fatalf("restored binding must allow validation: %v", err)
 				}
 			})
@@ -66,20 +64,20 @@ func TestNodeSpecFromPanelValidated_AllowsTargetsFromCustomConfigOutbounds(t *te
 		t.Fatalf("write custom config: %v", err)
 	}
 
-	_, err := NodeSpecFromPanelValidated(&panel.NodeConfig{
+	_, err := validateClonedSpec(&NodeSpec{
 		Protocol:   "shadowsocks",
 		ServerPort: 8388,
-		CustomOutbounds: []panel.OutboundConfig{{
+		CustomOutbounds: []OutboundConfig{{
 			Tag:      "proxy",
 			Protocol: "socks",
 			ProxyTag: "wg-exit",
 			Settings: map[string]any{"server": "2.2.2.2", "server_port": 1080},
 		}},
-		CustomRouteRules: []panel.CustomRouteRule{{
-			Action: panel.RouteAction{Type: "route", Target: "wg-exit"},
-			Match:  panel.RouteMatch{DomainSuffixes: []string{"example.com"}},
+		CustomRouteRules: []CustomRouteRule{{
+			Action: RouteAction{Type: "route", Target: "wg-exit"},
+			Match:  RouteMatch{DomainSuffixes: []string{"example.com"}},
 		}},
-	}, config.KernelConfig{Type: "singbox", CustomConfig: customConfigPath})
+	}, KernelConfig{Type: "singbox", CustomConfig: customConfigPath})
 	if err != nil {
 		t.Fatalf("expected custom_config outbound tags to be available, got %v", err)
 	}
@@ -92,15 +90,15 @@ func TestNodeSpecFromPanelValidated_RejectsDuplicateTagsAcrossSources(t *testing
 		t.Fatalf("write custom config: %v", err)
 	}
 
-	_, err := NodeSpecFromPanelValidated(&panel.NodeConfig{
+	_, err := validateClonedSpec(&NodeSpec{
 		Protocol:   "shadowsocks",
 		ServerPort: 8388,
-		CustomOutbounds: []panel.OutboundConfig{{
+		CustomOutbounds: []OutboundConfig{{
 			Tag:      "warp",
 			Protocol: "socks",
 			Settings: map[string]any{"server": "2.2.2.2", "server_port": 1080},
 		}},
-	}, config.KernelConfig{
+	}, KernelConfig{
 		Type:         "singbox",
 		CustomConfig: customConfigPath,
 		CustomOutbound: []map[string]any{{
@@ -132,15 +130,15 @@ func TestValidateOutboundTagCollisions_RejectsDuplicateRawSources(t *testing.T) 
 func TestNodeSpecFromPanelValidated_PanelRoutesUseExistingExits(t *testing.T) {
 	for _, kind := range []string{"xray", "singbox"} {
 		t.Run(kind, func(t *testing.T) {
-			node := &panel.NodeConfig{Protocol: "vless", ServerPort: 24443,
-				Routes: []panel.RouteRule{{ID: 1, Action: "proxy", ActionValue: "warp", Match: []string{"geosite:google"}}},
+			node := &NodeSpec{Protocol: "vless", ServerPort: 24443,
+				Routes: []RouteRule{{ID: 1, Action: "proxy", ActionValue: "warp", Match: []string{"geosite:google"}}},
 			}
-			cfg := config.KernelConfig{Type: kind}
-			if _, err := NodeSpecFromPanelValidated(node, cfg); err == nil {
+			cfg := KernelConfig{Type: kind}
+			if _, err := validateClonedSpec(node, cfg); err == nil {
 				t.Fatal("missing WARP accepted")
 			}
 			cfg.CustomOutbound = []map[string]any{{"tag": "warp"}}
-			if _, err := NodeSpecFromPanelValidated(node, cfg); err != nil {
+			if _, err := validateClonedSpec(node, cfg); err != nil {
 				t.Fatal(err)
 			}
 			cfg.CustomOutbound = nil
@@ -148,7 +146,7 @@ func TestNodeSpecFromPanelValidated_PanelRoutesUseExistingExits(t *testing.T) {
 			if err := os.WriteFile(cfg.CustomConfig, []byte(`{"outbounds":[{"tag":"warp"}]}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := NodeSpecFromPanelValidated(node, cfg); err != nil {
+			if _, err := validateClonedSpec(node, cfg); err != nil {
 				t.Fatal(err)
 			}
 		})

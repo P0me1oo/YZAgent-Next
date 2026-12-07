@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/P0me1oo/YZ-Agent/internal/limitreport"
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -188,7 +189,7 @@ func TestDeniedAndMalformedAdmissionsNeverCreateSource(t *testing.T) {
 }
 
 func TestDeniedAdmissionCarriesPanelSnapshot(t *testing.T) {
-	expected := &limitreport.Snapshot{OccurredAt: time.Now().Unix(), SourceIP: "8.8.8.8", ActiveIPs: []string{"1.1.1.1"}, ActiveKnown: true, ActiveTotal: 1}
+	expected := &model.LimitSnapshot{OccurredAt: time.Now().Unix(), SourceIP: "8.8.8.8", ActiveIPs: []string{"1.1.1.1"}, ActiveKnown: true, ActiveTotal: 1}
 	m := testManager(t, &testRemote{admit: func(context.Context, AdmissionRequest) (AdmissionReply, error) {
 		return AdmissionReply{Status: "denied", Limit: 1, Observed: 1, Reason: "cooldown", LimitSnapshot: expected}, nil
 	}})
@@ -297,5 +298,39 @@ func TestActiveLeaseHotPathAvoidsManagerMutex(t *testing.T) {
 	}
 	if !first.Valid() {
 		t.Fatal("首条连接许可应保持有效")
+	}
+}
+
+func TestStopDeadlineCoversBlockedCloseAndPreservesReferences(t *testing.T) {
+	m := testManager(t, &testRemote{})
+	p := acquire(t, m, 1, "8.8.8.8")
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	p.Bind(func() { close(entered); <-release; p.Release() })
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	if err := m.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("退出未返回总期限错误: %v", err)
+	}
+	if time.Since(started) > 300*time.Millisecond {
+		t.Fatal("退出期限未覆盖关闭回调")
+	}
+	<-entered
+	if len(m.Snapshot().Sources) != 1 {
+		t.Fatal("阻塞连接被虚报为已经关闭")
+	}
+	if err := m.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("重复退出未保留期限")
+	}
+	once.Do(func() { close(release) })
+	final, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	if err := m.Stop(final); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Snapshot().Sources) != 0 {
+		t.Fatal("真实关闭引用未释放")
 	}
 }

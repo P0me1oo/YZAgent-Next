@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 )
 
 type sourceUFW struct {
@@ -61,7 +61,7 @@ func (r *sourceUFW) Run(_ context.Context, name, _ string, args ...string) (stri
 				rule.Address = args[i+1]
 			}
 		case "port":
-			ports, err := portset.Parse(strings.ReplaceAll(args[i+1], ":", "-"))
+			ports, err := model.ParsePortRanges(strings.ReplaceAll(args[i+1], ":", "-"))
 			if err != nil || len(ports) != 1 {
 				return "", err
 			}
@@ -90,7 +90,7 @@ func seedSourceBackend(t *testing.T) (*systemBackend, *sourceUFW, Rule) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { b.Close() })
-	old := Rule{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 28388, To: 28388}}
+	old := Rule{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 28388, To: 28388}}
 	for _, family := range []int{4, 6} {
 		rule := old
 		rule.Family = family

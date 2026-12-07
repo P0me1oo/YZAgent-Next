@@ -21,11 +21,11 @@ func certificateService(t *testing.T) (*Service, *fakeKernel) {
 	s := newTestService(k)
 	s.cfg.Cert = config.CertConfig{CertMode: "self", Domain: "renew.example.test", CertDir: t.TempDir()}
 	node := &model.NodeSpec{Protocol: "vless", ServerPort: 10001}
-	s.lastUsers = []model.UserSpec{{ID: 1, UUID: "00000000-0000-4000-8000-000000000001"}}
+	s.runtime.lastUsers = []model.UserSpec{{ID: 1, UUID: "00000000-0000-4000-8000-000000000001"}}
 	if !s.applyConfigUpdate(t.Context(), node, computeConfigHash(node)) {
-		t.Fatal(s.runtimeError)
+		t.Fatal(s.runtime.err)
 	}
-	t.Cleanup(s.cert.Stop)
+	t.Cleanup(s.runtime.cert.Stop)
 	return s, k
 }
 
@@ -49,7 +49,7 @@ func replaceServiceCertificate(t *testing.T, s *Service) kernel.TLSCert {
 	if err := os.WriteFile(filepath.Join(s.cfg.Cert.CertDir, "cert-pair.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := s.cert.Reconfigure(t.Context(), s.cfg.Cert); err != nil || !changed {
+	if changed, err := s.runtime.cert.Reconfigure(t.Context(), s.cfg.Cert); err != nil || !changed {
 		t.Fatalf("failed to publish replacement certificate: changed=%t, err=%v", changed, err)
 	}
 	return material
@@ -60,18 +60,18 @@ func TestCertificateRenewalAppliesWithoutPanelPolling(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, k := certificateService(t)
 			if name == "standalone" {
-				s.source = controlplane.NewLocalControlPlane(s.cfg)
+				s.cp = controlplane.NewLocalControlPlane(s.cfg)
 			} else {
-				s.source = &certRenewalPollSource{pollErr: errors.New("panel unavailable")}
+				s.cp = &certRenewalPollSource{pollErr: errors.New("panel unavailable")}
 			}
 			expected := replaceServiceCertificate(t, s)
 			renewed := true
-			s.certRenewed = func() bool { value := renewed; renewed = false; return value }
+			s.runtime.certRenewed = func() bool { value := renewed; renewed = false; return value }
 			s.applyCertificateRenewal(t.Context())
-			if k.reloadCalls != 1 || s.appliedState.TLSHash != tlsMaterialHash(expected) {
+			if k.reloadCalls != 1 || s.runtime.applied.TLSHash != tlsMaterialHash(expected) {
 				t.Fatal("renewed certificate was not loaded independently of the panel")
 			}
-			s.certRenewed = func() bool { return true }
+			s.runtime.certRenewed = func() bool { return true }
 			s.applyCertificateRenewal(t.Context())
 			if k.reloadCalls != 1 {
 				t.Fatal("duplicate local notification reloaded unchanged material")
@@ -91,13 +91,13 @@ func TestRenewalDuringCoreReloadDoesNotMarkNewerMaterialApplied(t *testing.T) {
 		k.onReload = nil
 		second = replaceServiceCertificate(t, s)
 	}
-	s.certRenewed = func() bool { return true }
+	s.runtime.certRenewed = func() bool { return true }
 	s.applyCertificateRenewal(t.Context())
-	if s.appliedState.TLSHash != tlsMaterialHash(first) || s.currentTLSHash() != tlsMaterialHash(second) {
+	if s.runtime.applied.TLSHash != tlsMaterialHash(first) || s.currentTLSHash() != tlsMaterialHash(second) {
 		t.Fatal("material published during reload was incorrectly marked as loaded")
 	}
 	s.applyCertificateRenewal(t.Context())
-	if k.reloadCalls != 2 || s.appliedState.TLSHash != tlsMaterialHash(second) {
+	if k.reloadCalls != 2 || s.runtime.applied.TLSHash != tlsMaterialHash(second) {
 		t.Fatal("newer material did not get its own reload")
 	}
 }
@@ -105,7 +105,7 @@ func TestRenewalDuringCoreReloadDoesNotMarkNewerMaterialApplied(t *testing.T) {
 func TestCertificateRenewalPreservesCancellationAndFailedState(t *testing.T) {
 	s, k := certificateService(t)
 	replaceServiceCertificate(t, s)
-	s.certRenewed = func() bool { return true }
+	s.runtime.certRenewed = func() bool { return true }
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	s.applyCertificateRenewal(ctx)
@@ -114,7 +114,7 @@ func TestCertificateRenewalPreservesCancellationAndFailedState(t *testing.T) {
 	}
 	k.reloadErr = errors.New("test reload failure")
 	s.applyCertificateRenewal(t.Context())
-	if k.running || s.runtimeError == nil || k.reloadCalls != 1 {
+	if k.running || s.runtime.err == nil || k.reloadCalls != 1 {
 		t.Fatal("failed certificate reload must stop the node and retain its failure")
 	}
 	s.applyCertificateRenewal(t.Context())
@@ -132,13 +132,13 @@ func TestFailedReloadDoesNotBlockNewerUnattemptedCertificate(t *testing.T) {
 		second = replaceServiceCertificate(t, s)
 	}
 	k.reloadErr = errors.New("first certificate reload failed")
-	s.certRenewed = func() bool { return true }
+	s.runtime.certRenewed = func() bool { return true }
 	s.applyCertificateRenewal(t.Context())
-	if s.failedRuntimeHash != runtimeAttemptHash(s.lastConfig, s.lastUsers, first) {
+	if s.runtime.failedHash != runtimeAttemptHash(s.runtime.lastConfig, s.runtime.lastUsers, first) {
 		t.Fatal("failure recorded a certificate that the core never attempted")
 	}
 	s.applyCertificateRenewal(t.Context())
-	if !k.running || s.runtimeError != nil || s.appliedState.TLSHash != tlsMaterialHash(second) {
+	if !k.running || s.runtime.err != nil || s.runtime.applied.TLSHash != tlsMaterialHash(second) {
 		t.Fatal("new certificate was blocked by an older failed attempt")
 	}
 }

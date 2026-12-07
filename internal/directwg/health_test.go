@@ -10,13 +10,10 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/directwg"
-	"github.com/P0me1oo/YZ-Agent/internal/healthcheck"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel/singbox"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel/xray"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
-	"github.com/P0me1oo/YZ-Agent/internal/probeauth"
 	M "github.com/sagernet/sing/common/metadata"
 )
 
@@ -39,7 +36,7 @@ func TestIndependentWireGuardProbeHasNoCustomerOrAccounting(t *testing.T) {
 					"redirect": "127.0.0.1:0", "finalRules": []map[string]any{{"action": "allow", "network": "tcp", "ip": []string{"127.0.0.1/32"}}},
 				}}}
 			}
-			var base kernel.Kernel
+			var base kernel.ProxyKernel
 			if name == "xray" {
 				base = xray.New(cfg)
 			} else {
@@ -50,10 +47,10 @@ func TestIndependentWireGuardProbeHasNoCustomerOrAccounting(t *testing.T) {
 			addresses := []string{"10.255.255.254/32"}
 			node := &model.NodeSpec{
 				Protocol: "wireguard", KernelType: name, ListenIP: "127.0.0.1", ServerPort: port,
-				WireGuard: &panel.WireGuardConfig{PrivateKey: private, Address: []string{"10.0.0.1/32"}, MTU: 1420},
-				HealthCheck: &healthcheck.Config{Enabled: true, Identity: &probeauth.Identity{
+				WireGuard: &model.WireGuardConfig{PrivateKey: private, Address: []string{"10.0.0.1/32"}, MTU: 1420},
+				HealthCheck: &model.HealthCheckConfig{Enabled: true, Identity: &model.HealthProbeIdentity{
 					UUID:      "00000000-0000-4000-8000-000000000001",
-					WireGuard: &probeauth.WireGuardPeer{PublicKey: probePublic, Address: addresses},
+					WireGuard: &model.WireGuardPeer{PublicKey: probePublic, Address: addresses},
 				}},
 			}
 			if err := core.Start(t.Context(), node, nil, kernel.TLSCert{}); err != nil {
@@ -62,9 +59,7 @@ func TestIndependentWireGuardProbeHasNoCustomerOrAccounting(t *testing.T) {
 			target, _ := echoTargets(t)
 			_, targetPort, _ := net.SplitHostPort(target)
 			dest := net.JoinHostPort("198.51.100.10", targetPort)
-			probe := core.(interface {
-				BeginHealthProbe(context.Context, []string, []string) (func(), error)
-			})
+			probe := core.(kernel.HealthProber)
 			end, err := probe.BeginHealthProbe(t.Context(), []string{dest}, []string{"127.0.0.1"})
 			if err != nil {
 				t.Fatal(err)

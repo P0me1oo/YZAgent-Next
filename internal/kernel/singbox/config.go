@@ -2,11 +2,9 @@ package singbox
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"maps"
 	"net"
-	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -28,6 +26,9 @@ func buildConfigContext(ctx context.Context, kcfg config.KernelConfig, nc *model
 	users = model.WithHealthProbeUsers(nc, users)
 	if err := kernel.ValidateSourcePolicy(nc); err != nil {
 		return nil, err
+	}
+	if !nc.IsRelayLanding() && nc.Protocol == "hysteria" && nc.Version != 2 {
+		return nil, fmt.Errorf("sing-box only supports hysteria v2, got version %d", nc.Version)
 	}
 	if kernel.NeedsGeoIPRules(nc.CustomRouteRules) || kernel.NeedsGeoSiteRules(nc.CustomRouteRules) {
 		return nil, fmt.Errorf("sing-box 高级自定义路由请使用规则集或明确的域名和网段")
@@ -185,7 +186,7 @@ func outboundConfigToSingbox(oc model.OutboundConfig) (M, error) {
 		m["proxy_tag"] = oc.ProxyTag
 	}
 	if model.IsDirectOutbound(oc.Protocol) {
-		if err := convertLegacyDirectOptions(m); err != nil {
+		if err := applyDirectSendThrough(m); err != nil {
 			return nil, err
 		}
 	}
@@ -227,7 +228,7 @@ func buildRoutes(panelRoutes []model.RouteRule, customRules []model.CustomRouteR
 
 	// 自定义规则仍优先于默认拦截，按网段放行同样适用于域名解析后的地址。
 	var privateV4, privateV6 []string
-	for _, cidr := range privateDestinationCIDRs {
+	for _, cidr := range kernel.PrivateDestinationCIDRs() {
 		if strings.Contains(cidr, ":") {
 			privateV6 = append(privateV6, cidr)
 		} else {
@@ -301,79 +302,23 @@ func buildRoutes(panelRoutes []model.RouteRule, customRules []model.CustomRouteR
 // 域名和 IP 各生成一条规则，二者任一命中即可；协议、端口和网络写入每条规则，必须同时满足。
 // 只有附加条件时生成一条不限目标地址的规则；没有任何条件的路由不生成规则。
 func compilePanelRouteRule(pr model.RouteRule) []M {
-	conditions, err := model.PanelRouteConditions(pr)
+	parsed, ok, err := kernel.ParsePanelRoute(pr)
 	if err != nil {
 		nlog.Core().Warn("sing-box: panel route skipped", "id", pr.ID, "error", err)
 		return nil
 	}
-
-	var domains, fullDomains, cidrs, siteRefs, ipRefs []string
-	hasAddress := false
-	for _, item := range pr.Match {
-		item = strings.TrimSpace(item)
-		if item == "" {
-			continue
-		}
-		hasAddress = true
-		if strings.HasPrefix(item, "geosite:") {
-			siteRefs = append(siteRefs, item)
-			continue
-		}
-		if strings.HasPrefix(item, "geoip:") {
-			ipRefs = append(ipRefs, item)
-			continue
-		}
-		item = strings.TrimSpace(strings.TrimPrefix(item, "*."))
-		if item == "" {
-			continue
-		}
-		if addr, err := netip.ParseAddr(item); err == nil {
-			cidrs = append(cidrs, netip.PrefixFrom(addr, addr.BitLen()).String())
-			continue
-		}
-		if strings.Contains(item, "/") {
-			cidrs = append(cidrs, item)
-			continue
-		}
-		if strings.HasPrefix(item, "full:") {
-			fullDomains = append(fullDomains, strings.TrimPrefix(item, "full:"))
-		} else {
-			domains = append(domains, strings.TrimPrefix(item, "domain:"))
-		}
-	}
-	// 填写的目标地址全部无效时整条跳过，不能退化成只按附加条件匹配。
-	if hasAddress && len(domains)+len(fullDomains)+len(cidrs)+len(siteRefs)+len(ipRefs) == 0 {
-		return nil
-	}
-	if !hasAddress && conditions.Empty() {
+	if !ok {
 		return nil
 	}
 
-	outbound := "block"
-	switch pr.Action {
-	case "direct":
-		outbound = "direct"
-	case "dns":
-		if pr.ActionValue != "" {
-			outbound = pr.ActionValue
-		} else {
-			outbound = "dns-out"
-		}
-	case "proxy":
-		if pr.ActionValue != "" {
-			outbound = pr.ActionValue
-		}
-	}
+	outbound := kernel.PanelRouteOutbound(pr, true)
 	newRule := func() M {
-		if pr.Action == "block" && pr.ID > 0 {
-			outbound = model.PanelBlockTag(pr.ID)
-		}
 		compiled := M{"outbound": outbound}
-		if len(conditions.Protocols) > 0 {
-			compiled["protocol"] = copyStrings(conditions.Protocols)
+		if len(parsed.Conditions.Protocols) > 0 {
+			compiled["protocol"] = kernel.CopyStrings(parsed.Conditions.Protocols)
 		}
-		if len(conditions.Ports) > 0 {
-			ports, portRanges := splitPorts(conditions.Ports)
+		if len(parsed.Conditions.Ports) > 0 {
+			ports, portRanges := kernel.SplitPortSpecs(parsed.Conditions.Ports)
 			if len(ports) > 0 {
 				compiled["port"] = ports
 			}
@@ -381,34 +326,34 @@ func compilePanelRouteRule(pr model.RouteRule) []M {
 				compiled["port_range"] = portRanges
 			}
 		}
-		if len(conditions.Networks) > 0 {
-			compiled["network"] = copyStrings(conditions.Networks)
+		if len(parsed.Conditions.Networks) > 0 {
+			compiled["network"] = kernel.CopyStrings(parsed.Conditions.Networks)
 		}
 		return compiled
 	}
 
 	var compiled []M
-	if len(fullDomains) > 0 {
+	if len(parsed.FullDomains) > 0 {
 		full := newRule()
-		full["domain"] = fullDomains
+		full["domain"] = parsed.FullDomains
 		compiled = append(compiled, full)
 	}
-	if len(domains) > 0 {
+	if len(parsed.SuffixDomains) > 0 {
 		domainRule := newRule()
-		domainRule["domain_suffix"] = domains
+		domainRule["domain_suffix"] = parsed.SuffixDomains
 		compiled = append(compiled, domainRule)
 	}
-	if len(cidrs) > 0 {
+	if len(parsed.SingBoxCIDRs) > 0 {
 		cidrRule := newRule()
-		cidrRule["ip_cidr"] = cidrs
+		cidrRule["ip_cidr"] = parsed.SingBoxCIDRs
 		compiled = append(compiled, cidrRule)
 	}
-	for _, ref := range append(siteRefs, ipRefs...) {
+	for _, ref := range append(parsed.GeoSites, parsed.GeoIPs...) {
 		entry := newRule()
 		entry["rule_set"] = []string{ref}
 		compiled = append(compiled, entry)
 	}
-	if !hasAddress {
+	if !parsed.HasAddress {
 		compiled = append(compiled, newRule())
 	}
 	return compiled
@@ -418,15 +363,15 @@ func compileCustomRouteRule(rule model.CustomRouteRule) []M {
 	if rule.Disabled {
 		return nil
 	}
-	base := M{"outbound": singboxOutboundForAction(rule.Action)}
+	base := M{"outbound": kernel.CustomRouteOutbound(rule.Action)}
 	if len(rule.Match.Networks) > 0 {
-		base["network"] = copyStrings(rule.Match.Networks)
+		base["network"] = kernel.CopyStrings(rule.Match.Networks)
 	}
 	if len(rule.Match.SourceCIDRs) > 0 {
-		base["source_ip_cidr"] = copyStrings(rule.Match.SourceCIDRs)
+		base["source_ip_cidr"] = kernel.CopyStrings(rule.Match.SourceCIDRs)
 	}
 	for prefix, values := range map[string][]string{"": rule.Match.Ports, "source_": rule.Match.SourcePorts} {
-		ports, ranges := splitPorts(values)
+		ports, ranges := kernel.SplitPortSpecs(values)
 		if len(ports) > 0 {
 			base[prefix+"port"] = ports
 		}
@@ -441,7 +386,7 @@ func compileCustomRouteRule(rule model.CustomRouteRule) []M {
 	}{{"domain", rule.Match.Domains}, {"domain_suffix", rule.Match.DomainSuffixes}, {"ip_cidr", rule.Match.IPCIDRs}} {
 		if len(values.values) > 0 {
 			entry := maps.Clone(base)
-			entry[values.field] = copyStrings(values.values)
+			entry[values.field] = kernel.CopyStrings(values.values)
 			rules = append(rules, entry)
 		}
 	}
@@ -449,48 +394,6 @@ func compileCustomRouteRule(rule model.CustomRouteRule) []M {
 		rules = append(rules, base)
 	}
 	return rules
-}
-
-func singboxOutboundForAction(action model.RouteAction) string {
-	switch action.Type {
-	case "direct":
-		return "direct"
-	case "route":
-		if action.Target != "" {
-			return action.Target
-		}
-		return "block"
-	default:
-		return "block"
-	}
-}
-
-func splitPorts(values []string) ([]int, []string) {
-	var ports []int
-	var ranges []string
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
-		if strings.ContainsAny(value, ":-") {
-			ranges = append(ranges, strings.ReplaceAll(value, "-", ":"))
-			continue
-		}
-		if port, err := strconv.Atoi(value); err == nil {
-			ports = append(ports, port)
-		}
-	}
-	return ports, ranges
-}
-
-func copyStrings(src []string) []string {
-	if len(src) == 0 {
-		return nil
-	}
-	out := make([]string, len(src))
-	copy(out, src)
-	return out
 }
 
 func mergeCustomSingbox(cfg M, kcfg config.KernelConfig) {
@@ -591,7 +494,7 @@ func buildInbound(nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert)
 		return buildVLESS(base, nc, users, tc)
 	case "trojan":
 		return buildTrojan(base, nc, users, tc)
-	case "hysteria":
+	case "hysteria", "hysteria2":
 		return buildHysteria(base, nc, users, tc)
 	case "tuic":
 		return buildTUIC(base, nc, users, tc)
@@ -630,50 +533,28 @@ func buildMieru(base M, nc *model.NodeSpec, users []model.UserSpec) M {
 	return base
 }
 
-type ss2022Config struct {
-	method string
-	size   int
-}
-
-var ss2022Methods = map[string]ss2022Config{
-	"2022-blake3-aes-128-gcm":       {"2022-blake3-aes-128-gcm", 16},
-	"2022-blake3-aes-256-gcm":       {"2022-blake3-aes-256-gcm", 32},
-	"2022-blake3-chacha20-poly1305": {"2022-blake3-chacha20-poly1305", 32},
-}
-
 func buildShadowsocks(base M, nc *model.NodeSpec, users []model.UserSpec) M {
 	base["type"] = "shadowsocks"
 	base["method"] = nc.Cipher
 	// 空用户表重启后仍使用多用户认证，不能退回仅校验服务器密钥。
 	base["multi_user"] = true
 
-	ss2022, isSS2022 := ss2022Methods[nc.Cipher]
+	keySize, isSS2022 := kernel.SS2022KeySize(nc.Cipher)
 	if isSS2022 {
 		base["password"] = nc.ServerKey
 	}
 
 	userList := make([]M, len(users))
-	var rawBuf []byte
-	if isSS2022 {
-		rawBuf = make([]byte, ss2022.size)
-	}
-
 	for i := range users {
 		u := &users[i]
-		user := M{
-			"name":     u.UUID,
-			"password": u.UUID,
-		}
-
+		password := u.UUID
 		if isSS2022 {
-			// Reuse buffer and clear it to maintain SS2022 key integrity
-			for j := range rawBuf {
-				rawBuf[j] = 0
-			}
-			copy(rawBuf, u.UUID)
-			user["password"] = base64.StdEncoding.EncodeToString(rawBuf)
+			password = kernel.DeriveSS2022UserKey(u.UUID, keySize)
 		}
-		userList[i] = user
+		userList[i] = M{
+			"name":     u.UUID,
+			"password": password,
+		}
 	}
 	base["users"] = userList
 
@@ -782,49 +663,32 @@ func buildTrojan(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel.T
 }
 
 func buildHysteria(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert) M {
-	if nc.Version == 2 {
-		base["type"] = "hysteria2"
+	if nc.Protocol != "hysteria2" && nc.Version != 2 {
+		return nil
+	}
+	base["type"] = "hysteria2"
 
-		userList := make([]M, 0, len(users))
-		for _, u := range users {
-			userList = append(userList, M{
-				"name":     u.UUID,
-				"password": u.UUID,
-			})
-		}
-		base["users"] = userList
+	userList := make([]M, 0, len(users))
+	for _, u := range users {
+		userList = append(userList, M{
+			"name":     u.UUID,
+			"password": u.UUID,
+		})
+	}
+	base["users"] = userList
 
-		if nc.Obfs != "" {
-			base["obfs"] = M{
-				"type":     nc.Obfs,
-				"password": nc.ObfsPassword,
-			}
-		}
-	} else {
-		base["type"] = "hysteria"
-
-		userList := make([]M, 0, len(users))
-		for _, u := range users {
-			userList = append(userList, M{
-				"name":     u.UUID,
-				"auth_str": u.UUID,
-			})
-		}
-		base["users"] = userList
-		base["up_mbps"] = nc.UpMbps
-		base["down_mbps"] = nc.DownMbps
-
-		if nc.Obfs != "" {
-			base["obfs"] = nc.Obfs
+	if nc.Obfs != "" {
+		base["obfs"] = M{
+			"type":     nc.Obfs,
+			"password": nc.ObfsPassword,
 		}
 	}
 
 	tls := buildTLSConfig(nc, tc)
 	if tls == nil {
-		nlog.Core().Warn("hysteria requires TLS certificate files on disk; configure cert_mode (self, file, http, dns, or content). Sing-box will not start this inbound without tls.")
+		nlog.Core().Warn("hysteria2 requires TLS certificate files on disk; configure cert_mode (self, file, http, dns, or content). Sing-box will not start this inbound without tls.")
 		return base
 	}
-	// Hysteria/Hysteria2 uses QUIC and requires ALPN; default to h3 if not set.
 	if _, ok := tls["alpn"]; !ok {
 		tls["alpn"] = []string{"h3"}
 	}
@@ -891,12 +755,8 @@ func buildNaive(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel.TL
 
 	userList := make([]M, 0, len(users))
 	for _, u := range users {
-		username := strconv.Itoa(u.ID)
-		if nc.NaiveUsername == "uuid" {
-			username = u.UUID
-		}
 		userList = append(userList, M{
-			"username": username,
+			"username": u.UUID,
 			"password": u.UUID,
 		})
 	}
@@ -1009,82 +869,41 @@ func buildTLSConfig(nc *model.NodeSpec, tc kernel.TLSCert) M {
 		return nil
 	}
 
+	spec := kernel.ExtractServerTLS(nc)
 	t := M{"enabled": true}
-
-	serverName := nc.ServerName
-	if serverName == "" && nc.Host != "" {
-		serverName = nc.Host
+	if spec.ServerName != "" {
+		t["server_name"] = spec.ServerName
 	}
-	if serverName != "" {
-		t["server_name"] = serverName
+	if spec.HasRawALPN {
+		t["alpn"] = spec.RawALPN
 	}
-
-	if nc.TLSSettings != nil {
-		if sn, ok := nc.TLSSettings["server_name"]; ok && sn != "" {
-			t["server_name"] = sn
-		}
-		if alpn, ok := nc.TLSSettings["alpn"]; ok {
-			t["alpn"] = alpn
-		}
-		// ECH server-side: only key/key_path needed for inbound
-		if ech := extractECHInbound(nc.TLSSettings); ech != nil {
-			t["ech"] = ech
-		}
+	if ech := spec.ECH.SingBoxInbound(); ech != nil {
+		t["ech"] = ech
 	}
-
 	t["certificate"] = []string{string(tc.CertPEM)}
 	t["key"] = []string{string(tc.KeyPEM)}
-
 	return t
 }
 
 func buildRealityConfig(nc *model.NodeSpec) M {
 	tls := M{"enabled": true}
-	if nc.TLSSettings == nil {
+	spec := kernel.ExtractServerReality(nc)
+	if !spec.HasSettings {
 		return tls
 	}
 
 	reality := M{"enabled": true}
-	privateKey, _ := nc.TLSSettings["private_key"].(string)
-	dest, _ := nc.TLSSettings["dest"].(string)
-	serverName, _ := nc.TLSSettings["server_name"].(string)
-	var serverPort int
-	switch p := nc.TLSSettings["server_port"].(type) {
-	case int:
-		serverPort = p
-	case float64:
-		serverPort = int(p)
-	case string:
-		serverPort, _ = strconv.Atoi(p)
+	if spec.PrivateKey != "" {
+		reality["private_key"] = spec.PrivateKey
 	}
-
-	if privateKey != "" {
-		reality["private_key"] = privateKey
+	if spec.HasShortIDs {
+		reality["short_id"] = spec.ShortIDs
 	}
-
-	switch v := nc.TLSSettings["short_id"].(type) {
-	case string:
-		reality["short_id"] = []string{v}
-	case []any:
-		ids := make([]string, 0, len(v))
-		for _, item := range v {
-			ids = append(ids, fmt.Sprintf("%v", item))
-		}
-		reality["short_id"] = ids
-	case []string:
-		reality["short_id"] = v
+	if spec.HasHandshake {
+		reality["handshake"] = M{"server": spec.HandshakeHost, "server_port": spec.HandshakePort}
 	}
-
-	if dest == "" {
-		dest = serverName
-	}
-
-	if host, port, ok := model.RealityOrigin(dest, serverPort); ok {
-		reality["handshake"] = M{"server": host, "server_port": port}
-	}
-
-	if serverName != "" {
-		tls["server_name"] = serverName
+	if spec.ServerName != "" {
+		tls["server_name"] = spec.ServerName
 	}
 
 	tls["reality"] = reality
@@ -1117,35 +936,4 @@ func applyMultiplex(base M, nc *model.NodeSpec) {
 	}
 
 	base["multiplex"] = mux
-}
-
-// extractECHInbound extracts ECH config for sing-box server (inbound).
-// sing-box InboundECHOptions needs: enabled, key (PEM array), key_path.
-func extractECHInbound(tlsSettings map[string]interface{}) M {
-	echRaw, ok := tlsSettings["ech"]
-	if !ok {
-		return nil
-	}
-	echMap, ok := echRaw.(map[string]interface{})
-	if !ok {
-		return nil
-	}
-	enabled, _ := echMap["enabled"].(bool)
-	if !enabled {
-		return nil
-	}
-	ech := M{"enabled": true}
-	hasSource := false
-	if key, _ := echMap["key"].(string); key != "" {
-		ech["key"] = []string{key} // sing-box expects PEM as-is
-		hasSource = true
-	}
-	if keyPath, _ := echMap["key_path"].(string); keyPath != "" {
-		ech["key_path"] = keyPath
-		hasSource = true
-	}
-	if !hasSource {
-		nlog.Core().Warn("ECH enabled but no key or key_path provided")
-	}
-	return ech // let sing-box report a clear error if key is missing
 }

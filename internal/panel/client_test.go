@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 )
 
 func TestTLSHandshakeFallsBackToHTTPAPIsForCleartextWebSocket(t *testing.T) {
@@ -89,7 +91,7 @@ func TestReportContextCancelsPanelRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		client.scopedAccounting.Store(true)
+		client.policy().scopedAccounting.Store(true)
 		done <- client.ReportScopedTraffic(ctx, "test-report", map[int][2]int64{1: {1, 2}}, nil, nil, nil, nil)
 	}()
 	select {
@@ -119,9 +121,9 @@ func newTestServer(handler http.HandlerFunc) (*httptest.Server, *Client) {
 	return ts, client
 }
 
-func TestGetConfig_Success(t *testing.T) {
+func TestGetControlState_HeadersAndSuccess(t *testing.T) {
 	ts, client := newTestServer(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v2/server/config" {
+		if r.URL.Path != "/api/v2/server/realtime/sync" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
 		if r.URL.RawQuery != "" {
@@ -133,99 +135,101 @@ func TestGetConfig_Success(t *testing.T) {
 		if r.Header.Get("X-YZ-Machine-ID") != "3" || r.Header.Get("X-YZ-Node-ID") != "1" {
 			t.Errorf("missing machine_id or node_id in header")
 		}
-		w.Header().Set("ETag", `"etag-1"`)
-		json.NewEncoder(w).Encode(NodeConfig{
-			Protocol:   "shadowsocks",
-			ServerPort: 111,
-			Cipher:     "aes-128-gcm",
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"control": map[string]any{
+					"node_id":  1,
+					"epoch":    "sync-epoch",
+					"sequence": 1,
+					"config": map[string]any{
+						"protocol":    "shadowsocks",
+						"server_port": 111,
+						"cipher":      "aes-128-gcm",
+					},
+					"users": []any{},
+				},
+			},
 		})
 	})
 	defer ts.Close()
 
-	cfg, err := client.GetConfig()
+	state, err := client.GetControlState(t.Context())
 	if err != nil {
-		t.Fatalf("GetConfig: %v", err)
+		t.Fatalf("GetControlState: %v", err)
 	}
-	if cfg == nil {
-		t.Fatal("expected non-nil config")
-	}
-	if cfg.Protocol != "shadowsocks" {
-		t.Errorf("protocol: got %q", cfg.Protocol)
-	}
-	if cfg.ServerPort != 111 {
-		t.Errorf("server_port: got %d", cfg.ServerPort)
+	if state == nil || state.Control.Config.Protocol != "shadowsocks" || state.Control.Config.ServerPort != 111 {
+		t.Fatalf("unexpected control state: %+v", state)
 	}
 }
 
-func TestGetConfig_NotModified(t *testing.T) {
-	callCount := 0
-	ts, client := newTestServer(func(w http.ResponseWriter, r *http.Request) {
-		callCount++
-		if callCount == 1 {
-			w.Header().Set("ETag", `"etag-1"`)
-			json.NewEncoder(w).Encode(NodeConfig{Protocol: "shadowsocks"})
-			return
-		}
-		if r.Header.Get("If-None-Match") != `"etag-1"` {
-			t.Errorf("expected If-None-Match header, got %q", r.Header.Get("If-None-Match"))
-		}
-		w.WriteHeader(http.StatusNotModified)
-	})
-	defer ts.Close()
-
-	// First call — get config
-	cfg, err := client.GetConfig()
-	if err != nil || cfg == nil {
-		t.Fatalf("first GetConfig: err=%v cfg=%v", err, cfg)
-	}
-
-	// Second call — should be 304
-	cfg, err = client.GetConfig()
-	if err != nil {
-		t.Fatalf("second GetConfig: %v", err)
-	}
-	if cfg != nil {
-		t.Error("expected nil config for 304")
-	}
-}
-
-func TestGetConfig_ServerError(t *testing.T) {
+func TestGetControlState_ServerError(t *testing.T) {
 	ts, client := newTestServer(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte("internal error"))
+		_, _ = w.Write([]byte("internal error"))
 	})
 	defer ts.Close()
 
-	_, err := client.GetConfig()
-	if err == nil {
+	if _, err := client.GetControlState(t.Context()); err == nil {
 		t.Fatal("expected error for 500 response")
+	}
+}
+
+func TestGetControlStateRetriesChangedSnapshot(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		status    int
+		conflicts int
+		wantCalls int
+		wantError bool
+	}{
+		{name: "changed once", status: http.StatusConflict, conflicts: 1, wantCalls: 2},
+		{name: "keeps changing", status: http.StatusConflict, conflicts: 10, wantCalls: 3, wantError: true},
+		{name: "revoked credentials", status: http.StatusForbidden, conflicts: 10, wantCalls: 1, wantError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			ts, client := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+				if int(calls.Add(1)) <= test.conflicts {
+					w.WriteHeader(test.status)
+					return
+				}
+				_, _ = w.Write([]byte(`{"data":{"control":{"node_id":1,"epoch":"current","sequence":2,"config":{"protocol":"vless","server_port":443},"users":[]}}}`))
+			})
+			defer ts.Close()
+			state, err := client.GetControlState(t.Context())
+			if (err != nil) != test.wantError {
+				t.Fatalf("snapshot error: %v", err)
+			}
+			if !test.wantError && (state == nil || state.Control.Sequence != 2) {
+				t.Fatal("did not return the new complete snapshot")
+			}
+			if got := int(calls.Load()); got != test.wantCalls {
+				t.Fatalf("requests=%d, want %d", got, test.wantCalls)
+			}
+		})
 	}
 }
 
 func TestStringOrArrayUnmarshal_Array(t *testing.T) {
 	raw := []byte(`{"padding_scheme":["stop=8","0=30-30","1=100-400"]}`)
-	var cfg struct {
-		PaddingScheme StringOrArray `json:"padding_scheme"`
-	}
+	var cfg model.NodeSpec
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("json.Unmarshal failed: %v", err)
 	}
 	want := "stop=8\n0=30-30\n1=100-400"
-	if string(cfg.PaddingScheme) != want {
+	if cfg.PaddingScheme != want {
 		t.Errorf("got %q, want %q", cfg.PaddingScheme, want)
 	}
 }
 
 func TestStringOrArrayUnmarshal_String(t *testing.T) {
 	raw := []byte(`{"padding_scheme":"stop=8\n0=30-30"}`)
-	var cfg struct {
-		PaddingScheme StringOrArray `json:"padding_scheme"`
-	}
+	var cfg model.NodeSpec
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("json.Unmarshal failed: %v", err)
 	}
 	want := "stop=8\n0=30-30"
-	if string(cfg.PaddingScheme) != want {
+	if cfg.PaddingScheme != want {
 		t.Errorf("got %q, want %q", cfg.PaddingScheme, want)
 	}
 }
@@ -234,16 +238,15 @@ func TestClientPooledGzipResponseAndRequestCompression(t *testing.T) {
 	sawGzipRequest := false
 	ts, client := newTestServer(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Accept-Encoding", "gzip")
-		if r.URL.Path == "/api/v2/server/config" {
+		if r.URL.Path == "/api/v2/server/handshake" {
 			if r.Header.Get("Accept-Encoding") != "gzip" {
 				t.Errorf("expected Accept-Encoding: gzip, got %q", r.Header.Get("Accept-Encoding"))
 			}
 			w.Header().Set("Content-Encoding", "gzip")
 			gw := gzip.NewWriter(w)
-			_ = json.NewEncoder(gw).Encode(NodeConfig{
-				Protocol:   "vless",
-				ServerPort: 443,
-				ServerKey:  strings.Repeat("k", 2048),
+			_ = json.NewEncoder(gw).Encode(map[string]any{
+				"traffic_accounting": "scoped-v2",
+				"realtime":           map[string]any{"version": 1, "traffic_ack": true},
 			})
 			_ = gw.Close()
 			return
@@ -257,23 +260,71 @@ func TestClientPooledGzipResponseAndRequestCompression(t *testing.T) {
 			_, _ = io.ReadAll(gr)
 			_ = gr.Close()
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"receipt": map[string]any{"accepted": true, "report_id": "gzip-batch"},
+		})
 	})
 	defer ts.Close()
 
-	cfg, err := client.GetConfig()
-	if err != nil || cfg == nil || cfg.ServerPort != 443 {
-		t.Fatalf("GetConfig over gzip failed: cfg=%v err=%v", cfg, err)
+	if _, err := client.HandshakeContext(t.Context()); err != nil {
+		t.Fatalf("Handshake over gzip failed: %v", err)
 	}
 	if !client.requestGzipEnabled() {
 		t.Fatal("expected RFC 7694 Accept-Encoding: gzip discovery to enable request compression")
 	}
-	if err := client.postJSONContext(t.Context(), "/api/v2/server/machine/status", map[string]any{
-		"blob": strings.Repeat("compressible-payload-", 120),
-	}); err != nil {
-		t.Fatalf("compressed postJSONContext failed: %v", err)
+	subClient := client.ForNode(2)
+	if !subClient.requestGzipEnabled() {
+		t.Fatal("expected node client to inherit requestGzipEnabled from parent machine client")
+	}
+	largeTraffic := make(map[int][2]int64, 200)
+	for i := 1; i <= 200; i++ {
+		largeTraffic[i] = [2]int64{int64(i * 100), int64(i * 200)}
+	}
+	if err := client.ReportScopedTraffic(t.Context(), "gzip-batch", largeTraffic, nil, nil, nil, nil); err != nil {
+		t.Fatalf("compressed ReportScopedTraffic failed: %v", err)
 	}
 	if !sawGzipRequest {
 		t.Fatal("expected large POST body to be gzip-compressed")
+	}
+}
+
+func TestForNodeSharesHandshakePolicyAndSnapshotSlots(t *testing.T) {
+	ts, machineClient := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"traffic_accounting": "scoped-v2",
+			"realtime":           map[string]any{"version": 1, "traffic_ack": true, "device_handover": 1, "device_handover_ws": 1},
+			"block_log":          map[string]any{"version": 1},
+			"agent_log":          map[string]any{"version": 1, "min_level": "warn", "events": []string{"xray.crash"}},
+			"settings":           map[string]any{"pull_interval": 45, "push_interval": 15},
+		})
+	})
+	defer ts.Close()
+	machineClient.nodeID = 0
+	nodeClient := machineClient.ForNode(9)
+	if cap(machineClient.snapshotSlots) != 4 || nodeClient.snapshotSlots != machineClient.snapshotSlots {
+		t.Fatalf("expected 4 shared snapshot slots, got cap=%d", cap(machineClient.snapshotSlots))
+	}
+	policyCh, unsub := nodeClient.SubscribePolicyChanges()
+	defer unsub()
+
+	if _, err := machineClient.HandshakeContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-policyCh:
+	case <-time.After(time.Second):
+		t.Fatal("child node client did not receive shared policy update")
+	}
+	if !nodeClient.HandshakeReady() || nodeClient.LastHandshakeAt().IsZero() {
+		t.Fatal("child node client missing shared handshake timestamp")
+	}
+	if nodeClient.PullInterval() != 45 || nodeClient.PushInterval() != 15 {
+		t.Fatalf("intervals = %d/%d, want 45/15", nodeClient.PullInterval(), nodeClient.PushInterval())
+	}
+	if !nodeClient.UsesScopedTraffic() || !nodeClient.RealtimeEnabled() || !nodeClient.BlockLogEnabled() || !nodeClient.DeviceHandoverSupported() {
+		t.Fatal("child node client missing shared capabilities")
+	}
+	if nodeClient.AgentLogLevelAllowed("info") || !nodeClient.AgentLogLevelAllowed("warn") {
+		t.Fatal("child node client missing shared agent log level")
 	}
 }

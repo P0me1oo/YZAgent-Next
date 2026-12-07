@@ -4,29 +4,31 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/netip"
-
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 )
 
 func (n *NodeSpec) IsDirectWireGuard() bool {
 	return n != nil && n.Protocol == "wireguard" && !n.IsRelayLanding()
 }
 
-func CloneWireGuardConfig(v *panel.WireGuardConfig) *panel.WireGuardConfig {
+func CloneWireGuardConfig(v *WireGuardConfig) *WireGuardConfig {
 	if v == nil {
 		return nil
 	}
 	c := *v
-	c.Address = append([]string(nil), v.Address...)
+	if v.Address != nil {
+		c.Address = append([]string{}, v.Address...)
+	}
 	return &c
 }
 
-func CloneWireGuardPeer(v *panel.WireGuardPeer) *panel.WireGuardPeer {
+func CloneWireGuardPeer(v *WireGuardPeer) *WireGuardPeer {
 	if v == nil {
 		return nil
 	}
 	c := *v
-	c.Address = append([]string(nil), v.Address...)
+	if v.Address != nil {
+		c.Address = append([]string{}, v.Address...)
+	}
 	return &c
 }
 

@@ -13,7 +13,7 @@ import (
 )
 
 type shutdownReportPlane struct {
-	controlplane.ControlPlane
+	controlplane.LocalControlPlane
 	mu      sync.Mutex
 	reports []controlplane.ReportPayload
 	onSend  func(controlplane.ReportPayload) error
@@ -49,16 +49,16 @@ func (k *shutdownTrafficKernel) GetUserTraffic(context.Context) (map[int][2]int6
 
 func newShutdownReportService() (*Service, *shutdownReportPlane) {
 	s := newTestService(&fakeKernel{})
-	s.tracker = tracker.New()
+	s.report.tracker = tracker.New()
 	cp := &shutdownReportPlane{}
-	s.source, s.sink = cp, cp
+	s.cp = cp
 	return s, cp
 }
 
 func recordShutdownTraffic(s *Service, value int64) {
-	s.tracker.Process(map[int][2]int64{1: {value, value}}, nil, 0)
-	s.tracker.ProcessRelay(map[int][2]int64{2: {value, value}})
-	s.tracker.ProcessRelayUser(map[int]map[int][2]int64{1: {2: {value, value}}})
+	s.report.tracker.Process(map[int][2]int64{1: {value, value}}, nil, 0)
+	s.report.tracker.ProcessRelay(map[int][2]int64{2: {value, value}})
+	s.report.tracker.ProcessRelayUser(map[int]map[int][2]int64{1: {2: {value, value}}})
 }
 
 func TestShutdownRetriesFrozenReportThenFlushesNewTraffic(t *testing.T) {
@@ -76,22 +76,23 @@ func TestShutdownRetriesFrozenReportThenFlushesNewTraffic(t *testing.T) {
 		t.Fatal("重试批次内容发生改变或新增流量复用了旧 report_id")
 	}
 	for _, report := range reports {
-		if report.Traffic[1] != [2]int64{100, 100} || report.RelayTraffic[2] != [2]int64{100, 100} || report.RelayUserTraffic[1][2] != [2]int64{100, 100} {
+		if report.DirectTraffic[1] != [2]int64{100, 100} || report.RelayTraffic[2] != [2]int64{100, 100} || report.RelayUserTraffic[1][2] != [2]int64{100, 100} {
 			t.Fatal("关闭报告的用户或中转流量未完整分批结算")
 		}
 	}
-	if len(s.tracker.FlushTraffic())+len(s.tracker.FlushRelayTraffic())+len(s.tracker.FlushRelayUserTraffic()) != 0 || s.retryReport != nil {
+	direct, entry := s.report.tracker.FlushScopedTraffic()
+	if len(direct)+len(entry)+len(s.report.tracker.FlushRelayTraffic())+len(s.report.tracker.FlushRelayUserTraffic()) != 0 || s.report.retryReport != nil {
 		t.Fatal("成功关闭后仍有未上报流量")
 	}
 }
 
 func TestShutdownSamplesFinalKernelTraffic(t *testing.T) {
 	s, cp := newShutdownReportService()
-	s.kernel = &shutdownTrafficKernel{fakeKernel: &fakeKernel{}, traffic: map[int][2]int64{1: {200, 200}}}
-	s.tracker.Process(map[int][2]int64{1: {100, 100}}, nil, 0)
+	s.runtime.kernel = &shutdownTrafficKernel{fakeKernel: &fakeKernel{}, traffic: map[int][2]int64{1: {200, 200}}}
+	s.report.tracker.Process(map[int][2]int64{1: {100, 100}}, nil, 0)
 	s.pushReportSync()
 	reports := cp.snapshot()
-	if len(reports) != 1 || reports[0].Traffic[1] != [2]int64{200, 200} {
+	if len(reports) != 1 || reports[0].DirectTraffic[1] != [2]int64{200, 200} {
 		t.Fatal("未采集内核停止前最后一个采样周期的流量")
 	}
 }
@@ -99,10 +100,11 @@ func TestShutdownSamplesFinalKernelTraffic(t *testing.T) {
 func TestTrackStoppedKernelCollectsFinalTrafficWithoutRestart(t *testing.T) {
 	s, _ := newShutdownReportService()
 	k := &shutdownTrafficKernel{fakeKernel: &fakeKernel{}, traffic: map[int][2]int64{1: {200, 200}}}
-	s.kernel = k
-	s.tracker.Process(map[int][2]int64{1: {100, 100}}, nil, 0)
+	s.runtime.kernel = k
+	s.report.tracker.Process(map[int][2]int64{1: {100, 100}}, nil, 0)
 	s.trackAndEnforce(context.Background())
-	if got := s.tracker.FlushTraffic()[1]; got != [2]int64{200, 200} || k.startCalls != 0 {
+	direct, _ := s.report.tracker.FlushScopedTraffic()
+	if got := direct[1]; got != [2]int64{200, 200} || k.startCalls != 0 {
 		t.Fatalf("停止节点的尾部流量没有结算或空配置被重启: traffic=%v, starts=%d", got, k.startCalls)
 	}
 }
@@ -116,10 +118,11 @@ func TestShutdownKeepsFailedBatchAndPendingTraffic(t *testing.T) {
 	recordShutdownTraffic(s, 200)
 	cp.onSend = func(controlplane.ReportPayload) error { return errors.New("测试网络故障") }
 	s.pushReportSync()
-	if len(cp.snapshot()) != 1+len(finalReportRetryDelays) || s.retryReport != failed {
+	if len(cp.snapshot()) != 1+len(finalReportRetryDelays) || s.report.retryReport != failed {
 		t.Fatal("失败的关闭重试未保留原批次")
 	}
-	if s.tracker.FlushTraffic()[1] != [2]int64{100, 100} || s.tracker.FlushRelayTraffic()[2] != [2]int64{100, 100} || s.tracker.FlushRelayUserTraffic()[1][2] != [2]int64{100, 100} {
+	direct, _ := s.report.tracker.FlushScopedTraffic()
+	if direct[1] != [2]int64{100, 100} || s.report.tracker.FlushRelayTraffic()[2] != [2]int64{100, 100} || s.report.tracker.FlushRelayUserTraffic()[1][2] != [2]int64{100, 100} {
 		t.Fatal("旧报告仍失败时不应消费后续流量")
 	}
 }
@@ -182,7 +185,7 @@ func TestShutdownWaitsForInFlightReport(t *testing.T) {
 			if failFirst && !reflect.DeepEqual(reports[0], reports[1]) {
 				t.Fatal("在途失败后的重试更改了 report_id 或批次内容")
 			}
-			if reports[want-1].Traffic[1] != [2]int64{100, 100} || reports[want-1].ReportID == reports[0].ReportID {
+			if reports[want-1].DirectTraffic[1] != [2]int64{100, 100} || reports[want-1].ReportID == reports[0].ReportID {
 				t.Fatal("在途报告期间产生的流量未单独发送")
 			}
 		})

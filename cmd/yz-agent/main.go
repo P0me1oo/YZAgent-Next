@@ -23,9 +23,9 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/buildinfo"
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/firewall"
-	"github.com/P0me1oo/YZ-Agent/internal/logrotate"
 	"github.com/P0me1oo/YZ-Agent/internal/machine"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
+	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"github.com/P0me1oo/YZ-Agent/internal/privacy"
 	"github.com/P0me1oo/YZ-Agent/internal/service"
 	"github.com/P0me1oo/YZ-Agent/internal/timesync"
@@ -73,7 +73,7 @@ func main() {
 	defer nlog.CloseRuntimeLogs()
 
 	pruneCtx, stopPrune := context.WithTimeout(context.Background(), 10*time.Second)
-	_, pruneErr := config.PruneDeletedMachines(pruneCtx, *configPath)
+	_, pruneErr := config.PruneDeletedMachines(pruneCtx, *configPath, panel.CheckBindingDeleted)
 	stopPrune()
 	rootCfg, err := config.LoadRoot(*configPath)
 	if err != nil {
@@ -101,7 +101,7 @@ func main() {
 		nlog.Core().Warn("绑定清理未完成，稍后重试", "error", pruneErr)
 	}
 	// 输出写入普通文件时（OpenRC 日志或配置指定的日志文件）按大小轮转，避免占满磁盘。
-	rotator := logrotate.Start(context.Background(), logRotationPaths(profile.Log.Output)...)
+	rotator := nlog.StartRotator(context.Background(), logRotationPaths(profile.Log.Output)...)
 
 	// Apply runtime memory tuning before anything else allocates.
 	applyRuntimeConfig(profile.Runtime)
@@ -110,7 +110,7 @@ func main() {
 }
 
 func logRotationPaths(output string) []string {
-	files := logrotate.StdoutFiles()
+	files := nlog.StdoutFiles()
 	if output != "" && output != "stdout" && output != "stderr" {
 		files = append(files, output)
 	}
@@ -135,7 +135,7 @@ func registerRuntimeLogs(instances []*config.Config) {
 }
 
 // runWithReload restarts all node services when the config file changes.
-func runWithReload(initialRoot *config.RootConfig, configPath string, rotator *logrotate.Rotator) {
+func runWithReload(initialRoot *config.RootConfig, configPath string, rotator *nlog.Rotator) {
 	var healthSrv *http.Server
 	var healthPort int
 	health := newHealthTracker()
@@ -259,7 +259,7 @@ func runWithReload(initialRoot *config.RootConfig, configPath string, rotator *l
 				os.Exit(1)
 			}
 		}
-		go config.WatchPrivacy(ctx, configPath, root, enqueueReload)
+		go config.WatchPrivacy(ctx, configPath, root, panel.CheckBindingDeleted, enqueueReload)
 
 		instances, err := root.NormalizeInstances()
 		if err != nil {

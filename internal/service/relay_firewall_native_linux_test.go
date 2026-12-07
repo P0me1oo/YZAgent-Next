@@ -19,17 +19,16 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/kernel/singbox"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel/xray"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 )
 
 type countedRelayKernel struct {
-	kernel.Kernel
+	kernel.ProxyKernel
 	reloads int
 }
 
 func (k *countedRelayKernel) Reload(ctx context.Context, node *model.NodeSpec, users []model.UserSpec, cert kernel.TLSCert) error {
 	k.reloads++
-	return k.Kernel.Reload(ctx, node, users, cert)
+	return k.ProxyKernel.Reload(ctx, node, users, cert)
 }
 
 func TestNativeRelayNextTCPProbe(t *testing.T) {
@@ -73,11 +72,17 @@ func TestNativeRelayNextSnapshotsBothCores(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var input panel.NodeConfig
+				var input model.NodeSpec
 				if err := json.Unmarshal(raw, &input); err != nil {
 					t.Fatal(err)
 				}
-				node := model.NodeSpecFromPanel(&input)
+				node := func() *model.NodeSpec {
+					c := (&input).Clone()
+					if c != nil {
+						c.PanelManaged = true
+					}
+					return c
+				}()
 				if !node.HasRelayFirewall() || node.Relay.Firewall.Status != "ready" || len(node.Relay.Firewall.Sources) != 2 {
 					t.Fatal("Next policy did not survive Agent decoding")
 				}
@@ -87,18 +92,18 @@ func TestNativeRelayNextSnapshotsBothCores(t *testing.T) {
 				cfg := config.KernelConfig{Type: kind, LogLevel: "fatal", ConfigDir: t.TempDir()}
 				core := &countedRelayKernel{}
 				if kind == "xray" {
-					core.Kernel = xray.New(cfg)
+					core.ProxyKernel = xray.New(cfg)
 				} else {
-					core.Kernel = singbox.New(cfg)
+					core.ProxyKernel = singbox.New(cfg)
 				}
 				s := newTestService(&fakeKernel{})
-				s.kernel, s.cfg.Kernel, s.lastConfig = core, cfg, node
+				s.runtime.kernel, s.cfg.Kernel, s.runtime.lastConfig = core, cfg, node
 				manager, err := firewall.New(config.FirewallConfig{Backend: "none", SourceBackend: os.Getenv("YZ_RELAY_DRIVER"), StateDir: t.TempDir()}, filepath.Join(t.TempDir(), "agent.yml"))
 				if err != nil {
 					t.Fatal(err)
 				}
 				s.SetFirewallController(manager)
-				s.timeConsumer = "next-relay/" + kind
+				s.runtime.timeConsumer = "next-relay/" + kind
 				t.Cleanup(func() {
 					s.stopKernel()
 					if err := manager.Close(); err != nil {
@@ -118,8 +123,8 @@ func TestNativeRelayNextSnapshotsBothCores(t *testing.T) {
 						t.Fatalf("%v: %s", err, out)
 					}
 				}
-				if !s.ensureRunning(t.Context()) || s.firewallNotice.Load() != nil {
-					t.Fatalf("protected start: %v / %v", s.runtimeError, s.firewallNotice.Load())
+				if !s.ensureRunning(t.Context()) || s.firewall.notice.Load() != nil {
+					t.Fatalf("protected start: %v / %v", s.runtime.err, s.firewall.notice.Load())
 				}
 				probe(true, true)
 				next := *node
@@ -135,11 +140,11 @@ func TestNativeRelayNextSnapshotsBothCores(t *testing.T) {
 				pendingRelay, pendingPolicy := relay, policy
 				pendingPolicy.Status = "pending"
 				pendingRelay.Firewall, pending.Relay = &pendingPolicy, &pendingRelay
-				if !s.applyConfigUpdate(t.Context(), &pending, computeConfigHash(&pending)) || !core.IsRunning() || s.firewallNotice.Load() == nil {
+				if !s.applyConfigUpdate(t.Context(), &pending, computeConfigHash(&pending)) || !core.IsRunning() || s.firewall.notice.Load() == nil {
 					t.Fatal("pending must retain running core and warn")
 				}
 				probe(false, false)
-				if !s.applyConfigUpdate(t.Context(), node, computeConfigHash(node)) || s.firewallNotice.Load() != nil {
+				if !s.applyConfigUpdate(t.Context(), node, computeConfigHash(node)) || s.firewall.notice.Load() != nil {
 					t.Fatal("policy recovery failed")
 				}
 				probe(true, true)

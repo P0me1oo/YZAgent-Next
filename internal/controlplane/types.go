@@ -3,6 +3,8 @@ package controlplane
 import (
 	"context"
 
+	"github.com/P0me1oo/YZ-Agent/internal/accesslog"
+	"github.com/P0me1oo/YZ-Agent/internal/healthcheck"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/P0me1oo/YZ-Agent/internal/panel"
 )
@@ -35,38 +37,28 @@ type APIMetrics struct {
 type Bootstrap struct {
 	PushInterval   int
 	PullInterval   int
-	Push           PushClient
 	Config         *model.NodeSpec
 	Users          []model.UserSpec
 	Mailbox        *NodeMailbox
 	ControlVersion panel.StateVersion
-	DeviceVersion  panel.StateVersion
-	DeviceUsers    map[int][]string
 }
 
 type Snapshot struct {
 	Config         *model.NodeSpec
 	Users          []model.UserSpec
 	ControlVersion panel.StateVersion
-	DeviceVersion  panel.StateVersion
-	DeviceUsers    map[int][]string
 }
 
-// StatePublisher 独立发送最新运行状态，不取走或重置流量批次。
-type StatePublisher interface {
-	RealtimeEnabled() bool
-	PublishState(context.Context, panel.StatePayload) error
+type BlockLogSink interface {
+	BlockLogEnabled() bool
+	ReportBlockLog(context.Context, *accesslog.Batch) error
 }
 
 type ReportPayload struct {
 	// ReportID 标识一次刷出的报告批次，失败重试时复用同一 ID。
-	ReportID string
-	// ScopedTraffic records that ingress deltas were classified at collection time.
-	// Traffic also preserves totals from unclassified checkpoints for local recovery.
-	ScopedTraffic bool
+	ReportID      string
 	DirectTraffic map[int][2]int64
 	EntryTraffic  map[int][2]int64
-	Traffic       map[int][2]int64
 	// RelayTraffic 是入口节点上各中转逻辑节点独立出站的流量，键为逻辑节点 ID。
 	// 只作为落地线路运营统计，面板不据此扣除用户套餐。
 	RelayTraffic map[int][2]int64
@@ -77,26 +69,24 @@ type ReportPayload struct {
 	LimitEvents []panel.LimitEvent
 }
 
-type PushClient interface {
-	Run(ctx context.Context)
-	IsConnected() bool
-}
-
-type Source interface {
-	Initial(ctx context.Context, events chan<- Event, statuses chan<- StatusChange) (Bootstrap, error)
+// ControlPlane 定义节点运行所需的统一控制面与遥测上报契约。
+type ControlPlane interface {
+	Initial(ctx context.Context, statuses chan<- StatusChange) (Bootstrap, error)
 	Poll(ctx context.Context) (Snapshot, error)
-	Discover(ctx context.Context, events chan<- Event, statuses chan<- StatusChange) (PushClient, error)
+	Report(ctx context.Context, payload ReportPayload) error
 	Metrics() APIMetrics
 	SupportsPolling() bool
-	SupportsDiscovery() bool
-}
-
-type Sink interface {
-	Report(ctx context.Context, payload ReportPayload) error
 	SupportsReporting() bool
-}
+	WSConnected() bool
 
-type ControlPlane interface {
-	Source
-	Sink
+	RealtimeEnabled() bool
+	StateDue() bool
+	TelemetryNeeds() bool
+	OmitDeviceDetails() bool
+	UserUsageDemand() ([]int, bool)
+	PublishState(ctx context.Context, state panel.StatePayload) error
+
+	BlockLogEnabled() bool
+	ReportBlockLog(ctx context.Context, batch *accesslog.Batch) error
+	ReportHealth(ctx context.Context, result *healthcheck.Result) error
 }

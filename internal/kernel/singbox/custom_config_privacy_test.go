@@ -46,7 +46,7 @@ func TestEncryptedCustomConfigStartsAndReloadsBothCores(t *testing.T) {
 					t.Fatalf("managed config.yml must be encrypted: %v", err)
 				}
 				cfg := config.KernelConfig{Type: kind, ConfigDir: dir, CustomConfig: path, LogLevel: "error"}
-				var core kernel.Kernel
+				var core kernel.ProxyKernel
 				if kind == "xray" {
 					core = xrayKernel.New(cfg)
 				} else {

@@ -37,7 +37,7 @@ func TestRelayExpandedProtocolsRuntime(t *testing.T) {
 				user.RelayRoutes = []int{12}
 				entry := relayStartCore(t, kind, node, []model.UserSpec{user}, cert, relayMarkerEcho(t, "direct"))
 				clientUser := user
-				clientUser.UUID = relayCredential(user, 12)
+				clientUser.UUID = model.RelayCredential(user, 12)
 				client := runtimeClient(t, node, clientUser)
 				relayMarkerExchange(t, client, "landing", "tcp")
 				if protocol != "http" {
@@ -45,7 +45,7 @@ func TestRelayExpandedProtocolsRuntime(t *testing.T) {
 				}
 				deadline := time.Now().Add(3 * time.Second)
 				for {
-					traffic, err := entry.(kernel.RelayUserTrafficReader).GetRelayUserTraffic(t.Context())
+					traffic, err := entry.(kernel.RelayTelemetry).GetRelayUserTraffic(t.Context())
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -57,7 +57,7 @@ func TestRelayExpandedProtocolsRuntime(t *testing.T) {
 					}
 					time.Sleep(20 * time.Millisecond)
 				}
-				clientUser.UUID = relayCredential(user, 11)
+				clientUser.UUID = model.RelayCredential(user, 11)
 				relayMarkerReject(t, runtimeClient(t, node, clientUser), "tcp")
 				user.RelayRoutes = []int{}
 				if _, _, err := entry.UpdateUsers([]model.UserSpec{user}); err != nil {
@@ -68,7 +68,7 @@ func TestRelayExpandedProtocolsRuntime(t *testing.T) {
 				if _, _, err := entry.UpdateUsers([]model.UserSpec{user}); err != nil {
 					t.Fatal(err)
 				}
-				clientUser.UUID = relayCredential(user, 12)
+				clientUser.UUID = model.RelayCredential(user, 12)
 				relayMarkerExchange(t, runtimeClient(t, node, clientUser), "landing", "tcp")
 			})
 		}
@@ -99,7 +99,7 @@ func TestRelayExpandedProtocolsRuntime(t *testing.T) {
 					user := runtimeUser(t, 8201)
 					user.RelayRoutes = []int{12}
 					relayStartCore(t, entryKind, node, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
-					user.UUID = relayCredential(user, 12)
+					user.UUID = model.RelayCredential(user, 12)
 					client := runtimeClient(t, node, user)
 					relayMarkerExchange(t, client, "landing", "tcp")
 					if protocol != "http" {
@@ -131,7 +131,7 @@ func TestRelayHTTP2EmptyHostRuntime(t *testing.T) {
 			user := runtimeUser(t, 8301)
 			user.RelayRoutes = []int{12}
 			relayStartCore(t, "singbox", entry, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
-			user.UUID = relayCredential(user, 12)
+			user.UUID = model.RelayCredential(user, 12)
 			for _, network := range []string{"tcp", "udp"} {
 				relayMarkerExchange(t, runtimeClient(t, entry, user), "landing", network)
 			}
@@ -161,7 +161,7 @@ func TestRelayShadowsocksPluginLandingRuntime(t *testing.T) {
 				user := runtimeUser(t, 8401)
 				user.RelayRoutes = []int{12}
 				relayStartCore(t, entryKind, entry, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
-				user.UUID = relayCredential(user, 12)
+				user.UUID = model.RelayCredential(user, 12)
 				relayMarkerExchange(t, runtimeClient(t, entry, user), "landing", "tcp")
 			})
 		}

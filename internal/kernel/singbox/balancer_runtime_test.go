@@ -37,7 +37,7 @@ func TestBalancedRealityFixedLandingRuntime(t *testing.T) {
 						landing.Relay.WireGuard = landingWG
 					}
 					landingCore := relayStartCore(t, landingKind, landing, nil, kernel.TLSCert{}, relayMarkerEcho(t, "fixed"))
-					var entries []kernel.Kernel
+					var entries []kernel.ProxyKernel
 					var targets []balancer.Target
 					for index := range 2 {
 						entry := runtimeNode(t, "vless")
@@ -62,7 +62,7 @@ func TestBalancedRealityFixedLandingRuntime(t *testing.T) {
 					}
 					defer gateway.Close()
 					clientUser := user
-					clientUser.UUID = relayCredential(user, 20)
+					clientUser.UUID = model.RelayCredential(user, 20)
 					client := shortIDRealityClient(t, gateway.Addr().(*net.TCPAddr).Port, clientUser, fixture.PublicKey, fixture.ShortID, "xtls-rprx-vision")
 					for range 4 {
 						relayMarkerExchange(t, client, "fixed", "tcp")

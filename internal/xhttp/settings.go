@@ -11,7 +11,7 @@ import (
 )
 
 func Is(network string) bool {
-	return strings.EqualFold(strings.TrimSpace(network), "xhttp") || strings.EqualFold(strings.TrimSpace(network), "splithttp")
+	return strings.EqualFold(strings.TrimSpace(network), "xhttp")
 }
 
 // Normalize 不修改输入；extra 按核心规则替换高级字段，空对象恢复为映射。
@@ -101,12 +101,6 @@ func normalize(input map[string]any, downloading bool) (map[string]any, error) {
 				download["port"] = port
 			}
 		}
-		if _, exists := download["xhttpSettings"]; !exists {
-			if legacy, set := download["splithttpSettings"]; set {
-				download["xhttpSettings"] = legacy
-			}
-		}
-		delete(download, "splithttpSettings")
 		for _, key := range []string{"tlsSettings", "realitySettings", "sockopt", "xhttpSettings"} {
 			if value, set := download[key]; set && value != nil {
 				obj, err := object(value)
@@ -141,13 +135,8 @@ func normalize(input map[string]any, downloading bool) (map[string]any, error) {
 func sourceIsExtra(input map[string]any) bool { value, ok := input["extra"]; return ok && value != nil }
 
 func object(value any) (map[string]any, error) {
-	switch v := value.(type) {
-	case map[string]any:
+	if v, ok := value.(map[string]any); ok {
 		return v, nil
-	case []any:
-		if len(v) == 0 {
-			return map[string]any{}, nil
-		}
 	}
 	return nil, fmt.Errorf("must be an object")
 }

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"reflect"
 
+	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/proxy"
@@ -53,29 +54,9 @@ type protectedDirectDialer struct {
 	strategy internet.DomainStrategy
 }
 
-var protectedPrefixes = func() []netip.Prefix {
-	prefixes := make([]netip.Prefix, 0, len(privateDestinationCIDRs))
-	for _, value := range privateDestinationCIDRs {
-		prefixes = append(prefixes, netip.MustParsePrefix(value))
-	}
-	return prefixes
-}()
-
 func publicDestination(ip net.IP) bool {
 	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return false
-	}
-	addr = addr.Unmap()
-	if !addr.IsGlobalUnicast() {
-		return false
-	}
-	for _, prefix := range protectedPrefixes {
-		if prefix.Contains(addr) {
-			return false
-		}
-	}
-	return true
+	return ok && kernel.IsPublicDestination(addr)
 }
 
 func (d *protectedDirectDialer) Dial(ctx context.Context, target xnet.Destination) (stat.Connection, error) {

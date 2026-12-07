@@ -13,7 +13,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/kernel/singbox"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel/xray"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	M "github.com/sagernet/sing/common/metadata"
 )
 
@@ -29,7 +28,7 @@ func TestDirectWireGuardBlockLogUser(t *testing.T) {
 			port := socket.LocalAddr().(*net.UDPAddr).Port
 			socket.Close()
 			cfg := config.KernelConfig{Type: kind, LogLevel: "fatal", ConfigDir: t.TempDir()}
-			var base kernel.Kernel
+			var base kernel.ProxyKernel
 			if kind == "xray" {
 				base = xray.New(cfg)
 			} else {
@@ -38,11 +37,11 @@ func TestDirectWireGuardBlockLogUser(t *testing.T) {
 			core := directwg.Wrap(base)
 			r := &accesslog.Recorder{NodeID: 5}
 			r.Enable(true)
-			core.(interface{ SetBlockLog(*accesslog.Recorder) }).SetBlockLog(r)
+			core.SetBlockLog(r)
 			node := &model.NodeSpec{Protocol: "wireguard", KernelType: kind, ListenIP: "127.0.0.1", ServerPort: port,
-				WireGuard: &panel.WireGuardConfig{PrivateKey: serverPriv, Address: []string{"10.0.0.1/32"}, MTU: 1420},
+				WireGuard: &model.WireGuardConfig{PrivateKey: serverPriv, Address: []string{"10.0.0.1/32"}, MTU: 1420},
 				Routes:    []model.RouteRule{{ID: 91, Action: "block", Match: []string{"198.51.100.10/32"}}}}
-			users := []model.UserSpec{{ID: 21, UUID: "wg-block-test", WireGuard: &panel.WireGuardPeer{PublicKey: clientPub, Address: []string{"10.0.0.2/32"}}}}
+			users := []model.UserSpec{{ID: 21, UUID: "wg-block-test", WireGuard: &model.WireGuardPeer{PublicKey: clientPub, Address: []string{"10.0.0.2/32"}}}}
 			if err := core.Start(t.Context(), node, users, kernel.TLSCert{}); err != nil {
 				t.Fatal(err)
 			}

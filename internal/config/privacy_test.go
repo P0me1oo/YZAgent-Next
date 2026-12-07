@@ -59,7 +59,7 @@ func privacyFixtureWithPolicy(t *testing.T, policy *atomic.Bool) (string, string
 	envName := "PRIVACY_FIXTURE_" + rand.Text()
 	t.Setenv(envName, token)
 	path := filepath.Join(dir, "config.yml")
-	text := fmt.Sprintf("panel:\n  url: %q\nmachine:\n  machine_id: 1\n  token_env: %s\nkernel:\n  type: singbox\n  config_dir: %q\ncert:\n  dns_env:\n    PRIVATE_TEST_VALUE: %q\nuser_extension:\n  keep: untouched\n", server.URL, envName, filepath.Join(dir, "instance"), secret)
+	text := fmt.Sprintf("panel:\n  url: %q\nmachine:\n  machine_id: 1\n  token_env: %s\nkernel:\n  type: singbox\n  config_dir: %q\ncert:\n  dns_env:\n    PRIVATE_TEST_VALUE: %q\n", server.URL, envName, filepath.Join(dir, "instance"), secret)
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -112,10 +112,6 @@ func TestPrivateConfigurationMigrationIsRepeatableAndPreservesPendingData(t *tes
 	}
 	if loaded.Instances[0].Cert.DNSEnv["PRIVATE_TEST_VALUE"] != secret {
 		t.Fatal("重载丢失敏感设置")
-	}
-	inner, err := privacy.Open([]byte(loaded.Instances[0].Protected))
-	if err != nil || !bytes.Contains(inner, []byte("user_extension")) {
-		t.Fatal("加密时丢弃了用户扩展字段")
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestPrivateColdStartHelper$")
 	cmd.Env = append(os.Environ(), "YZ_PRIVATE_CONFIG_TEST="+path)
@@ -230,7 +226,7 @@ func TestPrivatePanelOutageIsIsolatedAndRecovers(t *testing.T) {
 	}
 }
 
-func TestPrivateBackupAndLegacyExportPreserveSettingsAndReports(t *testing.T) {
+func TestPrivateBackupProtectionIsolatesOwnedBackups(t *testing.T) {
 	path, secret, _ := privacyFixture(t)
 	before, _ := os.ReadFile(path)
 	backup := filepath.Join(filepath.Dir(path), "backups", "owned")
@@ -254,11 +250,6 @@ func TestPrivateBackupAndLegacyExportPreserveSettingsAndReports(t *testing.T) {
 	if err := os.MkdirAll(root.Kernel.ConfigDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	report := filepath.Join(root.Kernel.ConfigDir, "pending-report-export.json")
-	payload := []byte(`{"report_id":"export-test","traffic":{"7":[123,456]}}`)
-	if err := os.WriteFile(report, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := PreparePrivacy(context.Background(), path, root); err != nil || root.PrivacyError != nil {
 		t.Fatalf("保护失败: %v / %v", err, root.PrivacyError)
 	}
@@ -269,21 +260,6 @@ func TestPrivateBackupAndLegacyExportPreserveSettingsAndReports(t *testing.T) {
 	unchanged, _ := os.ReadFile(filepath.Join(unknown, "config.yml"))
 	if !bytes.Equal(unchanged, unrelated) {
 		t.Fatal("不应修改无法确认身份的历史备份")
-	}
-	legacy, err := ExportLegacyConfig(path)
-	if err != nil || hasCipherConfig(legacy) || !bytes.Contains(legacy, []byte(secret)) || !bytes.Contains(legacy, []byte("user_extension")) {
-		t.Fatalf("兼容导出丢失设置: %v", err)
-	}
-	if err := ExportPrivateState(context.Background(), path, backup); err != nil {
-		t.Fatal(err)
-	}
-	recovered, _ := os.ReadFile(report)
-	if !bytes.Equal(recovered, payload) {
-		t.Fatal("旧版恢复改变了待确认流量")
-	}
-	snapshot, _ = os.ReadFile(filepath.Join(backup, "config.yml"))
-	if hasCipherConfig(snapshot) || !bytes.Contains(snapshot, []byte(secret)) {
-		t.Fatal("回滚快照未转换为旧版格式")
 	}
 }
 

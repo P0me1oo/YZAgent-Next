@@ -36,14 +36,11 @@ func TestRealtimeHTTPPreservesEmptySnapshotsAndUsesFallbackInterval(t *testing.T
 			if ips, ok := state["ip_connection_counts"].(map[string]interface{}); !ok || len(ips) != 0 {
 				t.Error("IP 空快照丢失")
 			}
-			if _, ok := state["connection_counts"]; !ok {
-				t.Error("空连接快照被省略")
+			if _, ok := state["online"]; !ok {
+				t.Error("空在线快照被省略")
 			}
 			if _, ok := state["alive"]; !ok {
 				t.Error("空设备快照被省略")
-			}
-			if speeds, ok := state["user_speeds"].(map[string]interface{}); !ok || len(speeds) != 0 {
-				t.Error("空网速快照未保留")
 			}
 			seq := uint64(body["sequence"].(float64))
 			sequence.Store(seq)
@@ -54,8 +51,8 @@ func TestRealtimeHTTPPreservesEmptySnapshotsAndUsesFallbackInterval(t *testing.T
 	}))
 	defer server.Close()
 	client := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1})
-	client.realtime.enabled.Store(true)
-	state := StatePayload{IPConnectionCounts: map[int]map[string]int{}, Alive: map[int][]string{}, ConnectionCounts: map[int]int{}, UserSpeeds: map[int][2]int64{}}
+	client.policy().realtimeEnabled.Store(true)
+	state := StatePayload{IPConnectionCounts: map[int]map[string]int{}, Online: map[int]int{}, Alive: map[int][]string{}}
 	if !client.StateDue() {
 		t.Fatal("first sample postponed")
 	}
@@ -172,8 +169,8 @@ func TestRealtimeTrafficFallsBackWithUnchangedBatchAfterSocketCloses(t *testing.
 		t.Fatal("测试长连接未就绪")
 	}
 	client := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1})
-	client.realtime.enabled.Store(true)
-	client.scopedAccounting.Store(true)
+	client.policy().realtimeEnabled.Store(true)
+	client.policy().scopedAccounting.Store(true)
 	client.SetWebSocketProvider(func() *WSClient { return ws })
 	err := client.ReportScopedTraffic(ctx, "test-persisted-batch",
 		map[int][2]int64{1: {10, 20}}, map[int][2]int64{1: {30, 40}},
@@ -204,7 +201,7 @@ func TestRealtimeTrafficRequiresMatchingHTTPReceipt(t *testing.T) {
 	}))
 	defer server.Close()
 	client := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1})
-	client.realtime.enabled.Store(true)
+	client.policy().realtimeEnabled.Store(true)
 	if err := client.reportRealtime(context.Background(), map[string]interface{}{"report_id": "expected-batch"}); err == nil {
 		t.Fatal("错误批次确认不能清理待重试数据")
 	}
@@ -362,8 +359,8 @@ func TestRealtimeRemoteErrorsKeepSocketHealthyAndResetSessionOnConflict(t *testi
 	}
 
 	client := NewClient(config.PanelConfig{URL: server.URL, MachineID: 1, NodeID: 1, Token: "test-token"})
-	client.realtime.enabled.Store(true)
-	client.scopedAccounting.Store(true)
+	client.policy().realtimeEnabled.Store(true)
+	client.policy().scopedAccounting.Store(true)
 	client.SetWebSocketProvider(func() *WSClient { return ws })
 
 	if err := client.PublishState(ctx, StatePayload{}); err != nil {

@@ -148,7 +148,7 @@ func launchRemote(key string, operation panel.MachineOperation) error {
 	if err != nil {
 		return err
 	}
-	executable := paths.installedBinary()
+	executable := paths.binary()
 	manager, err := detectServiceManager()
 	if err != nil {
 		return err

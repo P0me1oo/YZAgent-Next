@@ -50,7 +50,7 @@ func BenchmarkUserUsageSampling(b *testing.B) {
 					b.Helper()
 					service.publishRuntimeState(ctx)
 					deadline := time.Now().Add(5 * time.Second)
-					for service.stateActive.Load() && time.Now().Before(deadline) {
+					for service.telemetry.stateActive.Load() && time.Now().Before(deadline) {
 						runtime.Gosched()
 					}
 					select {
@@ -138,7 +138,7 @@ func usageBenchmarkNode(b *testing.B, kind string) *Service {
 	echoPort := server.Addr().(*net.TCPAddr).Port
 	cfg := config.KernelConfig{Type: kind, ConfigDir: b.TempDir(), LogLevel: "fatal"}
 	node := &model.NodeSpec{Protocol: "vless", ListenIP: "127.0.0.1", ServerPort: port, AccessPolicyVersion: 1, AcceptProxyProtocol: new(true), TrustedProxyIPs: []string{"127.0.0.1"}}
-	var core kernel.Kernel
+	var core kernel.ProxyKernel
 	if kind == "xray" {
 		cfg.CustomOutbound = []map[string]any{{"protocol": "freedom", "tag": "direct", "settings": map[string]any{"redirect": server.Addr().String(), "finalRules": []map[string]any{{"action": "allow", "network": "tcp", "ip": []string{"127.0.0.1/32"}, "port": strconv.Itoa(echoPort)}}}}}
 		core = xray.New(cfg)
@@ -190,9 +190,9 @@ func usageBenchmarkNode(b *testing.B, kind string) *Service {
 		b.Fatalf("invalid traffic fixture: streams=%d online=%d last=%v err=%v", connCount, len(ips), traffic[128], err)
 	}
 	s, _ := newShutdownReportService()
-	s.kernel, s.lastConfig = core, node
+	s.runtime.kernel, s.runtime.lastConfig = core, node
 	s.prepareUserState(users)
-	s.operations.snapshot.Store(&operationsSnapshot{Run: "running", Version: 1})
+	s.telemetry.operations.snapshot.Store(&operationsSnapshot{Run: "running", Version: 1})
 	return s
 }
 
@@ -211,7 +211,7 @@ func usageBenchmarkPanel(b *testing.B, s *Service, viewers int) <-chan stateExch
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/handshake"):
-			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","host_monitoring":false,"realtime":{"version":1,"traffic_ack":true}}`))
+			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true}}`))
 		case strings.HasSuffix(r.URL.Path, "/begin"):
 			_, _ = w.Write([]byte(`{"data":{"epoch":"bench"}}`))
 		case r.URL.Path == "/ws":
@@ -300,7 +300,7 @@ func usageBenchmarkPanel(b *testing.B, s *Service, viewers int) <-chan stateExch
 		b.Fatal(err)
 	}
 	client.SetWebSocketProvider(func() *panel.WSClient { return ws })
-	cp := controlplane.NewMachinePanelControlPlane(client, nil, nil)
-	s.source, s.sink = cp, cp
+	cp := controlplane.NewMachinePanelControlPlane(client, nil)
+	s.cp = cp
 	return frames
 }

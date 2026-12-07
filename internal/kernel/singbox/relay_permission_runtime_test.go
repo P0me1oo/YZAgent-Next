@@ -36,7 +36,7 @@ func TestRelayRoutePermissionsRuntime(t *testing.T) {
 				}
 				entry := relayStartCore(t, kind, node, []model.UserSpec{first, second}, cert, relayMarkerEcho(t, "direct"))
 				client := func(user model.UserSpec, route int) adapter.Outbound {
-					user.UUID = relayCredential(user, route)
+					user.UUID = model.RelayCredential(user, route)
 					return runtimeClient(t, node, user)
 				}
 				old, kept := client(first, 12), client(first, 13)

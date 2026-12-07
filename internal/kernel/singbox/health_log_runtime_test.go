@@ -64,7 +64,7 @@ func TestHealthListenerInspectionKeepsRealityLogsForRealConnections(t *testing.T
 					"dest":        fixture.Config.Dest,
 				}
 				cfg := config.KernelConfig{LogLevel: "error", LogScope: scope, LogNodeID: 998, ConfigDir: dir}
-				var core kernel.Kernel
+				var core kernel.ProxyKernel
 				if kind == "singbox" {
 					core = New(cfg)
 				} else {

@@ -19,31 +19,8 @@ func (x *Xray) ReadUserUsage(_ context.Context, ids []int) kernel.UsageSample {
 		if d == nil {
 			return
 		}
-		d.mu.RLock()
-		defer d.mu.RUnlock()
 		sample.Connections += int(d.connCount.Load())
-		d.userIPs.Range(func(key, value any) bool {
-			id := d.emailToUID[key.(string)]
-			if id <= 0 {
-				return true
-			}
-			counter := value.(*ipCounter)
-			counter.mu.Lock()
-			defer counter.mu.Unlock()
-			if len(counter.ips) == 0 {
-				return true
-			}
-			online[id] = struct{}{}
-			if row := sample.Users[id]; row != nil {
-				for ip, n := range counter.ips {
-					if n > 0 {
-						row.Count += n
-						row.AddAddress(ip)
-					}
-				}
-			}
-			return true
-		})
+		d.sessions.AppendUsageSample(&sample, online)
 	}
 	add(x.limitDispatcher)
 	for _, previous := range x.retired {

@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 )
 
 type commandSpy struct {
@@ -30,7 +30,7 @@ func TestUFWPreservesExistingManualRuleAndItsComment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	rule := Rule{Family: 4, Protocol: "udp", Ports: portset.Range{From: 8443, To: 8443}}
+	rule := Rule{Family: 4, Protocol: "udp", Ports: model.PortRange{From: 8443, To: 8443}}
 	existing := parseUFWStatus("Status: active\n[ 1] 8443/udp                 ALLOW IN    Anywhere                   # manual rule\n")
 	if err := b.ensureUFW(ctx, ownedRule{Backend: "ufw", Rule: rule}, existing); err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestUFWPreservesDenyRejectLimitAndLoggedRules(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer b.Close()
-			rule := Rule{Family: 6, Address: "2001:db8::1", Protocol: "tcp", Ports: portset.Range{From: 8443, To: 8443}}
+			rule := Rule{Family: 6, Address: "2001:db8::1", Protocol: "tcp", Ports: model.PortRange{From: 8443, To: 8443}}
 			existing := parseUFWStatus("[ 1] 2001:db8::1 8443/tcp " + action + " IN Anywhere (v6) (log-all) # manual\n")
 			if len(existing) != 1 || existing[0].Rule != rule {
 				t.Fatalf("未识别带日志或指定 IPv6 的规则：%+v", existing)
@@ -92,7 +92,7 @@ func TestUFWDetectsOverlappingBlockingRulesBeforeAnyWrite(t *testing.T) {
 					existing := parseUFWStatus("[ 1] 43222 ALLOW IN 198.51.100.7\n" +
 						"[ 2] 43222 " + action + " IN " + from + "\n" +
 						"[ 3] 43222/" + protocol + " ALLOW IN " + from + " # manual\n")
-					rule := ownedRule{Backend: "ufw", Rule: Rule{Family: family, Protocol: protocol, Ports: portset.Range{From: 43222, To: 43222}}}
+					rule := ownedRule{Backend: "ufw", Rule: Rule{Family: family, Protocol: protocol, Ports: model.PortRange{From: 43222, To: 43222}}}
 					err = b.ensureUFW(context.Background(), rule, existing)
 					if err == nil || !strings.Contains(err.Error(), action) || len(spy.calls) != 0 || len(b.state.Owned) != 0 {
 						t.Fatalf("应保留手工规则并报告协议通配冲突: %v", err)
@@ -104,7 +104,7 @@ func TestUFWDetectsOverlappingBlockingRulesBeforeAnyWrite(t *testing.T) {
 }
 
 func TestUFWBlockingRuleOverlapRespectsPortAddressFamilyAndProtocol(t *testing.T) {
-	wanted := Rule{Family: 4, Address: "192.0.2.1", Protocol: "tcp", Ports: portset.Range{From: 43222, To: 43222}}
+	wanted := Rule{Family: 4, Address: "192.0.2.1", Protocol: "tcp", Ports: model.PortRange{From: 43222, To: 43222}}
 	for _, test := range []struct {
 		name, line string
 		conflict   bool
@@ -149,8 +149,8 @@ func TestUFWManualRestrictionSkipsOnlyItsPortAndRecovers(t *testing.T) {
 	}
 	defer b.Close()
 	allows := []Rule{
-		{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 10721, To: 10721}},
-		{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 43222, To: 43222}},
+		{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 10721, To: 10721}},
+		{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 43222, To: 43222}},
 	}
 	if err := b.Apply(context.Background(), allows, nil); err != nil || runner.writes != 1 || len(b.state.Owned) != 1 || b.state.Owned[0].Rule.Ports.From != 10721 {
 		t.Fatalf("应保留手工限制并只放行其他端口: %v", err)
@@ -162,7 +162,7 @@ func TestUFWManualRestrictionSkipsOnlyItsPortAndRecovers(t *testing.T) {
 }
 
 func TestUFWInactiveCleanupChecksEntireRule(t *testing.T) {
-	rule := Rule{Family: 4, Protocol: "udp", Ports: portset.Range{From: 20000, To: 20100}}
+	rule := Rule{Family: 4, Protocol: "udp", Ports: model.PortRange{From: 20000, To: 20100}}
 	for _, line := range []string{
 		"ufw allow 20000:20100/udp comment 'owner'",
 		"ufw allow log to any port 20000:20100 proto udp comment 'owner'",
@@ -193,7 +193,7 @@ func TestUFWFailedCreationRetainsRecoverableOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rule := ownedRule{Backend: "ufw", Rule: Rule{Family: 4, Protocol: "udp", Ports: portset.Range{From: 8443, To: 8443}}}
+	rule := ownedRule{Backend: "ufw", Rule: Rule{Family: 4, Protocol: "udp", Ports: model.PortRange{From: 8443, To: 8443}}}
 	if err := b.ensureUFW(ctx, rule, nil); err == nil {
 		t.Fatal("创建失败应返回错误")
 	}

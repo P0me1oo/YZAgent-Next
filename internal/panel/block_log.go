@@ -11,7 +11,7 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/accesslog"
 )
 
-func (c *Client) BlockLogEnabled() bool { return c.blockLog.Load() }
+func (c *Client) BlockLogEnabled() bool { return c.policy().blockLog.Load() }
 
 func (c *Client) ReportBlockLog(ctx context.Context, batch *accesslog.Batch) error {
 	if !c.BlockLogEnabled() {

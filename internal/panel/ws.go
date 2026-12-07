@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
 	"github.com/gorilla/websocket"
 )
@@ -34,8 +35,8 @@ const (
 type WSEvent struct {
 	Type    string
 	Version StateVersion
-	Config  *NodeConfig
-	Users   []User
+	Config  *model.NodeSpec
+	Users   []model.UserSpec
 
 	NodeID int
 }
@@ -51,15 +52,6 @@ type wsMessage struct {
 	requestID string
 	Event     string          `json:"event"`
 	Data      json.RawMessage `json:"data,omitempty"`
-	Timestamp int64           `json:"timestamp,omitempty"`
-}
-
-// syncDevicesPayload carries global device state from panel.
-type syncDevicesPayload struct {
-	StateVersion
-	Users     map[int][]string `json:"users"`
-	Timestamp int64            `json:"timestamp"`
-	NodeID    int              `json:"node_id"`
 }
 
 type wsEventJob struct {
@@ -479,17 +471,18 @@ func (w *WSClient) handleDataEvent(msg wsMessage) {
 		var p struct {
 			StateVersion
 			NodeID int             `json:"node_id"`
-			Config NodeConfig      `json:"config"`
+			Config model.NodeSpec  `json:"config"`
 			Users  json.RawMessage `json:"users"`
 		}
 		if err := json.NewDecoder(bytes.NewReader(msg.Data)).Decode(&p); err != nil || p.Config.Protocol == "" {
 			return
 		}
+		p.Config.PanelManaged = true
 		event.Version = p.StateVersion
 		event.NodeID = p.NodeID
 		event.Config = &p.Config
 		if len(bytes.TrimSpace(p.Users)) == 0 || bytes.Equal(bytes.TrimSpace(p.Users), []byte("null")) {
-			event.Users = []User{}
+			event.Users = []model.UserSpec{}
 		} else {
 			users, err := decodeSnapshotUsers(p.Users)
 			if err != nil {

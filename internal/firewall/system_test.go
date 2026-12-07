@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 )
 
 type inactiveFirewalldCommands struct{ output string }
@@ -34,7 +34,7 @@ func TestAutoFirewallHandlesInstalledButInactiveFirewalld(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer b.Close()
-			err = b.Apply(context.Background(), []Rule{{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 8443, To: 8443}}}, nil)
+			err = b.Apply(context.Background(), []Rule{{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 8443, To: 8443}}}, nil)
 			if cause == "Permission denied" {
 				if err == nil {
 					t.Fatal("不能把权限错误当作未运行")

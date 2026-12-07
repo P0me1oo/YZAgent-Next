@@ -22,9 +22,9 @@ func TestUserSnapshotRemovalRestartsCorrectedRuntime(t *testing.T) {
 	ctx := context.Background()
 	k := &fakeKernel{startErr: errors.New("测试用户应用失败")}
 	s := newTestService(k)
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 12345}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 12345}
 	s.updateUserState([]model.UserSpec{{ID: 1}, {ID: 2}})
-	if s.startKernel(ctx, s.lastConfig, s.lastUsers) || k.startCalls != 1 {
+	if s.startKernel(ctx, s.runtime.lastConfig, s.runtime.lastUsers) || k.startCalls != 1 {
 		t.Fatal("故障注入未生效")
 	}
 	k.startErr = nil
@@ -34,8 +34,8 @@ func TestUserSnapshotRemovalRestartsCorrectedRuntime(t *testing.T) {
 	if !s.applyUserUpdate(ctx, []model.UserSpec{{ID: 1}}, "") {
 		t.Fatal("删除导致故障的用户后未恢复运行")
 	}
-	if !k.running || k.startCalls != 2 || s.runtimeError != nil || len(k.startUsers) != 1 || k.startUsers[0].ID != 1 {
-		t.Fatalf("恢复时未应用剩余用户: running=%v starts=%d error=%v", k.running, k.startCalls, s.runtimeError)
+	if !k.running || k.startCalls != 2 || s.runtime.err != nil || len(k.startUsers) != 1 || k.startUsers[0].ID != 1 {
+		t.Fatalf("恢复时未应用剩余用户: running=%v starts=%d error=%v", k.running, k.startCalls, s.runtime.err)
 	}
 	s.applyUserUpdate(ctx, []model.UserSpec{{ID: 1}}, "")
 	if k.startCalls != 2 {
@@ -62,7 +62,7 @@ func TestUserChangesCannotBypassRemoteCertificateFailure(t *testing.T) {
 			if s.applyConfigUpdate(ctx, pending, computeConfigHash(pending)) {
 				t.Fatal("故障注入未生效")
 			}
-			previousFailure := s.failedRuntimeHash
+			previousFailure := s.runtime.failedHash
 			switch action {
 			case "add":
 				s.applyUserUpdate(ctx, []model.UserSpec{{ID: 1}, {ID: 2}, {ID: 3}}, "")
@@ -77,22 +77,22 @@ func TestUserChangesCannotBypassRemoteCertificateFailure(t *testing.T) {
 				}
 				s.applyUserUpdate(ctx, []model.UserSpec{{ID: 1}, {ID: 2, UUID: id.String()}}, "")
 			}
-			if k.running || k.startCalls != 0 || s.runtimeError == nil || !strings.Contains(s.runtimeError.Error(), "certificate configuration") {
-				t.Fatalf("用户变化绕过了无效证书: running=%v starts=%d error=%v", k.running, k.startCalls, s.runtimeError)
+			if k.running || k.startCalls != 0 || s.runtime.err == nil || !strings.Contains(s.runtime.err.Error(), "certificate configuration") {
+				t.Fatalf("用户变化绕过了无效证书: running=%v starts=%d error=%v", k.running, k.startCalls, s.runtime.err)
 			}
-			if previousFailure == s.failedRuntimeHash || !s.runtimeAttemptBlocked(s.lastConfig, s.lastUsers) {
+			if previousFailure == s.runtime.failedHash || !s.runtimeAttemptBlocked(s.runtime.lastConfig, s.runtime.lastUsers) {
 				t.Fatal("未记录最新失败快照，可能重复重试")
 			}
-			if action == "remove_last" && s.lastUsers == nil {
+			if action == "remove_last" && s.runtime.lastUsers == nil {
 				t.Fatal("删除最后一个用户丢失了明确的空集合")
 			}
 			corrected := *pending
 			corrected.TLS = 0
 			corrected.CertConfig = &config.CertConfig{CertMode: "none"}
-			if !s.applyConfigUpdate(ctx, &corrected, computeConfigHash(&corrected)) || s.runtimeError != nil {
-				t.Fatalf("证书配置修正后未恢复: %v", s.runtimeError)
+			if !s.applyConfigUpdate(ctx, &corrected, computeConfigHash(&corrected)) || s.runtime.err != nil {
+				t.Fatalf("证书配置修正后未恢复: %v", s.runtime.err)
 			}
-			if k.running != (len(s.lastUsers) > 0) {
+			if k.running != (len(s.runtime.lastUsers) > 0) {
 				t.Fatal("修正后的运行状态与用户快照不符")
 			}
 		})
@@ -130,30 +130,34 @@ func TestInvalidConfigSnapshotsReachRuntimeAndRecover(t *testing.T) {
 				k := &fakeKernel{running: mode != "initial"}
 				s := newTestService(k)
 				pcfg := config.PanelConfig{URL: server.URL, MachineID: 1, NodeID: 1}
-				s.source = controlplane.NewMachinePanelControlPlane(panel.NewClient(pcfg), nil, nil)
-				s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 12345}
-				s.lastConfigHash = computeConfigHash(s.lastConfig)
+				client := panel.NewClient(pcfg)
+				if _, err := client.HandshakeContext(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				s.cp = controlplane.NewMachinePanelControlPlane(client, nil)
+				s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 12345}
+				s.runtime.lastConfigHash = computeConfigHash(s.runtime.lastConfig)
 				s.updateUserState([]model.UserSpec{{ID: 1}})
 				ctx := context.Background()
 				applySnapshot := func() {
-					snapshot, err := s.source.Poll(ctx)
+					snapshot, err := s.cp.Poll(ctx)
 					if err != nil {
 						t.Fatalf("配置快照未送达服务: %v", err)
 					}
 					if mode == "ws" {
 						event := controlplane.Event{Type: controlplane.EventSyncSnapshot, Version: snapshot.ControlVersion, Config: snapshot.Config, Users: snapshot.Users}
 						if source == "machine" {
-							if s.machineMailbox == nil {
-								s.machineMailbox = controlplane.NewNodeMailbox()
-								s.machineMailbox.MarkReady()
+							if s.sync.mailbox == nil {
+								s.sync.mailbox = controlplane.NewNodeMailbox()
+								s.sync.mailbox.MarkReady()
 							}
-							s.machineMailbox.Apply(event)
+							s.sync.mailbox.Apply(event)
 							s.drainMachineMailbox(ctx)
 						} else {
 							s.handleWSEvent(ctx, event)
 						}
 					} else {
-						s.applyPullResult(ctx, pullResult{controlVersion: snapshot.ControlVersion, generation: s.controlGeneration, config: snapshot.Config, configHash: computeConfigHash(snapshot.Config), users: snapshot.Users, userHash: computeUserHash(snapshot.Users)})
+						s.applyPullResult(ctx, pullResult{controlVersion: snapshot.ControlVersion, generation: s.sync.controlGeneration, config: snapshot.Config, configHash: computeConfigHash(snapshot.Config), users: snapshot.Users, userHash: computeUserHash(snapshot.Users)})
 					}
 				}
 				if mode == "initial" {
@@ -163,8 +167,8 @@ func TestInvalidConfigSnapshotsReachRuntimeAndRecover(t *testing.T) {
 				} else {
 					applySnapshot()
 				}
-				if k.running || s.runtimeError == nil || !strings.Contains(s.runtimeError.Error(), "unknown outbound") || len(s.lastConfig.CustomOutbounds) != 1 {
-					t.Fatalf("未停止内核并保留失败配置: running=%v error=%v", k.running, s.runtimeError)
+				if k.running || s.runtime.err == nil || !strings.Contains(s.runtime.err.Error(), "unknown outbound") || len(s.runtime.lastConfig.CustomOutbounds) != 1 {
+					t.Fatalf("未停止内核并保留失败配置: running=%v error=%v", k.running, s.runtime.err)
 				}
 				applySnapshot()
 				s.trackAndEnforce(ctx)
@@ -172,13 +176,13 @@ func TestInvalidConfigSnapshotsReachRuntimeAndRecover(t *testing.T) {
 					t.Fatal("重复失败配置或后台采样触发了内核应用")
 				}
 				s.applyUserUpdate(ctx, []model.UserSpec{{ID: 1}, {ID: 2}, {ID: 3}}, "")
-				if k.running || s.runtimeError == nil || k.startCalls != 0 {
+				if k.running || s.runtime.err == nil || k.startCalls != 0 {
 					t.Fatal("用户更新绕过了无效出站配置")
 				}
 				corrected.Store(true)
 				applySnapshot()
-				if !k.running || s.runtimeError != nil || k.startCalls != 1 {
-					t.Fatalf("修正配置后未恢复: running=%v error=%v starts=%d", k.running, s.runtimeError, k.startCalls)
+				if !k.running || s.runtime.err != nil || k.startCalls != 1 {
+					t.Fatalf("修正配置后未恢复: running=%v error=%v starts=%d", k.running, s.runtime.err, k.startCalls)
 				}
 			})
 		}
@@ -190,11 +194,11 @@ func TestLocalCertificateFailureKeepsInitialControlChannel(t *testing.T) {
 	s.cfg.Standalone = &config.StandaloneConfig{}
 	s.cfg.Standalone.Node.Protocol = "vless"
 	s.cfg.Cert = config.CertConfig{CertMode: "file", CertFile: filepath.Join(t.TempDir(), "missing.crt")}
-	s.source = controlplane.NewLocalControlPlane(s.cfg)
+	s.cp = controlplane.NewLocalControlPlane(s.cfg)
 	if err := s.initialSetup(context.Background()); err != nil {
 		t.Fatalf("证书错误结束了控制通道: %v", err)
 	}
-	if s.runtimeError == nil || s.kernel.IsRunning() {
+	if s.runtime.err == nil || s.runtime.kernel.IsRunning() {
 		t.Fatal("本地证书错误未进入失败状态")
 	}
 }
@@ -202,19 +206,19 @@ func TestLocalCertificateFailureKeepsInitialControlChannel(t *testing.T) {
 func TestPollNetworkFailurePreservesRunningRuntime(t *testing.T) {
 	k := &fakeKernel{running: true}
 	s := newTestService(k)
-	s.source = &certRenewalPollSource{pollErr: errors.New("测试网络错误")}
-	s.pullResults = make(chan pullResult, 1)
-	s.lastConfig = &model.NodeSpec{Protocol: "vless"}
-	previous := s.lastConfig
+	s.cp = &certRenewalPollSource{pollErr: errors.New("测试网络错误")}
+	s.sync.pullResults = make(chan pullResult, 1)
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless"}
+	previous := s.runtime.lastConfig
 	s.pullViaAPIAsync(context.Background())
 	deadline := time.Now().Add(time.Second)
-	for s.pullActive.Load() && time.Now().Before(deadline) {
+	for s.sync.pullActive.Load() && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if s.pullActive.Load() {
+	if s.sync.pullActive.Load() {
 		t.Fatal("轮询未结束")
 	}
-	if !k.running || s.runtimeError != nil || s.lastConfig != previous || len(s.pullResults) != 0 {
+	if !k.running || s.runtime.err != nil || s.runtime.lastConfig != previous || len(s.sync.pullResults) != 0 {
 		t.Fatal("未获取到新配置的网络错误不应停用已运行配置")
 	}
 }

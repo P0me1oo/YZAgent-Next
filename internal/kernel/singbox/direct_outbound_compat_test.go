@@ -21,20 +21,20 @@ func mustBuildConfig(t testing.TB, cfg config.KernelConfig, node *model.NodeSpec
 	return result
 }
 
-// 使用独立测试身份和回环地址，验证原有面板参数能启动并实际绑定出口。
-func TestSingBoxLegacyDirectOutboundRuntime(t *testing.T) {
+// 使用独立测试身份和回环地址，验证直连出站源地址绑定能启动并实际绑定出口。
+func TestSingBoxDirectOutboundSendThroughRuntime(t *testing.T) {
 	for _, tc := range []struct {
 		name, strategy, source, target string
 	}{
-		{"ipv4", "ForceIPv4", "127.0.0.2", "127.0.0.1"},
-		{"ipv6", "ForceIPv6", "::1", "::1"},
+		{"ipv4", "ipv4_only", "127.0.0.2", "127.0.0.1"},
+		{"ipv6", "ipv6_only", "::1", "::1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			node := runtimeNode(t, "shadowsocks2022-128")
 			node.CustomRoutes = []map[string]any{{"ip_cidr": []string{"127.0.0.0/8", "::1/128"}, "outbound": "direct"}}
 			node.CustomOutbounds = []model.OutboundConfig{{
 				Tag: "direct", Protocol: "direct", Settings: map[string]any{
-					"domainStrategy": tc.strategy, "send_through": tc.source,
+					"domain_strategy": tc.strategy, "send_through": tc.source,
 				},
 			}}
 			user := runtimeUser(t, 9101)

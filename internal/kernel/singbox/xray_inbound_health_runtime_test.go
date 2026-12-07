@@ -30,7 +30,7 @@ func TestXrayVLESSHealthWithSingboxSSLanding(t *testing.T) {
 	user.DeviceLimit = 1
 	entry := relayStartCore(t, "xray", node, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
 	clientUser := user
-	clientUser.UUID = relayCredential(user, 12)
+	clientUser.UUID = model.RelayCredential(user, 12)
 	connect := func(current *model.NodeSpec) net.Conn {
 		conn := runtimeDial(t, runtimeClient(t, current, clientUser), singM.ParseSocksaddr("198.51.100.10:80"))
 		t.Cleanup(func() { _ = conn.Close() })

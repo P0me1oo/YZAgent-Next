@@ -8,47 +8,14 @@ import (
 	"strings"
 )
 
-var (
-	serviceName            = "yz-agent"
-	systemdServiceName     = serviceName + ".service"
-	systemdServiceFilePath = "/etc/systemd/system/" + systemdServiceName
-	openRCServiceFilePath  = "/etc/init.d/" + serviceName
-	openRCLogPath          = "/var/log/" + serviceName + ".log"
+const (
+	serviceName             = "yz-agent"
+	systemdServiceName      = serviceName + ".service"
+	systemdServiceFilePath  = "/etc/systemd/system/" + systemdServiceName
+	openRCServiceFilePath   = "/etc/init.d/" + serviceName
+	openRCLogPath           = "/var/log/" + serviceName + ".log"
+	systemdRuntimeDirectory = "/run/systemd/system"
 )
-
-const systemdRuntimeDirectory = "/run/systemd/system"
-
-// 旧管理器升级后仍可能保留旧服务，迁移前继续管理实际存在的服务。
-func selectInstalledService() {
-	serviceName = "yz-agent"
-	for _, name := range []string{"yz-agent", "agent", "xboard-node"} {
-		if fileExists("/etc/systemd/system/"+name+".service") || fileExists("/etc/init.d/"+name) {
-			serviceName = name
-			break
-		}
-	}
-	systemdServiceName = serviceName + ".service"
-	systemdServiceFilePath = "/etc/systemd/system/" + systemdServiceName
-	openRCServiceFilePath = "/etc/init.d/" + serviceName
-	openRCLogPath = "/var/log/" + serviceName + ".log"
-}
-
-func validateInstalledServices(manager serviceManager) error {
-	count := 0
-	for _, name := range []string{"yz-agent", "agent", "xboard-node"} {
-		file := "/etc/systemd/system/" + name + ".service"
-		if manager == serviceManagerOpenRC {
-			file = "/etc/init.d/" + name
-		}
-		if fileExists(file) {
-			count++
-		}
-	}
-	if count > 1 {
-		return errors.New("multiple installation service names exist; resolve the service conflict first")
-	}
-	return nil
-}
 
 type serviceManager string
 
@@ -96,35 +63,40 @@ func serviceFilePathFor(manager serviceManager) (string, error) {
 }
 
 func serviceCommandFor(manager serviceManager, action string, useSudo bool, rest []string) (serviceCommandSpec, error) {
+	return serviceCommandForUnit(manager, serviceName, openRCLogPath, action, useSudo, rest)
+}
+
+func serviceCommandForUnit(manager serviceManager, unitBaseName, logPath, action string, useSudo bool, rest []string) (serviceCommandSpec, error) {
 	var spec serviceCommandSpec
+	unitFileName := unitBaseName + ".service"
 	switch manager {
 	case serviceManagerSystemd:
 		switch action {
 		case "status":
-			spec = serviceCommandSpec{name: "systemctl", args: append([]string{"status", systemdServiceName, "--no-pager"}, rest...)}
+			spec = serviceCommandSpec{name: "systemctl", args: append([]string{"status", unitFileName, "--no-pager"}, rest...)}
 		case "start", "stop", "restart", "enable", "disable":
-			spec = serviceCommandSpec{name: "systemctl", args: append([]string{action, systemdServiceName}, rest...)}
+			spec = serviceCommandSpec{name: "systemctl", args: append([]string{action, unitFileName}, rest...)}
 		case "logs":
 			if len(rest) == 0 {
 				rest = []string{"-f"}
 			}
-			spec = serviceCommandSpec{name: "journalctl", args: append([]string{"-u", systemdServiceName}, rest...)}
+			spec = serviceCommandSpec{name: "journalctl", args: append([]string{"-u", unitFileName}, rest...)}
 		default:
 			return serviceCommandSpec{}, fmt.Errorf("unknown service command: %s", action)
 		}
 	case serviceManagerOpenRC:
 		switch action {
 		case "status", "start", "stop", "restart":
-			spec = serviceCommandSpec{name: "rc-service", args: append([]string{serviceName, action}, rest...)}
+			spec = serviceCommandSpec{name: "rc-service", args: append([]string{unitBaseName, action}, rest...)}
 		case "enable":
-			spec = serviceCommandSpec{name: "rc-update", args: []string{"add", serviceName, "default"}}
+			spec = serviceCommandSpec{name: "rc-update", args: []string{"add", unitBaseName, "default"}}
 		case "disable":
-			spec = serviceCommandSpec{name: "rc-update", args: []string{"del", serviceName, "default"}}
+			spec = serviceCommandSpec{name: "rc-update", args: []string{"del", unitBaseName, "default"}}
 		case "logs":
 			if len(rest) == 0 {
 				rest = []string{"-f"}
 			}
-			spec = serviceCommandSpec{name: "tail", args: append(rest, openRCLogPath)}
+			spec = serviceCommandSpec{name: "tail", args: append(rest, logPath)}
 		default:
 			return serviceCommandSpec{}, fmt.Errorf("unknown service command: %s", action)
 		}
@@ -162,6 +134,12 @@ func reloadServiceManager(manager serviceManager) error {
 	return runCommand("systemctl", "daemon-reload")
 }
 
+func resetFailedService(manager serviceManager, unitBaseName string) {
+	if manager == serviceManagerSystemd {
+		_ = exec.Command("systemctl", "reset-failed", unitBaseName+".service").Run()
+	}
+}
+
 func serviceState() string {
 	manager, err := detectServiceManager()
 	if err != nil {
@@ -171,9 +149,13 @@ func serviceState() string {
 }
 
 func serviceStateFor(manager serviceManager) string {
+	return serviceStateForUnit(manager, serviceName)
+}
+
+func serviceStateForUnit(manager serviceManager, unitBaseName string) string {
 	switch manager {
 	case serviceManagerSystemd:
-		out, err := exec.Command("systemctl", "is-active", systemdServiceName).CombinedOutput()
+		out, err := exec.Command("systemctl", "is-active", unitBaseName+".service").CombinedOutput()
 		state := strings.TrimSpace(string(out))
 		if state != "" {
 			return state
@@ -183,7 +165,7 @@ func serviceStateFor(manager serviceManager) string {
 		}
 		return state
 	case serviceManagerOpenRC:
-		out, err := exec.Command("rc-service", serviceName, "status").CombinedOutput()
+		out, err := exec.Command("rc-service", unitBaseName, "status").CombinedOutput()
 		return normalizeOpenRCState(string(out), err)
 	default:
 		return "unknown"
@@ -206,6 +188,31 @@ func normalizeOpenRCState(output string, err error) string {
 	}
 }
 
+type serviceRenderSpec struct {
+	unitBaseName    string
+	serviceFilePath string
+	installRoot     string
+	configPath      string
+	credentialsPath string
+	openRCLogPath   string
+	extraSystemd    []string
+}
+
+func defaultServiceRenderSpec(manager serviceManager) (serviceRenderSpec, error) {
+	filePath, err := serviceFilePathFor(manager)
+	if err != nil {
+		return serviceRenderSpec{}, err
+	}
+	return serviceRenderSpec{
+		unitBaseName:    serviceName,
+		serviceFilePath: filePath,
+		installRoot:     defaultInstallRoot,
+		configPath:      defaultConfigPath,
+		credentialsPath: defaultCredentialsPath,
+		openRCLogPath:   openRCLogPath,
+	}, nil
+}
+
 func serviceDefinitionFor(manager serviceManager) (string, []byte, os.FileMode, error) {
 	paths, err := loadInstallPaths(defaultBinDirFile)
 	if err != nil {
@@ -215,12 +222,34 @@ func serviceDefinitionFor(manager serviceManager) (string, []byte, os.FileMode, 
 }
 
 func serviceDefinitionForPaths(manager serviceManager, paths installPaths) (string, []byte, os.FileMode, error) {
-	runArg := ""
-	if paths.installedBinary() == paths.binary() {
-		runArg = "run "
+	spec, err := defaultServiceRenderSpec(manager)
+	if err != nil {
+		return "", nil, 0, err
 	}
+	return serviceDefinitionWithSpec(manager, paths, spec)
+}
+
+func serviceDefinitionWithSpec(manager serviceManager, paths installPaths, spec serviceRenderSpec) (string, []byte, os.FileMode, error) {
 	switch manager {
 	case serviceManagerSystemd:
+		stdOut := "journal"
+		stdErr := "journal"
+		extraLines := ""
+		for _, line := range spec.extraSystemd {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" {
+				continue
+			}
+			if val, ok := strings.CutPrefix(trimmed, "StandardOutput="); ok {
+				stdOut = val
+				continue
+			}
+			if val, ok := strings.CutPrefix(trimmed, "StandardError="); ok {
+				stdErr = val
+				continue
+			}
+			extraLines += trimmed + "\n"
+		}
 		unit := fmt.Sprintf(`[Unit]
 Description=YZ-Agent
 Documentation=https://github.com/P0me1oo/YZAgent-Next
@@ -232,19 +261,19 @@ RequiresMountsFor=%s
 Type=simple
 WorkingDirectory=%s
 EnvironmentFile=-%s
-ExecStart=%s %s-c %s
+ExecStart=%s run -c %s
 Restart=always
 RestartSec=5
 TimeoutStopSec=150s
 LimitNOFILE=1048576
 NoNewPrivileges=true
-StandardOutput=journal
-StandardError=journal
-
+StandardOutput=%s
+StandardError=%s
+%s
 [Install]
 WantedBy=multi-user.target
-`, paths.binDir, defaultInstallRoot, defaultCredentialsPath, paths.installedBinary(), runArg, defaultConfigPath)
-		return systemdServiceFilePath, []byte(unit), 0o644, nil
+`, paths.binDir, spec.installRoot, spec.credentialsPath, paths.binary(), spec.configPath, stdOut, stdErr, extraLines)
+		return spec.serviceFilePath, []byte(unit), 0o644, nil
 	case serviceManagerOpenRC:
 		script := fmt.Sprintf(`#!/sbin/openrc-run
 
@@ -252,7 +281,7 @@ name="YZ-Agent"
 description="YZ-Agent node backend"
 supervisor=supervise-daemon
 command="%s"
-command_args="%s-c %s"
+command_args="run -c %s"
 directory="%s"
 pidfile="/run/%s.pid"
 output_log="%s"
@@ -291,9 +320,9 @@ start_pre() {
     fi
     checkpath -f -m 0640 -o root:root "%s"
 }
-`, paths.installedBinary(), runArg, defaultConfigPath, defaultInstallRoot, serviceName, openRCLogPath, openRCLogPath,
-			defaultCredentialsPath, defaultCredentialsPath, openRCLogPath)
-		return openRCServiceFilePath, []byte(script), 0o755, nil
+`, paths.binary(), spec.configPath, spec.installRoot, spec.unitBaseName, spec.openRCLogPath, spec.openRCLogPath,
+			spec.credentialsPath, spec.credentialsPath, spec.openRCLogPath)
+		return spec.serviceFilePath, []byte(script), 0o755, nil
 	default:
 		return "", nil, 0, fmt.Errorf("unsupported service manager: %s", manager)
 	}

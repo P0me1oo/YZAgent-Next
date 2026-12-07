@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
+	"github.com/P0me1oo/YZ-Agent/internal/tracker"
 	"github.com/xtls/xray-core/features/stats"
 )
 
@@ -53,7 +54,7 @@ func TestXrayTrafficKeepsRemovedUsersAndRetiredRelayMappings(t *testing.T) {
 
 func trafficRelayConfig(nodeID int) *model.NodeSpec {
 	return &model.NodeSpec{Protocol: "vless", Relay: &model.RelayConfig{
-		Mode:     panel.RelayModeEntry,
+		Mode:     model.RelayModeEntry,
 		Children: []model.RelayChild{{NodeID: nodeID, RouteID: 3, Tag: "relay-line"}},
 	}}
 }
@@ -98,5 +99,37 @@ func assertXrayTraffic(t *testing.T, x *Xray, userTotal int64, relayTotals map[i
 		if relay[nodeID] != want || relayUser[1][nodeID] != want {
 			t.Fatalf("逻辑节点 %d 的累计流量错误: relay=%v, user=%v", nodeID, relay[nodeID], relayUser[1][nodeID])
 		}
+	}
+}
+
+func TestXrayHistoricalLedgerRetirementKeepsNewBytesAndActiveUsers(t *testing.T) {
+	x := New(config.KernelConfig{})
+	totals := tracker.New()
+	for id := 1; id <= 1000; id++ {
+		x.cumTraffic[id] = [2]int64{100, 0}
+		totals.Process(copyTraffic(x.cumTraffic), nil, 0)
+		totals.RetireConfirmed(x.RetireTraffic)
+		if len(x.cumTraffic) != 1 {
+			t.Fatal("未确认累计被回收")
+		}
+		totals.FlushScopedTraffic()
+		totals.RetireConfirmed(x.RetireTraffic)
+		if len(x.cumTraffic) != 0 {
+			t.Fatal("历史累计未回收")
+		}
+		x.cumTraffic[id] = [2]int64{5, 0}
+		totals.Process(copyTraffic(x.cumTraffic), nil, 0)
+		direct, _ := totals.FlushScopedTraffic()
+		if got := direct[id][0]; got != 5 {
+			t.Fatalf("迟到增量=%d", got)
+		}
+		totals.RetireConfirmed(x.RetireTraffic)
+	}
+	x.cumTraffic[1], x.users = [2]int64{1, 0}, []model.UserSpec{{ID: 1}}
+	totals.Process(copyTraffic(x.cumTraffic), nil, 0)
+	totals.FlushScopedTraffic()
+	totals.RetireConfirmed(x.RetireTraffic)
+	if len(x.cumTraffic) != 1 {
+		t.Fatal("当前用户被回收")
 	}
 }

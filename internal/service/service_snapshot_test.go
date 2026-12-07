@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/P0me1oo/YZ-Agent/internal/controlplane"
-	"github.com/P0me1oo/YZ-Agent/internal/healthcheck"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/P0me1oo/YZ-Agent/internal/panel"
 )
@@ -27,24 +26,24 @@ func TestSnapshotPolicyUpdateAppliesUsers(t *testing.T) {
 			s.prepareUserState([]model.UserSpec{oldUser})
 			old := &model.NodeSpec{Protocol: "vless", ServerPort: 10001}
 			if !s.applyConfigUpdate(t.Context(), old, computeConfigHash(old)) {
-				t.Fatal(s.runtimeError)
+				t.Fatal(s.runtime.err)
 			}
-			t.Cleanup(s.cert.Stop)
+			t.Cleanup(s.runtime.cert.Stop)
 			version := panel.StateVersion{Epoch: "audit-control", Sequence: 1}
-			s.controlVersion.Accept(version)
+			s.sync.controlVersion.Accept(version)
 			next := *old
-			next.HealthCheck = &healthcheck.Config{Enabled: true, URL: "https://example.com/", Interval: 60, Generation: "health-2"}
+			next.HealthCheck = &model.HealthCheckConfig{Enabled: true, URL: "https://example.com/", Interval: 60, Generation: "health-2"}
 			version.Sequence++
 			deliver := func() {
 				s.applyPullResult(t.Context(), pullResult{
 					config: &next, configHash: computeConfigHash(&next), users: test.users,
-					userHash: computeUserHash(test.users), controlVersion: version, generation: s.controlGeneration,
+					userHash: computeUserHash(test.users), controlVersion: version, generation: s.sync.controlGeneration,
 				})
 			}
 			deliver()
 			deliver()
 			s.handleWSEvent(t.Context(), controlplane.Event{Type: controlplane.EventSyncSnapshot, Config: &next, Users: test.users, Version: version})
-			if computeUserHash(s.appliedState.Users) != computeUserHash(test.users) {
+			if computeUserHash(s.runtime.applied.Users) != computeUserHash(test.users) {
 				t.Fatal("core users differ from the desired snapshot after HTTP and WS replay")
 			}
 			if k.updateCalls != 1 || k.reloadCalls != 0 || k.startCalls != 1 {
@@ -58,26 +57,26 @@ func TestSnapshotPolicyUpdateAppliesUsers(t *testing.T) {
 func TestSnapshotPolicyUserFailureStopsOldRuntime(t *testing.T) {
 	k := &fakeKernel{}
 	s := newTestService(k)
-	t.Cleanup(s.cert.Stop)
+	t.Cleanup(s.runtime.cert.Stop)
 	s.prepareUserState([]model.UserSpec{{ID: 1, UUID: "before"}})
 	node := &model.NodeSpec{Protocol: "vless", ServerPort: 10001}
 	if !s.applyConfigUpdate(t.Context(), node, computeConfigHash(node)) {
-		t.Fatal(s.runtimeError)
+		t.Fatal(s.runtime.err)
 	}
 	next := *node
-	next.HealthCheck = &healthcheck.Config{Enabled: true, Generation: "changed"}
+	next.HealthCheck = &model.HealthCheckConfig{Enabled: true, Generation: "changed"}
 	users := []model.UserSpec{{ID: 1, UUID: "after"}}
 	k.updateErr = errors.New("fixture update failure")
 	s.applyPullResult(t.Context(), pullResult{
 		config: &next, configHash: computeConfigHash(&next), users: users,
-		userHash: computeUserHash(users), generation: s.controlGeneration,
+		userHash: computeUserHash(users), generation: s.sync.controlGeneration,
 	})
-	if k.IsRunning() || s.runtimeError == nil || len(s.appliedState.Users) != 0 {
+	if k.IsRunning() || s.runtime.err == nil || len(s.runtime.applied.Users) != 0 {
 		t.Fatal("failed credential update left old authentication running")
 	}
 	k.updateErr = nil
 	users[0].UUID = "corrected"
 	if !s.applyUserUpdate(t.Context(), users, computeUserHash(users)) || !k.IsRunning() {
-		t.Fatal("corrected identity did not recover runtime", s.runtimeError)
+		t.Fatal("corrected identity did not recover runtime", s.runtime.err)
 	}
 }

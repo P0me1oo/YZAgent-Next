@@ -19,25 +19,25 @@ import (
 func TestMachineMailboxRemovesLastUserFromKernel(t *testing.T) {
 	k := &fakeKernel{running: true}
 	s := newTestService(k)
-	s.lastConfig = &model.NodeSpec{Protocol: "vless"}
-	s.lastConfigHash = computeConfigHash(s.lastConfig)
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless"}
+	s.runtime.lastConfigHash = computeConfigHash(s.runtime.lastConfig)
 	users := []model.UserSpec{{ID: 1}}
 	s.updateUserState(users)
-	s.machineMailbox = controlplane.NewNodeMailbox()
-	s.machineMailbox.MarkReady()
+	s.sync.mailbox = controlplane.NewNodeMailbox()
+	s.sync.mailbox.MarkReady()
 	k.onUpdateUsers = func(got []model.UserSpec) {
 		if got == nil || len(got) != 0 {
 			t.Fatal("内核未收到明确的空用户集")
 		}
 	}
 	for range 2 {
-		s.machineMailbox.Apply(controlplane.Event{
-			Type: controlplane.EventSyncSnapshot, Config: s.lastConfig, Users: []model.UserSpec{},
+		s.sync.mailbox.Apply(controlplane.Event{
+			Type: controlplane.EventSyncSnapshot, Config: s.runtime.lastConfig, Users: []model.UserSpec{},
 		})
 		s.drainMachineMailbox(context.Background())
 	}
-	if len(s.lastUsers) != 0 || k.updateCalls != 1 {
-		t.Fatalf("删除最后一个用户未生效或重复应用: users=%d, updates=%d", len(s.lastUsers), k.updateCalls)
+	if len(s.runtime.lastUsers) != 0 || k.updateCalls != 1 {
+		t.Fatalf("删除最后一个用户未生效或重复应用: users=%d, updates=%d", len(s.runtime.lastUsers), k.updateCalls)
 	}
 }
 
@@ -82,7 +82,7 @@ func TestUserApplyFailureRetriesRESTSnapshot(t *testing.T) {
 			})
 			server := httptest.NewServer(mux)
 			defer server.Close()
-			cp := controlplane.NewMachinePanelControlPlane(panel.NewClient(config.PanelConfig{URL: server.URL, MachineID: 3, NodeID: 1}), nil, nil)
+			cp := controlplane.NewMachinePanelControlPlane(panel.NewClient(config.PanelConfig{URL: server.URL, MachineID: 3, NodeID: 1}), nil)
 			ctx := context.Background()
 			baseline, err := cp.Poll(ctx)
 			if err != nil {
@@ -90,9 +90,9 @@ func TestUserApplyFailureRetriesRESTSnapshot(t *testing.T) {
 			}
 			k := &fakeKernel{running: mode != "initial_start"}
 			s := newTestService(k)
-			s.source = cp
-			s.lastConfig = baseline.Config
-			s.lastConfigHash = computeConfigHash(baseline.Config)
+			s.cp = cp
+			s.runtime.lastConfig = baseline.Config
+			s.runtime.lastConfigHash = computeConfigHash(baseline.Config)
 			s.updateUserState(baseline.Users)
 			version.Store(2)
 			next, err := cp.Poll(ctx)
@@ -105,10 +105,10 @@ func TestUserApplyFailureRetriesRESTSnapshot(t *testing.T) {
 			case "snapshot_add", "snapshot_uuid", "snapshot_remove":
 				s.handleWSEvent(ctx, controlplane.Event{Type: controlplane.EventSyncSnapshot, Config: baseline.Config, Users: next.Users})
 			default:
-				s.applyPullResult(ctx, pullResult{generation: s.controlGeneration, users: next.Users, userHash: computeUserHash(next.Users)})
+				s.applyPullResult(ctx, pullResult{generation: s.sync.controlGeneration, users: next.Users, userHash: computeUserHash(next.Users)})
 			}
-			if s.lastUserHash != computeUserHash(newUsers) {
-				t.Fatalf("失败后未保留待修正用户状态: got=%q", s.lastUserHash)
+			if s.runtime.lastUserHash != computeUserHash(newUsers) {
+				t.Fatalf("失败后未保留待修正用户状态: got=%q", s.runtime.lastUserHash)
 			}
 			calls := k.startCalls + k.updateCalls
 			k.startErr, k.updateErr = nil, nil
@@ -117,7 +117,7 @@ func TestUserApplyFailureRetriesRESTSnapshot(t *testing.T) {
 				t.Fatalf("读取失败快照后的 REST 对账失败: %v", err)
 			}
 			if retry.Users != nil {
-				s.applyPullResult(ctx, pullResult{generation: s.controlGeneration, users: retry.Users, userHash: computeUserHash(retry.Users)})
+				s.applyPullResult(ctx, pullResult{generation: s.sync.controlGeneration, users: retry.Users, userHash: computeUserHash(retry.Users)})
 			}
 			if got := k.startCalls + k.updateCalls; got != calls {
 				t.Fatalf("相同失败快照被后台再次应用: before=%d after=%d", calls, got)
@@ -128,9 +128,9 @@ func TestUserApplyFailureRetriesRESTSnapshot(t *testing.T) {
 			if err != nil || corrected.Users == nil {
 				t.Fatalf("修正后的用户快照未重新获取: err=%v", err)
 			}
-			s.applyPullResult(ctx, pullResult{generation: s.controlGeneration, users: corrected.Users, userHash: computeUserHash(corrected.Users)})
-			if s.lastUserHash != computeUserHash(correctedUsers) || !k.running {
-				t.Fatalf("修正后的用户快照未恢复运行: hash=%q running=%v", s.lastUserHash, k.running)
+			s.applyPullResult(ctx, pullResult{generation: s.sync.controlGeneration, users: corrected.Users, userHash: computeUserHash(corrected.Users)})
+			if s.runtime.lastUserHash != computeUserHash(correctedUsers) || !k.running {
+				t.Fatalf("修正后的用户快照未恢复运行: hash=%q running=%v", s.runtime.lastUserHash, k.running)
 			}
 			unchanged, err := cp.Poll(ctx)
 			if err != nil || computeUserHash(unchanged.Users) != computeUserHash(correctedUsers) {

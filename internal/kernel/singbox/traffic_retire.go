@@ -23,11 +23,7 @@ func (s *SingBox) RetireTraffic(candidates model.TrafficCounters) model.TrafficC
 	if tracker != nil {
 		tracker.usersMu.Lock()
 		defer tracker.usersMu.Unlock()
-		for id, stats := range tracker.users {
-			stats.mu.RLock()
-			busy[id] = stats.connCount > 0 || stats.pendingConns > 0
-			stats.mu.RUnlock()
-		}
+		busy = tracker.sessions.BusyUsers()
 	}
 	totals := s.traffic
 	if totals == nil {
@@ -36,7 +32,7 @@ func (s *SingBox) RetireTraffic(candidates model.TrafficCounters) model.TrafficC
 	totals.mu.Lock()
 	defer totals.mu.Unlock()
 	for id, value := range candidates.Users {
-		if !keepUsers[id] && !busy[id] && retireCounter(totals.users[id], value) {
+		if !keepUsers[id] && !busy[id] && (tracker == nil || tracker.sessions.DeleteIdleUser(id)) && retireCounter(totals.users[id], value) {
 			delete(totals.users, id)
 			if tracker != nil {
 				delete(tracker.users, id)

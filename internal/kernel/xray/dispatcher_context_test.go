@@ -30,7 +30,7 @@ func TestDispatchLinkCancellationOwnedByConnection(t *testing.T) {
 			gate := gatetest.Manager(t, &gatetest.Remote{})
 			ld := newTestDispatcher()
 			ld.UpdateLimits(map[string]int{userEmail(1): 1}, nil, nil)
-			ld.deviceGate.Store(gate)
+			ld.SetDeviceGate(gate)
 			inner := &captureContextDispatcher{}
 			ld.innerDisp = inner
 			ctx := session.ContextWithInbound(t.Context(), &session.Inbound{

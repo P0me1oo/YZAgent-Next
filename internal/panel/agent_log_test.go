@@ -43,7 +43,7 @@ func TestAgentLogCrashCapabilityAndLegacyFallback(t *testing.T) {
 			}))
 			defer server.Close()
 			client := NewClient(config.PanelConfig{URL: server.URL, NodeID: 7})
-			if _, err := client.Handshake(); err != nil {
+			if _, err := client.HandshakeContext(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			if !client.AgentLogEnabled() {

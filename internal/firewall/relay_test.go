@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"github.com/P0me1oo/YZ-Agent/internal/sourcepolicy"
 )
 
@@ -99,12 +98,12 @@ func TestRelayPendingInvalidExpiredAndFailedUpdateKeepPreviousRules(t *testing.T
 	original := b.plans["landing"]
 	for _, test := range []struct {
 		name   string
-		policy *panel.RelayFirewallConfig
+		policy *model.RelayFirewallConfig
 	}{
-		{"pending", &panel.RelayFirewallConfig{Version: 1, Status: "pending"}},
-		{"expired", &panel.RelayFirewallConfig{Version: 1, Status: "ready", Sources: []string{"192.0.2.2"}, ValidUntil: time.Now().Add(-time.Second).Unix()}},
-		{"prefix rejected", &panel.RelayFirewallConfig{Version: 1, Status: "ready", Sources: []string{"192.0.2.0/24"}, ValidUntil: time.Now().Add(time.Minute).Unix()}},
-		{"unknown protocol version", &panel.RelayFirewallConfig{Version: 99, Status: "ready"}},
+		{"pending", &model.RelayFirewallConfig{Version: 1, Status: "pending"}},
+		{"expired", &model.RelayFirewallConfig{Version: 1, Status: "ready", Sources: []string{"192.0.2.2"}, ValidUntil: time.Now().Add(-time.Second).Unix()}},
+		{"prefix rejected", &model.RelayFirewallConfig{Version: 1, Status: "ready", Sources: []string{"192.0.2.0/24"}, ValidUntil: time.Now().Add(time.Minute).Unix()}},
+		{"unknown protocol version", &model.RelayFirewallConfig{Version: 99, Status: "ready"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			node.Relay.Firewall = test.policy

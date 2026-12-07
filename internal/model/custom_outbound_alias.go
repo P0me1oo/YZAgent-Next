@@ -30,5 +30,4 @@ func OutboundNeedsSettings(protocol string) bool {
 }
 
 // SendThroughKeys 是 settings 里会被提升到出站顶层的源地址字段。
-// xray 的 sendThrough 是 outbound 级字段，无法放在 settings 内。
-var SendThroughKeys = []string{"send_through", "sendThrough"}
+var SendThroughKeys = []string{"send_through"}

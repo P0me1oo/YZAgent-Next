@@ -8,7 +8,7 @@ import (
 
 // 核心生命周期故障独立于普通连接错误；未恢复的同次故障只登记一次。
 func (s *Service) reportXrayCrash(operation string, err error) {
-	if s.cfg == nil || s.kernel.Name() != "xray" || s.xrayCrashReported {
+	if s.cfg == nil || s.runtime.kernel.Name() != "xray" || s.runtime.xrayCrashReported {
 		return
 	}
 	switch operation {
@@ -16,7 +16,7 @@ func (s *Service) reportXrayCrash(operation string, err error) {
 	default:
 		return
 	}
-	s.xrayCrashReported = true
+	s.runtime.xrayCrashReported = true
 	nlog.Publish(s.cfg.LogScope(), nlog.Event{
 		NodeID: s.cfg.Panel.NodeID, Source: "xray", Level: "error", Event: "xray.crash",
 		Message: fmt.Sprintf("%s，内核已停止：%v", operation, err),

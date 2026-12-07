@@ -165,31 +165,6 @@ func TestSingBoxFailedRebuildLeavesKernelStoppedAndRecoverable(t *testing.T) {
 	runtimeExchange(t, runtimeDial(t, runtimeClient(t, node, user), echo))
 }
 
-func TestSingBoxRestartPreservesGlobalDeviceLimits(t *testing.T) {
-	node := runtimeNode(t, "socks")
-	user := runtimeUser(t, 610)
-	s := New(config.KernelConfig{Type: "singbox", LogLevel: "fatal", ConfigDir: t.TempDir()})
-	t.Cleanup(s.Stop)
-	s.SetDeviceLimitFunc(func(string) (int, bool) { return 1, true })
-	if err := s.Start(t.Context(), node, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
-		t.Fatal(err)
-	}
-	s.UpdateGlobalDevices(map[int][]string{user.ID: {"8.8.8.8"}})
-	if err := s.Start(t.Context(), node, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
-		t.Fatal(err)
-	}
-	echo := runtimeEcho(t)
-	if !s.connTracker.checkDeviceGate(s.connTracker.users[user.ID], user.ID, "1.1.1.1", 1) {
-		t.Fatal("重启后应继续拒绝新的公网来源")
-	}
-	// 本地联调客户端从回环进入，不应被公网设备名额拒绝。
-	runtimeExchange(t, runtimeDial(t, runtimeClient(t, node, user), echo))
-	s.ClearGlobalDevices()
-	if s.connTracker.checkDeviceGate(s.connTracker.users[user.ID], user.ID, "1.1.1.1", 1) {
-		t.Fatal("清除全局快照后应允许新的公网来源")
-	}
-}
-
 func TestXrayFailedRestartStopsKernelAndClosesPreviousListener(t *testing.T) {
 	node := runtimeNode(t, "vless")
 	allowXrayLoopback(node)
@@ -221,7 +196,7 @@ func TestKernelTrafficSurvivesRestart(t *testing.T) {
 			t.Run(kernelType+"/"+restart, func(t *testing.T) {
 				node := runtimeNode(t, "vless")
 				cfg := config.KernelConfig{Type: kernelType, LogLevel: "none", ConfigDir: t.TempDir()}
-				var k kernel.Kernel
+				var k kernel.ProxyKernel
 				if kernelType == "xray" {
 					allowXrayLoopback(node)
 					k = xrayKernel.New(cfg)
@@ -270,7 +245,8 @@ func TestKernelTrafficSurvivesRestart(t *testing.T) {
 					traffic, ips, count, _ = k.GetUserTraffic(context.Background())
 					accounting.Process(traffic, ips, count)
 				}
-				if got := accounting.FlushTraffic()[user.ID]; got != [2]int64{3 * unit, 3 * unit} {
+				direct, _ := accounting.FlushScopedTraffic()
+				if got := direct[user.ID]; got != [2]int64{3 * unit, 3 * unit} {
 					t.Fatalf("跨重启结算流量不正确: %v", got)
 				}
 				k.Stop()
@@ -333,7 +309,7 @@ func assertListenerClosed(t *testing.T, node *model.NodeSpec) {
 	}
 }
 
-func waitKernelTraffic(t *testing.T, k kernel.Kernel, userID int, want [2]int64) {
+func waitKernelTraffic(t *testing.T, k kernel.ProxyKernel, userID int, want [2]int64) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {

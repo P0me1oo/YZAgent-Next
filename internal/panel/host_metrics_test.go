@@ -35,9 +35,9 @@ func TestMachineHostMetricsNegotiationAndAcknowledgement(t *testing.T) {
 		case 2:
 			w.WriteHeader(http.StatusServiceUnavailable)
 		case 1, 3, 4:
-			_, _ = io.WriteString(w, `{"host_metrics_version":1,"host_monitoring":false,"command":{"id":"control","action":"restart"}}`)
+			_, _ = io.WriteString(w, `{"host_metrics_version":1,"command":{"id":"control","action":"restart"}}`)
 		default:
-			_, _ = io.WriteString(w, `{"host_monitoring":false}`)
+			_, _ = io.WriteString(w, `{}`)
 		}
 	}))
 	defer server.Close()
@@ -45,7 +45,8 @@ func TestMachineHostMetricsNegotiationAndAcknowledgement(t *testing.T) {
 	operation := &MachineOperation{ID: "heartbeat", Action: "upgrade", Status: "succeeded"}
 	// Negotiate, lose a response, retry, reuse the cached sample, roll back the panel.
 	for i := 1; i <= 6; i++ {
-		command, _, err := client.ExchangeMachineControlContext(context.Background(), "v2.53.0", "boot", true, operation, nil)
+		manageableCaps := ManagementCapabilities{Restart: ManagementCapability{Supported: true}, Upgrade: ManagementCapability{Supported: true}}
+		command, _, err := client.ExchangeMachineControlCapabilities(context.Background(), "v2.53.0", "boot", manageableCaps, operation, nil)
 		if (i == 2) != (err != nil) {
 			t.Fatalf("heartbeat %d error %v", i, err)
 		}

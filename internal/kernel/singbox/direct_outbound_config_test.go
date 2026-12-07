@@ -15,20 +15,15 @@ import (
 	singJSON "github.com/sagernet/sing/common/json"
 )
 
-func TestLegacyDirectOptionsAcceptedBySingBox(t *testing.T) {
+func TestDirectSendThroughAcceptedBySingBox(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		settings map[string]any
 	}{
-		{"ipv4", M{"domainStrategy": "ForceIPv4", "send_through": "192.0.2.10"}},
-		{"ipv6", M{"domainStrategy": "ForceIPv6", "send_through": "2001:db8::10"}},
-		{"camel_case_binding", M{"domainStrategy": "ForceIPv4", "sendThrough": "192.0.2.10"}},
-		{"equal_binding_aliases", M{"send_through": "192.0.2.10", "sendThrough": "::ffff:192.0.2.10"}},
-		{"matching_native_options", M{"domainStrategy": "ForceIPv4", "domain_strategy": "ipv4_only", "send_through": "192.0.2.10", "inet4_bind_address": "192.0.2.10"}},
-		{"resolver_selection", M{"domainStrategy": "ForceIPv6", "domain_resolver": M{"server": "test-dns", "strategy": "ipv6_only"}}},
-		{"default_strategy", M{"domainStrategy": "AsIs"}},
-		{"source_with_default_strategy", M{"domainStrategy": "AsIs", "send_through": "192.0.2.10"}},
-		{"case_insensitive_strategy", M{"domainStrategy": "forceipv4"}},
+		{"ipv4", M{"send_through": "192.0.2.10"}},
+		{"ipv6", M{"send_through": "2001:db8::10"}},
+		{"matching_native_options", M{"domain_strategy": "ipv4_only", "send_through": "192.0.2.10", "inet4_bind_address": "192.0.2.10"}},
+		{"resolver_selection", M{"send_through": "2001:db8::10", "domain_resolver": M{"server": "test-dns", "strategy": "ipv6_only"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before, err := json.Marshal(tc.settings)
@@ -55,20 +50,17 @@ func TestLegacyDirectOptionsAcceptedBySingBox(t *testing.T) {
 			}
 			after, err := json.Marshal(tc.settings)
 			if err != nil || string(after) != string(before) {
-				t.Fatal("转换修改了面板原始配置，影响后续切回 Xray")
+				t.Fatal("转换修改了面板原始配置")
 			}
 		})
 	}
 }
 
-func TestLegacyDirectOptionsRejectConflicts(t *testing.T) {
+func TestDirectSendThroughRejectsConflicts(t *testing.T) {
 	for _, tc := range []struct {
 		name, field string
 		settings    map[string]any
 	}{
-		{"strategy_type", "domainStrategy", M{"domainStrategy": 4}},
-		{"unknown_strategy", "domainStrategy", M{"domainStrategy": "invalid"}},
-		{"different_fallback_semantics", "domainStrategy", M{"domainStrategy": "UseIPv6v4"}},
 		{"source_type", "send_through", M{"send_through": 123}},
 		{"source_empty", "send_through", M{"send_through": ""}},
 		{"source_hostname", "send_through", M{"send_through": "example.test"}},
@@ -77,12 +69,10 @@ func TestLegacyDirectOptionsRejectConflicts(t *testing.T) {
 		{"source_mapped_unspecified", "send_through", M{"send_through": "::ffff:0.0.0.0"}},
 		{"source_multicast", "send_through", M{"send_through": "ff02::1"}},
 		{"source_scoped", "send_through", M{"send_through": "fe80::1%eth0"}},
-		{"source_alias_conflict", "sendThrough", M{"send_through": "192.0.2.10", "sendThrough": "192.0.2.11"}},
 		{"source_native_conflict", "inet4_bind_address", M{"send_through": "192.0.2.10", "inet4_bind_address": "192.0.2.11"}},
 		{"dual_source_conflict", "inet6_bind_address", M{"send_through": "192.0.2.10", "inet6_bind_address": "2001:db8::10"}},
-		{"force_source_conflict", "domainStrategy", M{"domainStrategy": "ForceIPv4", "send_through": "2001:db8::10"}},
-		{"native_strategy_conflict", "domain_strategy", M{"domainStrategy": "ForceIPv6", "domain_strategy": "ipv4_only"}},
-		{"resolver_strategy_conflict", "domain_resolver.strategy", M{"domainStrategy": "ForceIPv6", "domain_resolver": M{"server": "test-dns", "strategy": "ipv4_only"}}},
+		{"native_strategy_conflict", "domain_strategy", M{"send_through": "2001:db8::10", "domain_strategy": "ipv4_only"}},
+		{"resolver_strategy_conflict", "domain_resolver.strategy", M{"send_through": "2001:db8::10", "domain_resolver": M{"server": "test-dns", "strategy": "ipv4_only"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			node := &model.NodeSpec{Protocol: "shadowsocks", Cipher: "aes-128-gcm", CustomOutbounds: []model.OutboundConfig{{

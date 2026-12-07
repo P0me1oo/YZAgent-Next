@@ -10,7 +10,6 @@ type TelemetryDemand struct {
 	UserUsageVersion  int   `json:"user_usage_version,omitempty"`
 	UserUsageIDs      []int `json:"user_usage_ids,omitempty"`
 	DetailInterval    int   `json:"detail_interval"`
-	UserSpeeds        bool  `json:"user_speeds"`
 	OmitDeviceDetails bool  `json:"omit_device_details,omitempty"`
 	LeaseSeconds      int   `json:"lease_seconds"`
 }
@@ -21,13 +20,13 @@ type telemetryLease struct {
 }
 
 // TelemetryNeeds 只决定展示采样，不能跳过设备、连接统计或可靠流量上报。
-func (c *Client) TelemetryNeeds() (details, speeds bool) {
+func (c *Client) TelemetryNeeds() bool {
 	lease := c.realtime.telemetry.Load()
 	if lease == nil || !time.Now().Before(lease.until) {
-		return true, true
+		return true
 	}
 	last := c.realtime.lastDetail.Load()
-	return lease.demand.DetailInterval == 1 || last == 0 || time.Since(time.Unix(0, last)) >= time.Duration(lease.demand.DetailInterval)*time.Second, lease.demand.UserSpeeds
+	return lease.demand.DetailInterval == 1 || last == 0 || time.Since(time.Unix(0, last)) >= time.Duration(lease.demand.DetailInterval)*time.Second
 }
 
 // OmitDeviceDetails applies only to the current lease's state snapshots. The
@@ -38,7 +37,7 @@ func (c *Client) OmitDeviceDetails() bool {
 }
 
 func (c *Client) acceptTelemetry(demand *TelemetryDemand, state StatePayload) {
-	if state.Status != nil || state.Metrics != nil {
+	if state.Metrics != nil {
 		c.realtime.lastDetail.Store(time.Now().UnixNano())
 	}
 	if demand == nil || (demand.DetailInterval != 1 && demand.DetailInterval != 60) || demand.LeaseSeconds < 5 || demand.LeaseSeconds > 60 {
@@ -46,8 +45,7 @@ func (c *Client) acceptTelemetry(demand *TelemetryDemand, state StatePayload) {
 		return
 	}
 	next := *demand
-	// Older panels omit the version. Malformed selections cannot enable data collection.
-	if next.UserUsageVersion == 1 && next.OmitDeviceDetails && !next.UserSpeeds && len(next.UserUsageIDs) <= 64 {
+	if next.UserUsageVersion == 1 && next.OmitDeviceDetails && len(next.UserUsageIDs) <= 64 {
 		next.UserUsageIDs = slices.Clone(next.UserUsageIDs)
 		slices.Sort(next.UserUsageIDs)
 		next.UserUsageIDs = slices.Compact(next.UserUsageIDs)

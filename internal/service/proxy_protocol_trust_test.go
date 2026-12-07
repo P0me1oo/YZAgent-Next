@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/P0me1oo/YZ-Agent/internal/balancer"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
-// 新旧配置均按布尔开关接收。
-func TestProxyProtocolBooleanSwitchControlsTrustedHeaders(t *testing.T) {
+func TestProxyProtocolRequiresExplicitTrustedProxyPrefixes(t *testing.T) {
 	trust := &internet.ProxyProtocolTrust{}
 	ctx := internet.ContextWithProxyProtocolTrust(context.Background(), trust)
 	listener, err := internet.ListenSystem(ctx, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}, &internet.SocketConfig{AcceptProxyProtocol: true})
@@ -45,19 +45,57 @@ func TestProxyProtocolBooleanSwitchControlsTrustedHeaders(t *testing.T) {
 		return remote
 	}
 
-	for _, node := range []*model.NodeSpec{
-		{AcceptProxyProtocol: new(true)},
-		{AcceptProxyProtocol: new(false), NetworkSettings: map[string]any{"acceptProxyProtocol": true}},
-		{},
-		{NetworkSettings: map[string]any{"acceptProxyProtocol": true}},
+	for _, tc := range []struct {
+		name string
+		node *model.NodeSpec
+		want string
+	}{
+		{
+			name: "explicit_trusted_proxy_ips",
+			node: &model.NodeSpec{
+				AcceptProxyProtocol: new(true),
+				AccessPolicyVersion: 1,
+				TrustedProxyIPs:     []string{"127.0.0.1/32"},
+			},
+			want: "203.0.113.9",
+		},
+		{
+			name: "missing_trusted_proxy_ips_rejects_header",
+			node: &model.NodeSpec{AcceptProxyProtocol: new(true)},
+			want: "127.0.0.1",
+		},
+		{
+			name: "disabled_switch_rejects_header",
+			node: &model.NodeSpec{
+				AcceptProxyProtocol: new(false),
+				AccessPolicyVersion: 1,
+				TrustedProxyIPs:     []string{"127.0.0.1/32"},
+			},
+			want: "127.0.0.1",
+		},
+		{
+			name: "legacy_network_settings_ignored",
+			node: &model.NodeSpec{
+				AccessPolicyVersion: 1,
+				TrustedProxyIPs:     []string{"127.0.0.1/32"},
+				NetworkSettings:     map[string]any{"acceptProxyProtocol": true},
+			},
+			want: "127.0.0.1",
+		},
+		{
+			name: "balancer_receiver_loopback_trusted",
+			node: &model.NodeSpec{
+				AcceptProxyProtocol: new(true),
+				BalancerReceiver:    &balancer.ReceiverConfig{TrustedAddresses: []string{"127.0.0.1"}},
+			},
+			want: "203.0.113.9",
+		},
 	} {
-		trust.Set(kernel.ProxyProtocolPrefixes(node.ProxyProtocolSetting()))
-		want := "127.0.0.1"
-		if node.GetProxyProtocol() {
-			want = "203.0.113.9"
-		}
-		if got := remoteSeen(); got != want {
-			t.Fatalf("开关与接收行为不一致: got=%s want=%s", got, want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			trust.Set(kernel.ProxyProtocolPrefixesForNode(tc.node))
+			if got := remoteSeen(); got != tc.want {
+				t.Fatalf("代理协议来源识别结果错误: got=%s want=%s", got, tc.want)
+			}
+		})
 	}
 }

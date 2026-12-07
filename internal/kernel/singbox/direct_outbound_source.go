@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"time"
 
+	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
@@ -23,14 +25,64 @@ import (
 	"github.com/sagernet/sing/service"
 )
 
-// 每个实例独立注册，只有旧式单地址绑定需要额外约束；原生双栈出站保持上游行为。
+func parseDirectSendThrough(settings map[string]any) (netip.Addr, error) {
+	raw, exists := settings["send_through"]
+	if !exists {
+		return netip.Addr{}, nil
+	}
+	value, ok := raw.(string)
+	address, err := netip.ParseAddr(strings.TrimSpace(value))
+	address = address.Unmap()
+	if !ok || err != nil || address.IsUnspecified() || address.IsMulticast() || address.Zone() != "" {
+		return netip.Addr{}, fmt.Errorf("settings.send_through must be a concrete IPv4 or IPv6 source address")
+	}
+	return address, nil
+}
+
+func applyDirectSendThrough(m M) error {
+	source, err := parseDirectSendThrough(m)
+	if err != nil {
+		return err
+	}
+	if !source.IsValid() {
+		return nil
+	}
+	bindField, familyStrategy, otherBind := "inet6_bind_address", "ipv6_only", "inet4_bind_address"
+	if source.Is4() {
+		bindField, familyStrategy, otherBind = "inet4_bind_address", "ipv4_only", "inet6_bind_address"
+	}
+	if value, exists := m[otherBind]; exists && value != nil {
+		return fmt.Errorf("settings.send_through conflicts with settings.%s", otherBind)
+	}
+	if value, exists := m[bindField]; exists && value != nil {
+		text, ok := value.(string)
+		address, parseErr := netip.ParseAddr(strings.TrimSpace(text))
+		if !ok || parseErr != nil || address.Unmap() != source {
+			return fmt.Errorf("settings.send_through conflicts with settings.%s", bindField)
+		}
+	}
+	if native, exists := m["domain_strategy"]; exists && native != nil && native != familyStrategy {
+		return fmt.Errorf("settings.send_through conflicts with settings.domain_strategy")
+	}
+	if resolver, ok := m["domain_resolver"].(map[string]any); ok {
+		if native, exists := resolver["strategy"]; exists && native != nil && native != "" && native != "as_is" && native != familyStrategy {
+			return fmt.Errorf("settings.send_through conflicts with settings.domain_resolver.strategy")
+		}
+	}
+	m[bindField] = source.String()
+	m["domain_strategy"] = familyStrategy
+	delete(m, "send_through")
+	return nil
+}
+
+// 每个实例独立注册，单地址绑定与公网目标防护走包装出站；其余原生出站保持上游行为。
 func directOutboundContext(ctx context.Context, custom []model.OutboundConfig, protected ...map[string]bool) (context.Context, error) {
 	bindings := make(map[string]netip.Addr)
 	for i, entry := range custom {
 		if !model.IsDirectOutbound(entry.Protocol) {
 			continue
 		}
-		source, err := legacyDirectSource(entry.Settings)
+		source, err := parseDirectSendThrough(entry.Settings)
 		if err != nil {
 			return nil, fmt.Errorf("custom_outbounds[%d]: %w", i, err)
 		}
@@ -38,7 +90,7 @@ func directOutboundContext(ctx context.Context, custom []model.OutboundConfig, p
 			bindings[entry.Tag] = source
 		}
 	}
-	registry := include.OutboundRegistry()
+	registry := newOutboundRegistry()
 	registerDNSAccounting(registry)
 	var guarded map[string]bool
 	if len(protected) != 0 {
@@ -59,7 +111,7 @@ func directOutboundContext(ctx context.Context, custom []model.OutboundConfig, p
 					dns: service.FromContext[adapter.DNSRouter](ctx), resolver: options.DomainResolver}, nil
 			})
 	}
-	return box.Context(ctx, include.InboundRegistry(), registry, include.EndpointRegistry(),
+	return box.Context(ctx, newInboundRegistry(), registry, include.EndpointRegistry(),
 		include.DNSTransportRegistry(), include.ServiceRegistry(), include.CertificateProviderRegistry()), nil
 }
 
@@ -77,7 +129,7 @@ func (s *sourceBoundDirect) checkDestination(destination singM.Socksaddr) error 
 	if destination.Addr.IsValid() && s.source.IsValid() && destination.Addr.Unmap().Is4() != s.source.Is4() {
 		return fmt.Errorf("destination address family is incompatible with send_through")
 	}
-	if destination.Addr.IsValid() && s.guarded && !publicDirectAddress(destination.Addr) {
+	if destination.Addr.IsValid() && s.guarded && !kernel.IsPublicDestination(destination.Addr) {
 		return fmt.Errorf("直连目标不在公网地址范围")
 	}
 	return nil
@@ -103,27 +155,6 @@ func (s *sourceBoundDirect) filterAddresses(destination singM.Socksaddr, address
 		return nil, fmt.Errorf("resolved addresses are incompatible with send_through")
 	}
 	return filtered, nil
-}
-
-var directPrivatePrefixes = func() []netip.Prefix {
-	prefixes := make([]netip.Prefix, 0, len(privateDestinationCIDRs))
-	for _, value := range privateDestinationCIDRs {
-		prefixes = append(prefixes, netip.MustParsePrefix(value))
-	}
-	return prefixes
-}()
-
-func publicDirectAddress(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	if !addr.IsGlobalUnicast() {
-		return false
-	}
-	for _, prefix := range directPrivatePrefixes {
-		if prefix.Contains(addr) {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *sourceBoundDirect) resolvePublic(ctx context.Context, destination singM.Socksaddr) ([]netip.Addr, error) {

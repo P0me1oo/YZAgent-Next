@@ -19,7 +19,7 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/sagernet/quic-go"
+	"github.com/apernet/quic-go"
 	"github.com/sagernet/sing-box/adapter"
 	boxTLS "github.com/sagernet/sing-box/common/tls"
 	"github.com/sagernet/sing-quic/hysteria2"
@@ -43,8 +43,8 @@ func TestHysteria2ECHRelayRuntime(t *testing.T) {
 						Password: base64.StdEncoding.EncodeToString(ssKey)}
 					vless := runtimeNode(t, "vless")
 					vless.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless",
-						Proxy: &model.RelayProxyConfig{ID: relayCredential(runtimeUser(t, 813), 0)}}
-					landings := []kernel.Kernel{
+						Proxy: &model.RelayProxyConfig{ID: model.RelayCredential(runtimeUser(t, 813), 0)}}
+					landings := []kernel.ProxyKernel{
 						relayStartCore(t, landingKind, ss, nil, kernel.TLSCert{}, relayMarkerEcho(t, "ss")),
 						relayStartCore(t, landingKind, vless, nil, kernel.TLSCert{}, relayMarkerEcho(t, "vless")),
 					}
@@ -65,7 +65,7 @@ func TestHysteria2ECHRelayRuntime(t *testing.T) {
 					wrongConfig, _ := relayECHKeys(t)
 					relayECHHandshake(t, node, cert, wrongConfig, false)
 					client := func(user model.UserSpec, route int) adapter.Outbound {
-						user.UUID = relayCredential(user, route)
+						user.UUID = model.RelayCredential(user, route)
 						return runtimeClientWithTLS(t, node, user, map[string]any{
 							"enabled": true, "server_name": "localhost", "certificate": []string{string(cert.CertPEM)},
 							"ech": map[string]any{"enabled": true, "config": []string{configPEM}},
@@ -99,13 +99,13 @@ func TestHysteria2ECHRelayRuntime(t *testing.T) {
 							id, nodeID int
 							marker     string
 						}{{12, 7, "ss"}, {13, 9, "vless"}} {
-							relayMihomoProbe(t, binary, node, cert, configPEM, relayCredential(first, route.id), func(out adapter.Outbound) {
+							relayMihomoProbe(t, binary, node, cert, configPEM, model.RelayCredential(first, route.id), func(out adapter.Outbound) {
 								for _, network := range []string{"tcp", "udp"} {
 									transfer(out, first, route.nodeID, route.marker, network)
 								}
 							})
 						}
-						relayMihomoProbe(t, binary, node, cert, wrongConfig, relayCredential(first, 12), func(out adapter.Outbound) {
+						relayMihomoProbe(t, binary, node, cert, wrongConfig, model.RelayCredential(first, 12), func(out adapter.Outbound) {
 							relayMarkerReject(t, out, "tcp")
 						})
 					}
@@ -235,7 +235,7 @@ func relayECHHandshake(t *testing.T, node *model.NodeSpec, cert kernel.TLSCert, 
 	}
 }
 
-func relayECHTraffic(t *testing.T, entry kernel.Kernel, want map[int][2]int64, wantLines map[int]map[int][2]int64) {
+func relayECHTraffic(t *testing.T, entry kernel.ProxyKernel, want map[int][2]int64, wantLines map[int]map[int][2]int64) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -251,7 +251,7 @@ func relayECHTraffic(t *testing.T, entry kernel.Kernel, want map[int][2]int64, w
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	lines, err := entry.(kernel.RelayUserTrafficReader).GetRelayUserTraffic(context.Background())
+	lines, err := entry.(kernel.RelayTelemetry).GetRelayUserTraffic(context.Background())
 	if err != nil || !reflect.DeepEqual(lines, wantLines) {
 		t.Fatalf("ECH 中转用户线路计数不匹配: got=%v, want=%v, err=%v", lines, wantLines, err)
 	}
@@ -262,7 +262,7 @@ func relayECHTraffic(t *testing.T, entry kernel.Kernel, want map[int][2]int64, w
 			wantTotals[id] = [2]int64{previous[0] + count[0], previous[1] + count[1]}
 		}
 	}
-	totals, err := entry.(kernel.RelayTrafficReader).GetRelayTraffic(context.Background())
+	totals, err := entry.(kernel.RelayTelemetry).GetRelayTraffic(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

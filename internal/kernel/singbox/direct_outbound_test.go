@@ -1,11 +1,11 @@
 package singbox
 
 import (
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"testing"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 )
 
 // 面板允许用 xray 的原生名，sing-box 侧要翻译回 direct/block。
@@ -22,11 +22,11 @@ func TestCustomOutbound_DirectAndBlockAliases(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.given, func(t *testing.T) {
-			nc := &panel.NodeConfig{
+			nc := &model.NodeSpec{
 				Protocol:   "shadowsocks",
 				ServerPort: 1234,
 				Cipher:     "aes-128-gcm",
-				CustomOutbounds: []panel.OutboundConfig{{
+				CustomOutbounds: []model.OutboundConfig{{
 					Tag:      "custom-out",
 					Protocol: tc.given,
 				}},
@@ -53,11 +53,11 @@ func TestCustomOutbound_DirectAndBlockAliases(t *testing.T) {
 
 // sing-box 用 inet4/inet6_bind_address 绑定源地址，settings 应当原样透传。
 func TestCustomOutbound_BindAddressPassthrough(t *testing.T) {
-	nc := &panel.NodeConfig{
+	nc := &model.NodeSpec{
 		Protocol:   "shadowsocks",
 		ServerPort: 1234,
 		Cipher:     "aes-128-gcm",
-		CustomOutbounds: []panel.OutboundConfig{{
+		CustomOutbounds: []model.OutboundConfig{{
 			Tag:      "direct",
 			Protocol: "direct",
 			Settings: map[string]any{

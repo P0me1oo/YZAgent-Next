@@ -26,22 +26,22 @@ func TestAutoFirewallSwitchWithdrawsBeforeListenAndRetainsCorePolicy(t *testing.
 	k := &fakeKernel{}
 	s := newTestService(k)
 	pk := &firewallPolicyKernel{fakeKernel: k}
-	s.kernel = pk
+	s.runtime.kernel = pk
 	fw := &lifecycleFirewall{kernel: k}
 	s.SetFirewallController(fw)
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 43222,
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 43222,
 		SourcePolicy: &sourcepolicy.Policy{Mode: "whitelist", AllowIPs: []string{"198.51.100.7"}}}
-	s.lastUsers = []model.UserSpec{{ID: 1}}
-	if !s.startKernel(ctx, s.lastConfig, s.lastUsers) {
+	s.runtime.lastUsers = []model.UserSpec{{ID: 1}}
+	if !s.startKernel(ctx, s.runtime.lastConfig, s.runtime.lastUsers) {
 		t.Fatal("自动管理未能启动")
 	}
 	beforeApplies, beforePrepares := len(fw.ports), len(fw.runningAtPrepare)
-	off := *s.lastConfig
+	off := *s.runtime.lastConfig
 	off.AutoFirewall = new(false)
 	if !s.applyConfigUpdate(ctx, &off, computeConfigHash(&off)) || !k.running || fw.releases == 0 {
 		t.Fatal("关闭开关后未撤回规则并恢复监听")
 	}
-	if len(fw.ports) != beforeApplies || len(fw.runningAtPrepare) != beforePrepares || s.lastConfig.SourcePolicy == nil {
+	if len(fw.ports) != beforeApplies || len(fw.runningAtPrepare) != beforePrepares || s.runtime.lastConfig.SourcePolicy == nil {
 		t.Fatal("关闭后仍调用系统防火墙，或丢失核心来源策略")
 	}
 	if pk.prepared.ManagesFirewall() || !pk.prepared.SourcePolicyReady || len(pk.prepared.SourceBlockCIDRs) == 0 {
@@ -61,7 +61,7 @@ func TestAutoFirewallManualModeDoesNotRequireSystemController(t *testing.T) {
 	k := &fakeKernel{}
 	s := newTestService(k)
 	pk := &firewallPolicyKernel{fakeKernel: k}
-	s.kernel, s.firewall = pk, nil
+	s.runtime.kernel, s.firewall.controller = pk, nil
 	node := &model.NodeSpec{Protocol: "vless", ServerPort: 43222, AutoFirewall: new(false),
 		SourcePolicy: &sourcepolicy.Policy{Mode: "whitelist", AllowIPs: []string{"198.51.100.7"}}}
 	if !s.startKernel(context.Background(), node, []model.UserSpec{{ID: 1}}) || !k.running || !pk.prepared.SourcePolicyReady {
@@ -75,21 +75,21 @@ func TestAutoFirewallWithdrawalFailureCannotPretendToBeManual(t *testing.T) {
 	s := newTestService(k)
 	fw := &lifecycleFirewall{kernel: k}
 	s.SetFirewallController(fw)
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 43222}
-	s.lastUsers = []model.UserSpec{{ID: 1}}
-	if !s.startKernel(ctx, s.lastConfig, s.lastUsers) {
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 43222}
+	s.runtime.lastUsers = []model.UserSpec{{ID: 1}}
+	if !s.startKernel(ctx, s.runtime.lastConfig, s.runtime.lastUsers) {
 		t.Fatal("初始接管失败")
 	}
-	off := *s.lastConfig
+	off := *s.runtime.lastConfig
 	off.AutoFirewall = new(false)
 	fw.releaseErr = errors.New("遗留规则尚未完成撤回")
-	if s.applyConfigUpdate(ctx, &off, computeConfigHash(&off)) || k.running || s.runtimeError == nil {
+	if s.applyConfigUpdate(ctx, &off, computeConfigHash(&off)) || k.running || s.runtime.err == nil {
 		t.Fatal("撤回失败时仍报告手动模式并启动了监听")
 	}
 	fw.releaseErr = nil
-	s.lastFirewallRetry = time.Now().Add(-31 * time.Second)
+	s.firewall.lastRetry = time.Now().Add(-31 * time.Second)
 	s.retrySourceFirewall(ctx)
-	if !k.running || s.runtimeError != nil || len(fw.ports) != 1 {
+	if !k.running || s.runtime.err != nil || len(fw.ports) != 1 {
 		t.Fatal("撤回成功后未恢复手动模式，或重新接管了端口")
 	}
 }

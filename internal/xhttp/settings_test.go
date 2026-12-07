@@ -10,7 +10,7 @@ import (
 
 func TestRealityDownloadDefaults(t *testing.T) {
 	key := make([]byte, 32)
-	rand.Read(key)
+	_, _ = rand.Read(key)
 	settings := map[string]any{"downloadSettings": map[string]any{"address": "example.com", "port": "443", "network": "xhttp", "security": "reality", "realitySettings": map[string]any{"publicKey": base64.RawURLEncoding.EncodeToString(key)}}}
 	if err := Validate(settings); err != nil {
 		t.Fatal(err)
@@ -21,9 +21,9 @@ func TestRealityDownloadDefaults(t *testing.T) {
 	}
 }
 
-func TestNormalizeLegacyAndPHPObjects(t *testing.T) {
+func TestNormalizeExtraSettingsWithoutMutatingInput(t *testing.T) {
 	var input map[string]any
-	json.Unmarshal([]byte(`{"path":"/outer","sessionIDKey":"ignored","extra":{"sessionPlacement":"query","sessionKey":"sid","headers":[],"xmux":{"cMaxLifetimeMs":"1000-3000"},"downloadSettings":{"address":"example.com","port":443,"network":"splithttp","splithttpSettings":{"headers":[]},"tlsSettings":[]}}}`), &input)
+	_ = json.Unmarshal([]byte(`{"path":"/outer","sessionIDKey":"ignored","extra":{"sessionPlacement":"query","sessionKey":"sid","headers":{},"xmux":{"cMaxLifetimeMs":"1000-3000"},"downloadSettings":{"address":"example.com","port":443,"network":"xhttp","xhttpSettings":{"headers":{}},"tlsSettings":{}}}}`), &input)
 	before, _ := json.Marshal(input)
 	got, err := Normalize(input)
 	if err != nil {
@@ -33,10 +33,7 @@ func TestNormalizeLegacyAndPHPObjects(t *testing.T) {
 		t.Fatal("effective settings changed")
 	}
 	if got["xmux"].(map[string]any)["hMaxReusableSecs"] != "1-3" {
-		t.Fatal("legacy lifetime not migrated")
-	}
-	if _, ok := got["headers"].(map[string]any); !ok {
-		t.Fatal("PHP empty headers not restored")
+		t.Fatal("lifetime not migrated")
 	}
 	after, _ := json.Marshal(input)
 	if !reflect.DeepEqual(before, after) {
@@ -50,8 +47,10 @@ func TestNormalizeLegacyAndPHPObjects(t *testing.T) {
 func TestValidateCoreConstraints(t *testing.T) {
 	for _, input := range []string{
 		`{"mode":"invalid"}`, `{"headers":{"Host":"invalid"}}`,
+		`{"headers":[]}`,
 		`{"xmux":{"maxConnections":3,"maxConcurrency":3}}`,
 		`{"mode":"stream-one","downloadSettings":{"address":"example.com","port":443,"network":"xhttp"}}`,
+		`{"downloadSettings":{"address":"example.com","port":443,"network":"splithttp"}}`,
 		`{"downloadSettings":{"address":"","port":443}}`,
 		`{"downloadSettings":{"address":"example.com","port":70000}}`,
 		`{"sessionIDTable":"Base62","sessionIDLength":"1-2"}`,
@@ -59,7 +58,7 @@ func TestValidateCoreConstraints(t *testing.T) {
 		`{"downloadSettings":{"address":"example.com","port":443,"xhttpSettings":{"downloadSettings":{}}}}`,
 	} {
 		var s map[string]any
-		json.Unmarshal([]byte(input), &s)
+		_ = json.Unmarshal([]byte(input), &s)
 		if Validate(s) == nil {
 			t.Fatalf("invalid configuration was accepted: %s", input)
 		}

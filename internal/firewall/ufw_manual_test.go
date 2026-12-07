@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 )
 
 type manualPolicyUFW struct {
@@ -30,13 +30,13 @@ func TestUFWManualPolicyReplacesOwnedRangeWithoutChangingWhitelist(t *testing.T)
 		t.Fatal(err)
 	}
 	defer b.Close()
-	old := Rule{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 43221, To: 43223}}
+	old := Rule{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 43221, To: 43223}}
 	if err := b.remember(ownedRule{Backend: "ufw", Rule: old}); err != nil {
 		t.Fatal(err)
 	}
 	runner.rules[old] = b.ufwLegacyComment(old)
 	whitelist := old
-	whitelist.Source, whitelist.Ports = "198.51.100.7", portset.Range{From: 43222, To: 43222}
+	whitelist.Source, whitelist.Ports = "198.51.100.7", model.PortRange{From: 43222, To: 43222}
 	runner.rules[whitelist] = "manual-whitelist"
 	wanted := whitelist
 	wanted.Source = ""
@@ -50,7 +50,7 @@ func TestUFWManualPolicyReplacesOwnedRangeWithoutChangingWhitelist(t *testing.T)
 	}
 	for _, port := range []int{43221, 43223} {
 		neighbor := old
-		neighbor.Ports = portset.Range{From: port, To: port}
+		neighbor.Ports = model.PortRange{From: port, To: port}
 		if runner.rules[neighbor] == "" {
 			t.Fatal("相邻节点的既有放行丢失")
 		}
@@ -79,17 +79,17 @@ func TestUFWManualPolicyReplacesOwnedRangeWithoutChangingWhitelist(t *testing.T)
 
 func TestUFWManualPolicySplitsMergedRangesAndKeepsOtherFamilies(t *testing.T) {
 	allows := []Rule{
-		{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 1000, To: 1010}},
-		{Family: 6, Protocol: "tcp", Ports: portset.Range{From: 1000, To: 1010}},
+		{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 1000, To: 1010}},
+		{Family: 6, Protocol: "tcp", Ports: model.PortRange{From: 1000, To: 1010}},
 	}
 	existing := parseUFWStatus("[ 1] 1002:1004/tcp DENY IN Anywhere\n[ 2] 1004:1006/tcp LIMIT IN Anywhere\n")
 	managed, manual := splitUFWManagedAllows(allows, existing)
 	want := []Rule{
-		{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 1000, To: 1001}},
-		{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 1007, To: 1010}},
+		{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 1000, To: 1001}},
+		{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 1007, To: 1010}},
 		allows[1],
 	}
-	if !reflect.DeepEqual(managed, want) || len(manual) != 1 || manual[0].Ports != (portset.Range{From: 1002, To: 1006}) {
+	if !reflect.DeepEqual(managed, want) || len(manual) != 1 || manual[0].Ports != (model.PortRange{From: 1002, To: 1006}) {
 		t.Fatalf("未准确保留非受限范围和另一地址族: managed=%v manual=%v", managed, manual)
 	}
 }
@@ -101,7 +101,7 @@ func TestUFWManualPolicyCannotBeBypassedByAutomaticPortHopping(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	redirect := Rule{Family: 4, Protocol: "udp", Ports: portset.Range{From: 20000, To: 20100}, Target: 8443}
+	redirect := Rule{Family: 4, Protocol: "udp", Ports: model.PortRange{From: 20000, To: 20100}, Target: 8443}
 	allow := redirect
 	allow.Target = 0
 	if err := b.Apply(context.Background(), []Rule{allow}, []Rule{redirect}); err == nil || runner.writes != 0 {

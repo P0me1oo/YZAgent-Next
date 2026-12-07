@@ -15,15 +15,16 @@ type AgentLogBatch struct {
 	Records []nlog.Event `json:"records"`
 }
 
-func (c *Client) AgentLogEnabled() bool { return c.agentLog.Load() && c.runtimeLogsReady() }
+func (c *Client) AgentLogEnabled() bool { return c.policy().agentLog.Load() && c.runtimeLogsReady() }
 
 func (c *Client) applyAgentLogPolicy(cap *AgentLogCapability) {
 	if cap == nil {
 		return
 	}
-	c.agentLog.Store(cap.Version == 1)
-	c.agentLogEvents.Store(cap.Version == 1 && containsXrayCrash(cap.Events))
-	c.agentLogMinLevel.Store(agentLogLevel(cap.MinLevel))
+	p := c.policy()
+	p.agentLog.Store(cap.Version == 1)
+	p.agentLogEvents.Store(cap.Version == 1 && containsXrayCrash(cap.Events))
+	p.agentLogMinLevel.Store(agentLogLevel(cap.MinLevel))
 }
 
 // 未声明或不能识别的最低等级沿用旧能力，避免旧面板或扩展字段导致日志丢失。
@@ -43,7 +44,7 @@ func agentLogLevel(level string) int32 {
 }
 
 func (c *Client) AgentLogLevelAllowed(level string) bool {
-	return agentLogLevel(level) >= c.agentLogMinLevel.Load()
+	return agentLogLevel(level) >= c.policy().agentLogMinLevel.Load()
 }
 
 func (c *Client) runtimeLogsReady() bool {
@@ -63,7 +64,7 @@ func (c *Client) ReportAgentLog(ctx context.Context, batch *AgentLogBatch) error
 	}
 	records := batch.Records
 	// 旧面板只接受原日志字段；保留本地批次，按握手能力省略事件标记。
-	if !c.agentLogEvents.Load() {
+	if !c.policy().agentLogEvents.Load() {
 		records = append([]nlog.Event(nil), records...)
 		for i := range records {
 			records[i].Event = ""

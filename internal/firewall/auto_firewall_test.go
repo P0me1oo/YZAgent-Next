@@ -7,7 +7,6 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
 	"github.com/P0me1oo/YZ-Agent/internal/sourcepolicy"
 )
 
@@ -72,7 +71,7 @@ func TestAutoFirewallUFWTakesOverAndWithdrawsWithoutEditingManualRules(t *testin
 	defer b.Close()
 	m := testManager(b)
 	ctx := context.Background()
-	manual := Rule{Family: 4, Protocol: "tcp", Source: "198.51.100.7", Ports: portset.Range{From: 43222, To: 43222}}
+	manual := Rule{Family: 4, Protocol: "tcp", Source: "198.51.100.7", Ports: model.PortRange{From: 43222, To: 43222}}
 	runner.rules[manual] = "manual-whitelist"
 	node := &model.NodeSpec{Protocol: "vless", ListenIP: "0.0.0.0", ServerPort: 43222}
 	if err := m.Apply(ctx, "panel/node/123", node, "xray"); err != nil {

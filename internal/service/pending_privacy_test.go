@@ -13,7 +13,7 @@ func TestEncryptedPendingReportPreservesTrafficAndRetryIdentity(t *testing.T) {
 	dir := t.TempDir()
 	privacytest.Bind(t, dir)
 	store := newPendingReportStore(pendingTestConfig(dir, 7))
-	batch := &pendingBatch{ID: "private-batch", pendingTraffic: pendingTraffic{Traffic: map[int][2]int64{9: {42, 84}}}}
+	batch := &pendingBatch{ID: "private-batch", pendingTraffic: pendingTraffic{Direct: map[int][2]int64{9: {42, 84}}}}
 	if err := store.save(batch, pendingTraffic{}); err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func TestEncryptedPendingReportPreservesTrafficAndRetryIdentity(t *testing.T) {
 	}
 	restarted := newPendingReportStore(pendingTestConfig(dir, 7))
 	loaded, _, err := restarted.load()
-	if err != nil || loaded == nil || loaded.ID != batch.ID || loaded.Traffic[9] != batch.Traffic[9] {
+	if err != nil || loaded == nil || loaded.ID != batch.ID || loaded.Direct[9] != batch.Direct[9] {
 		t.Fatal("加密恢复改变流量或重试编号")
 	}
 }

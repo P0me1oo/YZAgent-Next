@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 )
 
 const (
@@ -195,17 +197,17 @@ func (a *snapshotAssembler) accept(chunk snapshotChunk, now time.Time) (json.Raw
 	return p.control, p.users, nil
 }
 
-func decodeSnapshotUsers(data []byte) ([]User, error) {
+func decodeSnapshotUsers(data []byte) ([]model.UserSpec, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	first, err := decoder.Token()
 	if err != nil || first != json.Delim('[') {
 		return nil, errors.New("snapshot users must be an array")
 	}
-	users := make([]User, 0, min(65536, len(data)/180+1))
-	var user User
-	var ptr *User
+	users := make([]model.UserSpec, 0, min(65536, len(data)/180+1))
+	var user model.UserSpec
+	var ptr *model.UserSpec
 	for decoder.More() {
-		user = User{}
+		user = model.UserSpec{}
 		ptr = &user
 		if err := decoder.Decode(&ptr); err != nil {
 			return nil, err
@@ -225,7 +227,7 @@ func decodeSnapshotUsers(data []byte) ([]User, error) {
 	return users, nil
 }
 
-func (c *Client) fetchSnapshotUsers(ctx context.Context, manifest snapshotManifest) ([]User, error) {
+func (c *Client) fetchSnapshotUsers(ctx context.Context, manifest snapshotManifest) ([]model.UserSpec, error) {
 	if err := manifest.validate(); err != nil {
 		return nil, err
 	}
@@ -284,8 +286,8 @@ func acceptSnapshotChunk(raw json.RawMessage, assembler *snapshotAssembler, now 
 func decodeAssembledSnapshot(control json.RawMessage, users []byte) (WSEvent, error) {
 	var header struct {
 		StateVersion
-		NodeID int        `json:"node_id"`
-		Config NodeConfig `json:"config"`
+		NodeID int            `json:"node_id"`
+		Config model.NodeSpec `json:"config"`
 	}
 	if err := json.NewDecoder(bytes.NewReader(control)).Decode(&header); err != nil {
 		return WSEvent{}, err
@@ -293,6 +295,7 @@ func decodeAssembledSnapshot(control json.RawMessage, users []byte) (WSEvent, er
 	if header.Epoch == "" || header.NodeID <= 0 || header.Config.Protocol == "" {
 		return WSEvent{}, errors.New("invalid chunked snapshot control")
 	}
+	header.Config.PanelManaged = true
 	decodedUsers, err := decodeSnapshotUsers(users)
 	if err != nil {
 		return WSEvent{}, err

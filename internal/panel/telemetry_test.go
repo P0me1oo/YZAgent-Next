@@ -15,30 +15,29 @@ import (
 
 func TestTelemetryDemandLeaseAndCompatibility(t *testing.T) {
 	c := &Client{}
-	check := func(details, speeds bool) {
+	check := func(details bool) {
 		t.Helper()
-		d, s := c.TelemetryNeeds()
-		if d != details || s != speeds {
-			t.Fatalf("采样需求 = %v/%v，预期 %v/%v", d, s, details, speeds)
+		if d := c.TelemetryNeeds(); d != details {
+			t.Fatalf("采样需求 = %v，预期 %v", d, details)
 		}
 	}
-	check(true, true)
+	check(true)
 	idle := &TelemetryDemand{DetailInterval: 60, LeaseSeconds: 30}
 	c.acceptTelemetry(idle, StatePayload{})
-	check(true, false)
-	c.acceptTelemetry(idle, StatePayload{Status: map[string]interface{}{"cpu": 1}})
-	check(false, false)
+	check(true)
+	c.acceptTelemetry(idle, StatePayload{Metrics: map[string]interface{}{"scheduling_probes": []interface{}{}}})
+	check(false)
 	c.realtime.lastDetail.Store(time.Now().Add(-61 * time.Second).UnixNano())
-	check(true, false)
-	c.acceptTelemetry(&TelemetryDemand{DetailInterval: 1, UserSpeeds: true, LeaseSeconds: 30}, StatePayload{Metrics: map[string]interface{}{}})
-	check(true, true)
-	c.acceptTelemetry(idle, StatePayload{Status: map[string]interface{}{}})
+	check(true)
+	c.acceptTelemetry(&TelemetryDemand{DetailInterval: 1, LeaseSeconds: 30}, StatePayload{Metrics: map[string]interface{}{}})
+	check(true)
+	c.acceptTelemetry(idle, StatePayload{Metrics: map[string]interface{}{}})
 	c.realtime.telemetry.Store(&telemetryLease{demand: *idle, until: time.Now().Add(-time.Second)})
-	check(true, true)
+	check(true)
 	c.acceptTelemetry(nil, StatePayload{})
-	check(true, true)
+	check(true)
 	c.acceptTelemetry(&TelemetryDemand{DetailInterval: 999, LeaseSeconds: 30}, StatePayload{})
-	check(true, true)
+	check(true)
 }
 
 func TestDeviceDetailLeaseExpiresAndLegacyReceiptRestoresSnapshots(t *testing.T) {
@@ -81,15 +80,15 @@ func TestTelemetryHTTPAcknowledgementControlsNextSample(t *testing.T) {
 			interval = 1
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": RPCReceipt{StateVersion: body.StateVersion, Accepted: true,
-			Telemetry: &TelemetryDemand{DetailInterval: interval, UserSpeeds: watching.Load(), LeaseSeconds: 30}}})
+			Telemetry: &TelemetryDemand{DetailInterval: interval, LeaseSeconds: 30}}})
 	}))
 	defer server.Close()
 	c := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1})
-	c.realtime.enabled.Store(true)
-	if err := c.PublishState(context.Background(), StatePayload{Status: map[string]interface{}{"cpu": 1}}); err != nil {
+	c.policy().realtimeEnabled.Store(true)
+	if err := c.PublishState(context.Background(), StatePayload{Metrics: map[string]interface{}{"scheduling_probes": []interface{}{}}}); err != nil {
 		t.Fatal(err)
 	}
-	if d, s := c.TelemetryNeeds(); d || s {
+	if c.TelemetryNeeds() {
 		t.Fatal("空闲确认未停止高频展示")
 	}
 	watching.Store(true)
@@ -97,7 +96,7 @@ func TestTelemetryHTTPAcknowledgementControlsNextSample(t *testing.T) {
 	if err := c.PublishState(context.Background(), StatePayload{}); err != nil {
 		t.Fatal(err)
 	}
-	if d, s := c.TelemetryNeeds(); !d || !s {
+	if !c.TelemetryNeeds() {
 		t.Fatal("HTTP 订阅确认未恢复展示")
 	}
 }
@@ -108,14 +107,14 @@ func TestRejectedHeartbeatImmediatelyRestoresFullTelemetry(t *testing.T) {
 	}))
 	defer server.Close()
 	c := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1})
-	c.realtime.enabled.Store(true)
+	c.policy().realtimeEnabled.Store(true)
 	c.realtime.version = StateVersion{Epoch: strings.Repeat("a", 32)}
-	c.acceptTelemetry(&TelemetryDemand{DetailInterval: 60, LeaseSeconds: 30}, StatePayload{Status: map[string]interface{}{}})
+	c.acceptTelemetry(&TelemetryDemand{DetailInterval: 60, LeaseSeconds: 30}, StatePayload{Metrics: map[string]interface{}{}})
 	before := c.realtime.lastDetail.Load()
 	if err := c.PublishState(context.Background(), StatePayload{}); err == nil {
 		t.Fatal("错误确认被接受")
 	}
-	if details, speeds := c.TelemetryNeeds(); !details || !speeds {
+	if !c.TelemetryNeeds() {
 		t.Fatal("面板拒绝后未立即恢复完整采样")
 	}
 	if c.realtime.lastDetail.Load() != before {
@@ -130,7 +129,7 @@ func TestTelemetryReceiptsAreIsolatedOnSharedMachineSocket(t *testing.T) {
 	clients := []*Client{NewClient(config.PanelConfig{NodeID: 1}), NewClient(config.PanelConfig{})}
 	clients[1].machineID = 7
 	for _, c := range clients {
-		c.realtime.enabled.Store(true)
+		c.policy().realtimeEnabled.Store(true)
 		c.realtime.version = StateVersion{Epoch: strings.Repeat("a", 32)}
 		c.SetWebSocketProvider(func() *WSClient { return ws })
 	}
@@ -138,7 +137,9 @@ func TestTelemetryReceiptsAreIsolatedOnSharedMachineSocket(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 2)
 	for _, c := range clients {
-		go func(c *Client) { done <- c.PublishState(ctx, StatePayload{Status: map[string]interface{}{"cpu": 1}}) }(c)
+		go func(c *Client) {
+			done <- c.PublishState(ctx, StatePayload{Metrics: map[string]interface{}{"scheduling_probes": []interface{}{}}})
+		}(c)
 	}
 	for range clients {
 		var msg wsMessage
@@ -167,23 +168,23 @@ func TestTelemetryReceiptsAreIsolatedOnSharedMachineSocket(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if details, _ := clients[0].TelemetryNeeds(); details {
+	if clients[0].TelemetryNeeds() {
 		t.Fatal("机器订阅错误开启了节点的详细采样")
 	}
-	if details, _ := clients[1].TelemetryNeeds(); !details {
+	if !clients[1].TelemetryNeeds() {
 		t.Fatal("机器订阅确认没有生效")
 	}
 }
 
 func TestIdleStateRetainsEmptyBusinessSnapshots(t *testing.T) {
-	state := StatePayload{Alive: map[int][]string{}, Online: map[int]int{}, ConnectionCounts: map[int]int{}, RelayConnectionCounts: map[int]map[int]int{}}
+	state := StatePayload{Alive: map[int][]string{}, Online: map[int]int{}, IPConnectionCounts: map[int]map[string]int{}}
 	data := state.mapValue()
-	for _, key := range []string{"alive", "online", "connection_counts", "relay_connection_counts"} {
+	for _, key := range []string{"alive", "online", "ip_connection_counts"} {
 		if _, ok := data[key]; !ok {
 			t.Fatalf("必要的空快照被省略：%s", key)
 		}
 	}
-	for _, key := range []string{"status", "metrics", "user_speeds"} {
+	for _, key := range []string{"metrics", "user_usage"} {
 		if _, ok := data[key]; ok {
 			t.Fatalf("无人查看时仍发送展示数据：%s", key)
 		}

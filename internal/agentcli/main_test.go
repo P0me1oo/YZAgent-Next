@@ -13,11 +13,11 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/timesync"
 )
 
-func TestResolveDownloadURLUsesYZboardNodeRelease(t *testing.T) {
+func TestResolveDownloadURLUsesYZAgentRelease(t *testing.T) {
 	t.Parallel()
 
-	got := resolveDownloadURL("xboard-node-linux-amd64", "v1.13-yz.2")
-	want := "https://github.com/P0me1oo/YZAgent-Next/releases/download/v1.13-yz.2/xboard-node-linux-amd64"
+	got := resolveDownloadURL("yz-agent-linux-amd64", "v1.13-yz.2")
+	want := "https://github.com/P0me1oo/YZAgent-Next/releases/download/v1.13-yz.2/yz-agent-linux-amd64"
 	if got != want {
 		t.Fatalf("resolveDownloadURL() = %q, want %q", got, want)
 	}
@@ -47,8 +47,9 @@ time_sync:
 instances:
   - panel:
       url: https://panel.example.com
+    machine:
+      machine_id: 1
       token_env: TOKEN_NOT_AVAILABLE_IN_SHELL
-      node_id: 1
 `)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
@@ -92,8 +93,8 @@ func TestPrintTimeDoctorText(t *testing.T) {
 func TestVerifyReleaseChecksum(t *testing.T) {
 	t.Parallel()
 
-	payload := []byte("yzboard-node release artifact")
-	artifact := "xboard-node-linux-amd64"
+	payload := []byte("yz-agent release artifact")
+	artifact := "yz-agent-linux-amd64"
 	path := filepath.Join(t.TempDir(), artifact)
 	if err := os.WriteFile(path, payload, 0o600); err != nil {
 		t.Fatal(err)
@@ -108,7 +109,7 @@ func TestVerifyReleaseChecksum(t *testing.T) {
 func TestVerifyReleaseChecksumRejectsMismatch(t *testing.T) {
 	t.Parallel()
 
-	artifact := "xbctl-linux-arm64"
+	artifact := "yz-agent-linux-arm64"
 	path := filepath.Join(t.TempDir(), artifact)
 	if err := os.WriteFile(path, []byte("unexpected"), 0o600); err != nil {
 		t.Fatal(err)
@@ -122,9 +123,12 @@ func TestVerifyReleaseChecksumRejectsMismatch(t *testing.T) {
 func TestInstalledVersion(t *testing.T) {
 	t.Parallel()
 
-	report := []byte("xboard-node v1.13-yz.2 (built 2026-07-25T00:00:00Z, commit abc1234)\nother details")
+	report := []byte("yz-agent v1.13-yz.2 (built 2026-07-25T00:00:00Z, commit abc1234)\nother details")
 	if got := installedVersion("latest", report); got != "v1.13-yz.2" {
 		t.Fatalf("installedVersion(latest) = %q", got)
+	}
+	if got := installedVersion("latest", []byte("xboard-node v1.13-yz.2")); got != "unknown" {
+		t.Fatalf("legacy binary name must be rejected, got %q", got)
 	}
 	if got := installedVersion("v1.13-yz.2", []byte("invalid report")); got != "unknown" {
 		t.Fatalf("installedVersion(fixed) = %q", got)

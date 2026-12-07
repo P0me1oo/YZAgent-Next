@@ -9,7 +9,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
@@ -18,9 +17,9 @@ import (
 
 // 没有附加条件的面板路由必须与旧版生成完全相同的规则。
 func TestCompilePanelRouteRule_LegacyOutputUnchanged(t *testing.T) {
-	got := compilePanelRouteRule(testRouteRules([]panel.RouteRule{{
+	got := compilePanelRouteRule(model.RouteRule{
 		ID: 1, Match: []string{"*.example.com", " ", "example.org", "10.0.0.0/8"}, Action: "proxy", ActionValue: "warp",
-	}})[0])
+	})
 	want := []M{
 		{"domain_suffix": []string{"example.com", "example.org"}, "outbound": "warp"},
 		{"ip_cidr": []string{"10.0.0.0/8"}, "outbound": "warp"},
@@ -32,11 +31,11 @@ func TestCompilePanelRouteRule_LegacyOutputUnchanged(t *testing.T) {
 
 // 附加条件写入每条地址规则，只有附加条件时生成一条不限地址的规则。
 func TestCompilePanelRouteRule_Conditions(t *testing.T) {
-	routes := testRouteRules([]panel.RouteRule{
-		{ID: 1, Match: []string{"example.com", "1.1.1.0/24"}, Action: "block", Protocol: []string{"bittorrent"}, Port: "25,6881-6889", Network: "udp"},
-		{ID: 2, Action: "block", Protocol: []string{"bittorrent"}},
-		{ID: 3, Action: "direct", Port: "443", Network: "tcp"},
-	})
+	routes := []model.RouteRule{
+		{ID: 1, Match: []string{"example.com", "1.1.1.0/24"}, Action: "block", Protocols: []string{"bittorrent"}, Ports: []string{"25", "6881-6889"}, Networks: []string{"udp"}},
+		{ID: 2, Action: "block", Protocols: []string{"bittorrent"}},
+		{ID: 3, Action: "direct", Ports: []string{"443"}, Networks: []string{"tcp"}},
+	}
 	got := compilePanelRouteRule(routes[0])
 	want := []M{
 		{"domain_suffix": []string{"example.com"}, "protocol": []string{"bittorrent"}, "port": []int{25}, "port_range": []string{"6881:6889"}, "network": []string{"udp"}, "outbound": "yz-panel-block-1"},
@@ -55,16 +54,16 @@ func TestCompilePanelRouteRule_Conditions(t *testing.T) {
 
 // 无法识别的条件、无效地址和空路由都不能生成规则，避免扩大匹配范围。
 func TestCompilePanelRouteRule_SkipsUnsafeRoutes(t *testing.T) {
-	for name, route := range map[string]panel.RouteRule{
-		"未知协议":    {ID: 1, Match: []string{"example.com"}, Action: "block", Protocol: []string{"quic"}},
-		"无效端口":    {ID: 2, Action: "block", Port: "0"},
-		"未知网络":    {ID: 3, Action: "block", Network: "icmp"},
-		"地址全部无效":  {ID: 4, Match: []string{"*."}, Action: "block", Network: "udp"},
+	for name, route := range map[string]model.RouteRule{
+		"未知协议":    {ID: 1, Match: []string{"example.com"}, Action: "block", Protocols: []string{"quic"}},
+		"无效端口":    {ID: 2, Action: "block", Ports: []string{"0"}},
+		"未知网络":    {ID: 3, Action: "block", Networks: []string{"icmp"}},
+		"地址全部无效":  {ID: 4, Match: []string{"*."}, Action: "block", Networks: []string{"udp"}},
 		"没有任何条件":  {ID: 5, Action: "block"},
 		"只有空白匹配值": {ID: 6, Match: []string{" "}, Action: "block"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := compilePanelRouteRule(testRouteRules([]panel.RouteRule{route})[0]); got != nil {
+			if got := compilePanelRouteRule(route); got != nil {
 				t.Fatalf("rules = %#v, want nil", got)
 			}
 		})
@@ -73,18 +72,18 @@ func TestCompilePanelRouteRule_SkipsUnsafeRoutes(t *testing.T) {
 
 // 嗅探只出现一次，紧挨在第一条按协议匹配的面板路由之前；没有协议条件时不嗅探。
 func TestBuildRoutes_SniffBeforeFirstProtocolRule(t *testing.T) {
-	plain := buildRoutes(testRouteRules([]panel.RouteRule{{ID: 1, Action: "block", Port: "25"}}), nil, nil)["rules"].([]M)
+	plain := buildRoutes([]model.RouteRule{{ID: 1, Action: "block", Ports: []string{"25"}}}, nil, nil)["rules"].([]M)
 	for _, rule := range plain {
 		if rule["action"] == "sniff" {
 			t.Fatalf("没有协议条件时不应嗅探: %#v", plain)
 		}
 	}
 
-	rules := buildRoutes(testRouteRules([]panel.RouteRule{
+	rules := buildRoutes([]model.RouteRule{
 		{ID: 1, Match: []string{"example.com"}, Action: "direct"},
-		{ID: 2, Action: "block", Protocol: []string{"bittorrent"}},
-		{ID: 3, Match: []string{"example.org"}, Action: "block", Protocol: []string{"bittorrent"}, Network: "udp"},
-	}), nil, nil)["rules"].([]M)
+		{ID: 2, Action: "block", Protocols: []string{"bittorrent"}},
+		{ID: 3, Match: []string{"example.org"}, Action: "block", Protocols: []string{"bittorrent"}, Networks: []string{"udp"}},
+	}, nil, nil)["rules"].([]M)
 	sniffAt, firstProtocolAt, domainAt := -1, -1, -1
 	for i, rule := range rules {
 		switch {
@@ -110,7 +109,7 @@ func TestBuildRoutes_SniffBeforeFirstProtocolRule(t *testing.T) {
 // 中转入口：先执行 BT 拦截，再中转；没有 IP 禁令时仍由落地解析。
 func TestBuildRoutes_RelayEntryPanelRoutesApplyToEntryUsers(t *testing.T) {
 	node := testRelayNode()
-	node.Routes = testRouteRules([]panel.RouteRule{{ID: 1, Action: "block", Protocol: []string{"bittorrent"}}})
+	node.Routes = []model.RouteRule{{ID: 1, Action: "block", Protocols: []string{"bittorrent"}}}
 	rules := buildRoutes(node.Routes, nil, nil, buildRelayRoutingRules(node, []model.UserSpec{runtimeUser(t, 1100)})...)["rules"].([]M)
 	relayAt, resolveAt, btAt, directAt := -1, -1, -1, -1
 	for i, rule := range rules {
@@ -132,20 +131,20 @@ func TestBuildRoutes_RelayEntryPanelRoutesApplyToEntryUsers(t *testing.T) {
 
 // 生成的配置必须被 sing-box 自身接受，包括嗅探动作和各项附加条件。
 func TestBuildConfig_ProtocolRoutesAcceptedBySingBox(t *testing.T) {
-	for name, nc := range map[string]*panel.NodeConfig{
+	for name, nc := range map[string]*model.NodeSpec{
 		"普通节点": {Protocol: "vless", ListenIP: "127.0.0.1", ServerPort: 24443, Network: "tcp"},
-		"中转入口": {Protocol: "vless", ListenIP: "127.0.0.1", ServerPort: 24443, Network: "tcp", Relay: &panel.RelayConfig{
-			Mode: panel.RelayModeEntry, RouteID: 11, Children: []panel.RelayChild{{
+		"中转入口": {Protocol: "vless", ListenIP: "127.0.0.1", ServerPort: 24443, Network: "tcp", Relay: &model.RelayConfig{
+			Mode: model.RelayModeEntry, RouteID: 11, Children: []model.RelayChild{{
 				NodeID: 7, RouteID: 12, Tag: "relay-7", Protocol: "shadowsocks", Address: "127.0.0.1", Port: 28388,
 				Cipher: "aes-128-gcm", Password: "relay-test-password",
 			}},
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			nc.Routes = []panel.RouteRule{
-				{ID: 1, Match: []string{"example.com", "1.1.1.0/24"}, Action: "block", Protocol: []string{"bittorrent"}, Port: "25,6881-6889", Network: "udp"},
-				{ID: 2, Action: "block", Protocol: []string{"bittorrent"}},
-				{ID: 3, Action: "direct", Port: "443", Network: "tcp"},
+			nc.Routes = []model.RouteRule{
+				{ID: 1, Match: []string{"example.com", "1.1.1.0/24"}, Action: "block", Protocols: []string{"bittorrent"}, Ports: []string{"25", "6881-6889"}, Networks: []string{"udp"}},
+				{ID: 2, Action: "block", Protocols: []string{"bittorrent"}},
+				{ID: 3, Action: "direct", Ports: []string{"443"}, Networks: []string{"tcp"}},
 			}
 			cfg, err := buildConfig(config.KernelConfig{Type: "singbox", LogLevel: "fatal", ConfigDir: t.TempDir()},
 				testNodeSpec(nc), testUsers, kernel.TLSCert{})
@@ -156,7 +155,7 @@ func TestBuildConfig_ProtocolRoutesAcceptedBySingBox(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx := include.Context(context.Background())
+			ctx := include.Context(ProtocolContext(context.Background()))
 			options, err := singJSON.UnmarshalExtendedContext[option.Options](ctx, data)
 			if err != nil {
 				t.Fatalf("sing-box 拒绝解析配置: %v", err)

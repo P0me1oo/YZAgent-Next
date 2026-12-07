@@ -4,31 +4,29 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/P0me1oo/YZ-Agent/internal/healthcheck"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/probeauth"
 )
 
 func TestIndependentProbeKeepsEmptyNodeRunningAndStopsWhenDisabled(t *testing.T) {
 	core := &fakeKernel{}
 	s := newTestService(core)
-	t.Cleanup(s.cert.Stop)
+	t.Cleanup(s.runtime.cert.Stop)
 	node := &model.NodeSpec{
 		Protocol: "vless", ServerPort: 10001,
-		HealthCheck: &healthcheck.Config{
-			Enabled: true, Identity: &probeauth.Identity{UUID: randomRelayTestID()},
+		HealthCheck: &model.HealthCheckConfig{
+			Enabled: true, Identity: &model.HealthProbeIdentity{UUID: randomRelayTestID()},
 		},
 	}
 	if !s.applyConfigUpdate(t.Context(), node, computeConfigHash(node)) || !core.IsRunning() {
-		t.Fatal("empty node did not start for independent diagnostics", s.runtimeError)
+		t.Fatal("empty node did not start for independent diagnostics", s.runtime.err)
 	}
-	if len(s.lastUsers) != 0 || len(s.appliedState.Users) != 0 {
+	if len(s.runtime.lastUsers) != 0 || len(s.runtime.applied.Users) != 0 {
 		t.Fatal("system identity leaked into customer state")
 	}
 	disabled := *node
-	disabled.HealthCheck = &healthcheck.Config{}
+	disabled.HealthCheck = &model.HealthCheckConfig{}
 	if !s.applyConfigUpdate(t.Context(), &disabled, computeConfigHash(&disabled)) || core.IsRunning() {
-		t.Fatal("empty node kept listening after diagnostics were disabled", s.runtimeError)
+		t.Fatal("empty node kept listening after diagnostics were disabled", s.runtime.err)
 	}
 }
 

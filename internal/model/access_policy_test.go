@@ -2,19 +2,17 @@ package model
 
 import (
 	"encoding/json"
-	"github.com/P0me1oo/YZ-Agent/internal/config"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
 func TestNextAccessPolicyMappingAndValidation(t *testing.T) {
-	var wire panel.NodeConfig
+	var wire NodeSpec
 	if err := json.Unmarshal([]byte(`{"access_policy_version":1,"accept_proxy_protocol":true,"trusted_proxy_ips":["192.0.2.1"]}`), &wire); err != nil {
 		t.Fatal(err)
 	}
-	spec := NodeSpecFromPanel(&wire)
+	spec := wire.Clone()
 	if err := validateAccessPolicy(spec); err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +32,7 @@ func TestNextAccessPolicyMappingAndValidation(t *testing.T) {
 
 func TestNextLocalRoutingOverrideRejected(t *testing.T) {
 	node := &NodeSpec{AccessPolicyVersion: 1, Protocol: "vless", Routes: []RouteRule{{ID: 1, Action: "block", Match: []string{"example.com"}}}}
-	if err := ValidateNodeSpec(node, config.KernelConfig{Type: "xray", CustomRoute: []map[string]any{{"outboundTag": "direct"}}}); err == nil {
+	if err := ValidateNodeSpec(node, KernelConfig{Type: "xray", CustomRoute: []map[string]any{{"outboundTag": "direct"}}}); err == nil {
 		t.Fatal("local routes bypass Next policy")
 	}
 	path := filepath.Join(t.TempDir(), "custom.json")

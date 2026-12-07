@@ -6,8 +6,6 @@ import (
 	"encoding/base64"
 	"reflect"
 	"testing"
-
-	"github.com/P0me1oo/YZ-Agent/internal/config"
 )
 
 func TestWireGuardValidationAndCopyIsolation(t *testing.T) {
@@ -22,7 +20,7 @@ func TestWireGuardValidationAndCopyIsolation(t *testing.T) {
 	w := &RelayWireGuardConfig{PrivateKey: base64.StdEncoding.EncodeToString(a.Bytes()), PeerPublicKey: base64.StdEncoding.EncodeToString(b.PublicKey().Bytes()), Address: []string{"10.253.0.2/32"}, AllowedIPs: []string{"10.253.0.1/32"}, MTU: 1380, Keepalive: 25}
 	node := &NodeSpec{Protocol: "wireguard", ServerPort: 51820, Relay: &RelayConfig{Mode: "landing", Protocol: "wireguard", WireGuard: w}}
 	for _, kind := range []string{"xray", "singbox"} {
-		if err := ValidateNodeSpec(node, config.KernelConfig{Type: kind}); err != nil {
+		if err := ValidateNodeSpec(node, KernelConfig{Type: kind}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -33,7 +31,7 @@ func TestWireGuardValidationAndCopyIsolation(t *testing.T) {
 			t.Fatalf("合法 MTU %d 被拒绝: %v", mtu, err)
 		}
 	}
-	if err := ValidateNodeSpec(&NodeSpec{Protocol: "wireguard"}, config.KernelConfig{Type: "xray"}); err == nil {
+	if err := ValidateNodeSpec(&NodeSpec{Protocol: "wireguard"}, KernelConfig{Type: "xray"}); err == nil {
 		t.Fatal("缺少直连身份或中转配置的 WG 被接受")
 	}
 	for name, change := range map[string]func(*RelayWireGuardConfig){

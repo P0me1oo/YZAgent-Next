@@ -55,7 +55,4 @@ func TestConfigInitHTTPConfirmationCannotDisableHTTPSValidation(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("无效确认不应写入配置")
 	}
-	if err := runConfigInit([]string{"--supports-http-confirmation"}); err != nil {
-		t.Fatal(err)
-	}
 }

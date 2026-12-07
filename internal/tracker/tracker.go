@@ -20,11 +20,6 @@ type snapshot struct {
 	outSpeed    int64 // 字节每秒
 }
 
-type connectionSnapshot struct {
-	users map[int]int
-	relay map[int]map[int]int
-}
-
 // Tracker computes per-user traffic deltas from cumulative counters
 // provided by the kernel, and accumulates totals for panel reporting.
 //
@@ -66,7 +61,6 @@ type Tracker struct {
 
 	// relayAlive 是中转入口按实际出网节点拆分的在线来源快照，每次采样整体替换。
 	relayAlive    atomic.Pointer[map[int]map[int]map[string]bool]
-	connections   atomic.Pointer[connectionSnapshot]
 	ipConnections atomic.Pointer[map[int]map[string]int]
 
 	// live holds the current snapshot, swapped atomically.
@@ -174,35 +168,11 @@ func (t *Tracker) process(cumTraffic map[int][2]int64, kernelAliveIPs map[int]ma
 	})
 }
 
-// FlushTraffic returns accumulated per-user traffic and resets the pending buffer.
-// Lock-free: reads from live snapshot, then acquires mu only to drain.
-func (t *Tracker) FlushTraffic() map[int][2]int64 {
-	direct, entry := t.FlushScopedTraffic()
-	return TotalTraffic(direct, entry)
-}
-
 // Called after the previous runtime has stopped and its counters have been sampled.
 func (t *Tracker) SetEntryRuntime(entry bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.entryRuntime = entry
-}
-
-// TotalTraffic supplies the aggregate expected by existing report consumers.
-// The two input maps and the returned map are immutable after batch creation.
-func TotalTraffic(direct, entry map[int][2]int64) map[int][2]int64 {
-	if len(entry) == 0 {
-		return direct
-	}
-	if len(direct) == 0 {
-		return entry
-	}
-	all := copyTrafficMap(direct)
-	for id, bytes := range entry {
-		v := all[id]
-		all[id] = [2]int64{v[0] + bytes[0], v[1] + bytes[1]}
-	}
-	return all
 }
 
 func (t *Tracker) FlushScopedTraffic() (direct, entry map[int][2]int64) {
@@ -230,11 +200,6 @@ func (t *Tracker) HasPendingTraffic() bool {
 	return false
 }
 
-// RestoreTraffic adds traffic back (used when push to panel fails).
-func (t *Tracker) RestoreTraffic(data map[int][2]int64) {
-	t.RestoreScopedTraffic(data, nil)
-}
-
 func (t *Tracker) RestoreScopedTraffic(direct, entry map[int][2]int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -255,12 +220,6 @@ func (t *Tracker) HasTraffic() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return len(t.pendingTraffic) > 0 || len(t.pendingEntry) > 0
-}
-
-// PendingSnapshot 复制尚未刷出的累计流量，不清空缓冲，用于落盘保存。
-func (t *Tracker) PendingSnapshot() (traffic, relay map[int][2]int64, relayUser map[int]map[int][2]int64) {
-	direct, entry, relay, relayUser := t.ScopedPendingSnapshot()
-	return TotalTraffic(direct, entry), relay, relayUser
 }
 
 func (t *Tracker) ScopedPendingSnapshot() (direct, entry, relay map[int][2]int64, relayUser map[int]map[int][2]int64) {
@@ -322,20 +281,6 @@ func (t *Tracker) CurrentOnline() map[int]int {
 	return cp
 }
 
-// ProcessConnectionCounts 整体替换内核连接快照，空快照会清除已离线用户。
-func (t *Tracker) ProcessConnectionCounts(users map[int]int, relay map[int]map[int]int) {
-	t.connections.Store(&connectionSnapshot{users: users, relay: relay})
-}
-
-// CurrentConnectionCounts 返回最近一次内核采集的连接快照。
-func (t *Tracker) CurrentConnectionCounts() (map[int]int, map[int]map[int]int) {
-	current := t.connections.Load()
-	if current == nil {
-		return nil, nil
-	}
-	return current.users, current.relay
-}
-
 // LogStats logs current tracking statistics.
 // Lock-free: reads from live snapshot.
 func (t *Tracker) LogStats() {
@@ -349,12 +294,6 @@ func (t *Tracker) OnlineCount() int { return t.live.Load().onlineCount }
 // Lock-free: reads from live snapshot.
 func (t *Tracker) ActiveConnections() int {
 	return t.live.Load().connCount
-}
-
-// TotalConnections is deprecated — no longer tracked per-connection.
-// Returns 0 for backward compatibility.
-func (t *Tracker) TotalConnections() int64 {
-	return 0
 }
 
 // InboundSpeed returns the last observed inbound (download) speed in bytes/second.

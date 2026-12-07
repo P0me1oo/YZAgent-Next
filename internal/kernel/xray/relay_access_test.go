@@ -15,7 +15,7 @@ import (
 
 func TestRelayLandingInternalIdentityDoesNotAcquireUserDevice(t *testing.T) {
 	d := newTestDispatcher()
-	d.deviceGate.Store(gatetest.Manager(t, &gatetest.Remote{}))
+	d.SetDeviceGate(gatetest.Manager(t, &gatetest.Remote{}))
 	d.SetRelayAccess(&model.NodeSpec{Relay: &model.RelayConfig{Mode: "landing"}}, nil)
 	ctx := session.ContextWithInbound(t.Context(), &session.Inbound{
 		Tag:    relayLandingInboundTag,

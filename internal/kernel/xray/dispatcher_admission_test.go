@@ -92,7 +92,7 @@ func TestDispatcherConcurrentAdmission(t *testing.T) {
 					_ = writer.Close()
 					writer.Interrupt()
 				}
-				if ld.userConnCounter(1).Load() != 0 || ld.connCount.Load() != 0 {
+				if ld.sessions.UserActiveCount(1) != 0 || ld.connCount.Load() != 0 {
 					t.Fatal("关闭后计数未归零")
 				}
 				if stats := cl.SnapshotLimitEvents()[1]; stats.ConnHits != 60 || stats.PeakConn != 4 {
@@ -131,7 +131,7 @@ func TestDispatcherFailureReleasesAdmission(t *testing.T) {
 					link.Writer.(*closeTrackingWriter).Interrupt()
 				}
 				ips, count := ld.GetConnectionState()
-				if count != 0 || len(ips) != 0 || ld.userConnCounter(1).Load() != 0 {
+				if count != 0 || len(ips) != 0 || ld.sessions.UserActiveCount(1) != 0 {
 					t.Fatalf("失败后名额未归还：%v %d", ips, count)
 				}
 			}

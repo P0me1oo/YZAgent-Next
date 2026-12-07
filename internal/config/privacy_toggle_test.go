@@ -66,9 +66,6 @@ func TestPrivacyPanelTogglePreservesFilesBackupsAndExtensions(t *testing.T) {
 			if err != nil || hasCipherConfig(raw) != enabled || bytes.Contains(raw, []byte(secret)) == enabled {
 				t.Fatalf("configuration toggle failed for %s: %v", name, err)
 			}
-			if !enabled && !bytes.Contains(raw, []byte("user_extension")) {
-				t.Fatal("closing privacy dropped extension fields")
-			}
 		}
 		raw, err := os.ReadFile(pending)
 		if err != nil || privacy.IsEncrypted(raw) != enabled {

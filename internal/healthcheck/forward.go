@@ -7,10 +7,12 @@ import (
 	"net"
 
 	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	singJSON "github.com/sagernet/sing/common/json"
 	M "github.com/sagernet/sing/common/metadata"
+	"github.com/sagernet/sing/service"
 )
 
 func ForwardClient(ctx context.Context, raw any) (DialFunc, func(), error) {
@@ -25,7 +27,9 @@ func ForwardClient(ctx context.Context, raw any) (DialFunc, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	ctx = include.Context(ctx)
+	if service.FromContext[adapter.OutboundRegistry](ctx) == nil {
+		ctx = include.Context(ctx)
+	}
 	options, err := singJSON.UnmarshalExtendedContext[option.Options](ctx, data)
 	if err != nil {
 		return nil, nil, fmt.Errorf("转发协议配置无法解析: %w", err)

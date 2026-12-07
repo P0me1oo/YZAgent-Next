@@ -21,7 +21,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/kernel/singbox"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel/xray"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"golang.org/x/net/proxy"
 )
 
@@ -47,7 +46,7 @@ func TestDirectWireGuardMihomo(t *testing.T) {
 			} else {
 				cfg.CustomOutbound = []map[string]any{{"protocol": "freedom", "tag": "direct", "settings": map[string]any{"redirect": "127.0.0.1:0", "finalRules": []map[string]any{{"action": "allow", "network": "tcp,udp", "ip": []string{"127.0.0.1/32"}}}}}}
 			}
-			var base kernel.Kernel
+			var base kernel.ProxyKernel
 			if name == "singbox" {
 				base = singbox.New(cfg)
 			} else {
@@ -55,8 +54,8 @@ func TestDirectWireGuardMihomo(t *testing.T) {
 			}
 			k := directwg.Wrap(base)
 			t.Cleanup(k.Stop)
-			n := &model.NodeSpec{Protocol: "wireguard", KernelType: name, ListenIP: "127.0.0.1", ServerPort: port, WireGuard: &panel.WireGuardConfig{PrivateKey: serverPrivate, Address: []string{"10.0.0.1/32", "fd7a:797a:1::1/128"}, MTU: 1420}}
-			users := []model.UserSpec{{ID: 1, UUID: "wg-mihomo-test-user", DeviceLimit: 1, WireGuard: &panel.WireGuardPeer{PublicKey: clientPublic, Address: []string{"10.0.0.2/32", "fd7a:797a:1::2/128"}}}}
+			n := &model.NodeSpec{Protocol: "wireguard", KernelType: name, ListenIP: "127.0.0.1", ServerPort: port, WireGuard: &model.WireGuardConfig{PrivateKey: serverPrivate, Address: []string{"10.0.0.1/32", "fd7a:797a:1::1/128"}, MTU: 1420}}
+			users := []model.UserSpec{{ID: 1, UUID: "wg-mihomo-test-user", DeviceLimit: 1, WireGuard: &model.WireGuardPeer{PublicKey: clientPublic, Address: []string{"10.0.0.2/32", "fd7a:797a:1::2/128"}}}}
 			if err = k.Start(t.Context(), n, users, kernel.TLSCert{}); err != nil {
 				t.Fatal(err)
 			}

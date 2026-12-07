@@ -22,7 +22,7 @@ func BenchmarkMonitorHTTPFallbackTick(b *testing.B) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/handshake"):
-			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","host_monitoring":false,"realtime":{"version":1,"traffic_ack":true}}`))
+			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true}}`))
 		case strings.HasSuffix(r.URL.Path, "/begin"):
 			_, _ = w.Write([]byte(`{"data":{"epoch":"bench"}}`))
 		default:
@@ -39,7 +39,7 @@ func BenchmarkMonitorHTTPFallbackTick(b *testing.B) {
 	}))
 	defer server.Close()
 	machines := panel.NewClient(config.PanelConfig{URL: server.URL, MachineID: 1})
-	if _, err := machines.Handshake(); err != nil {
+	if _, err := machines.HandshakeContext(b.Context()); err != nil {
 		b.Fatal(err)
 	}
 	services := make([]*Service, 8)
@@ -49,19 +49,19 @@ func BenchmarkMonitorHTTPFallbackTick(b *testing.B) {
 	}
 	publish := func(s *Service) {
 		s.publishRuntimeState(context.Background())
-		for s.stateActive.Load() {
+		for s.telemetry.stateActive.Load() {
 			runtime.Gosched()
 		}
 	}
 	for i := range services {
 		child := machines.ForNode(i + 1)
-		if _, err := child.Handshake(); err != nil {
+		if _, err := child.HandshakeContext(b.Context()); err != nil {
 			b.Fatal(err)
 		}
-		cp := controlplane.NewMachinePanelControlPlane(child, nil, nil)
+		cp := controlplane.NewMachinePanelControlPlane(child, nil)
 		s, _ := newShutdownReportService()
-		s.source, s.sink = cp, cp
-		s.tracker.Process(nil, addresses, 128)
+		s.cp = cp
+		s.report.tracker.Process(nil, addresses, 128)
 		publish(s)
 		services[i] = s
 	}

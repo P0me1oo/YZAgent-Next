@@ -26,8 +26,8 @@ func newPersistentReportService(t *testing.T, dir string) (*Service, *shutdownRe
 	t.Helper()
 	s, cp := newShutdownReportService()
 	s.cfg = pendingTestConfig(dir, 7)
-	s.pendingStore = newPendingReportStore(s.cfg)
-	if s.pendingStore == nil {
+	s.report.pendingStore = newPendingReportStore(s.cfg)
+	if s.report.pendingStore == nil {
 		t.Fatal("面板节点应启用落盘存储")
 	}
 	return s, cp
@@ -59,8 +59,8 @@ func sumReportedTraffic(reports []controlplane.ReportPayload) [2]int64 {
 			continue
 		}
 		seen[report.ReportID] = true
-		total[0] += report.Traffic[1][0]
-		total[1] += report.Traffic[1][1]
+		total[0] += report.DirectTraffic[1][0]
+		total[1] += report.DirectTraffic[1][1]
 	}
 	return total
 }
@@ -69,17 +69,17 @@ func TestPendingReportStoreRoundTripAndCleanup(t *testing.T) {
 	dir := t.TempDir()
 	store := newPendingReportStore(pendingTestConfig(dir, 7))
 	batch := &pendingBatch{ID: "boot-1", pendingTraffic: pendingTraffic{
-		Traffic:   map[int][2]int64{1: {10, 20}},
+		Direct:    map[int][2]int64{1: {10, 20}},
 		Relay:     map[int][2]int64{2: {3, 4}},
 		RelayUser: map[int]map[int][2]int64{1: {2: {5, 6}}},
 	}}
-	pending := pendingTraffic{Traffic: map[int][2]int64{1: {7, 8}}}
+	pending := pendingTraffic{Direct: map[int][2]int64{1: {7, 8}}}
 	if err := store.save(batch, pending); err != nil {
 		t.Fatal(err)
 	}
 	gotBatch, gotPending, err := store.load()
-	if err != nil || gotBatch == nil || gotBatch.ID != "boot-1" || gotBatch.Traffic[1] != [2]int64{10, 20} ||
-		gotBatch.Relay[2] != [2]int64{3, 4} || gotBatch.RelayUser[1][2] != [2]int64{5, 6} || gotPending.Traffic[1] != [2]int64{7, 8} {
+	if err != nil || gotBatch == nil || gotBatch.ID != "boot-1" || gotBatch.Direct[1] != [2]int64{10, 20} ||
+		gotBatch.Relay[2] != [2]int64{3, 4} || gotBatch.RelayUser[1][2] != [2]int64{5, 6} || gotPending.Direct[1] != [2]int64{7, 8} {
 		t.Fatalf("round trip mismatch: batch=%+v pending=%+v err=%v", gotBatch, gotPending, err)
 	}
 	if err := store.save(nil, pendingTraffic{}); err != nil {
@@ -97,7 +97,7 @@ func TestPendingReportStoreIgnoresOtherNodesAndCorruptFiles(t *testing.T) {
 	if first.path == other.path {
 		t.Fatal("不同节点必须使用不同的保存文件")
 	}
-	if err := first.save(nil, pendingTraffic{Traffic: map[int][2]int64{1: {1, 1}}}); err != nil {
+	if err := first.save(nil, pendingTraffic{Direct: map[int][2]int64{1: {1, 1}}}); err != nil {
 		t.Fatal(err)
 	}
 	if batch, pending, err := other.load(); err != nil || batch != nil || !pending.empty() {
@@ -131,12 +131,12 @@ func TestRestartResendsSavedBatchWithOriginalID(t *testing.T) {
 	second, cp := newPersistentReportService(t, dir)
 	second.restorePendingReports()
 	resent := second.takeReportBatch()
-	if resent.id != sent.id || resent.payload.ReportID != sent.id || resent.payload.Traffic[1] != [2]int64{100, 100} {
-		t.Fatalf("重发批次应沿用原编号和流量: got id=%s traffic=%v", resent.id, resent.payload.Traffic)
+	if resent.id != sent.id || resent.payload.ReportID != sent.id || resent.payload.DirectTraffic[1] != [2]int64{100, 100} {
+		t.Fatalf("重发批次应沿用原编号和流量: got id=%s traffic=%v", resent.id, resent.payload.DirectTraffic)
 	}
 	second.pushReportSync()
 	reports := cp.snapshot()
-	if len(reports) != 2 || reports[1].ReportID == sent.id || reports[1].Traffic[1] != [2]int64{30, 30} {
+	if len(reports) != 2 || reports[1].ReportID == sent.id || reports[1].DirectTraffic[1] != [2]int64{30, 30} {
 		t.Fatalf("尚未组成批次的流量应以新编号单独上报: %+v", reports)
 	}
 	if files := pendingFiles(t, dir); len(files) != 0 {
@@ -152,7 +152,7 @@ func TestShutdownSavesTrafficWhenPanelUnavailable(t *testing.T) {
 	down.onSend = func(controlplane.ReportPayload) error { return errors.New("面板维护中") }
 	recordShutdownTraffic(first, 100)
 	failed := first.takeReportBatch()
-	if err := first.sink.Report(t.Context(), failed.payload); err == nil {
+	if err := first.cp.Report(t.Context(), failed.payload); err == nil {
 		t.Fatal("测试面板应处于故障状态")
 	}
 	first.rememberFailedReport(failed)
@@ -161,12 +161,12 @@ func TestShutdownSavesTrafficWhenPanelUnavailable(t *testing.T) {
 	if got := len(down.snapshot()); got != 1+len(finalReportRetryDelays)+1 {
 		t.Fatalf("退出时应在时限内重试，实际发送 %d 次", got)
 	}
-	if _, err := os.Stat(first.pendingStore.path); err != nil {
+	if _, err := os.Stat(first.report.pendingStore.path); err != nil {
 		t.Fatal("面板不可用时应保留检查点", err)
 	}
 
 	second, up := newPersistentReportService(t, dir)
-	second.tracker = tracker.New()
+	second.report.tracker = tracker.New()
 	second.restorePendingReports()
 	second.pushReportSync()
 	reports := append(down.snapshot(), up.snapshot()...)
@@ -195,7 +195,7 @@ func TestFinalReportRetriesUntilPanelRecovers(t *testing.T) {
 	recordShutdownTraffic(s, 100)
 	s.pushReportSync()
 	reports := cp.snapshot()
-	if len(reports) != 3 || reports[2].ReportID != reports[0].ReportID || s.retryReport != nil {
+	if len(reports) != 3 || reports[2].ReportID != reports[0].ReportID || s.report.retryReport != nil {
 		t.Fatalf("面板恢复后应以同一编号补报成功，实际 %d 次", len(reports))
 	}
 }
@@ -218,16 +218,17 @@ func TestSamplingPersistsInFlightBatchAndNewTraffic(t *testing.T) {
 	s, _ := newPersistentReportService(t, dir)
 	recordShutdownTraffic(s, 100)
 	batch := s.takeReportBatch()
-	s.kernel = &shutdownTrafficKernel{fakeKernel: &fakeKernel{}, traffic: map[int][2]int64{1: {150, 150}}}
+	s.runtime.kernel = &shutdownTrafficKernel{fakeKernel: &fakeKernel{}, traffic: map[int][2]int64{1: {150, 150}}}
 	if _, _, err := s.collectTraffic(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	restored, _ := newPersistentReportService(t, dir)
 	restored.restorePendingReports()
-	if restored.retryReport == nil || restored.retryReport.id != batch.id || restored.retryReport.payload.Traffic[1] != [2]int64{100, 100} {
+	if restored.report.retryReport == nil || restored.report.retryReport.id != batch.id || restored.report.retryReport.payload.DirectTraffic[1] != [2]int64{100, 100} {
 		t.Fatal("采样覆盖了尚未确认的批次")
 	}
-	if got := restored.tracker.FlushTraffic()[1]; got != [2]int64{50, 50} {
+	direct, _ := restored.report.tracker.FlushScopedTraffic()
+	if got := direct[1]; got != [2]int64{50, 50} {
 		t.Fatalf("采样增量未保存: %v", got)
 	}
 }
@@ -238,7 +239,7 @@ func TestDiskFailureKeepsReportIDAndPreventsSending(t *testing.T) {
 	if err := os.WriteFile(blocked, []byte("test"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s.pendingStore.path = filepath.Join(blocked, "report.json")
+	s.report.pendingStore.path = filepath.Join(blocked, "report.json")
 	recordShutdownTraffic(s, 100)
 	batch := s.takeReportBatch()
 	if err := s.sendReport(batch); err == nil || len(cp.snapshot()) != 0 {
@@ -247,12 +248,12 @@ func TestDiskFailureKeepsReportIDAndPreventsSending(t *testing.T) {
 	if s.takeReportBatch().id != batch.id {
 		t.Fatal("磁盘失败不能更换批次编号")
 	}
-	s.pendingStore.path = filepath.Join(t.TempDir(), "report.json")
+	s.report.pendingStore.path = filepath.Join(t.TempDir(), "report.json")
 	if err := s.sendReport(batch); err != nil {
 		t.Fatal(err)
 	}
 	s.forgetCompletedReport(batch)
-	if s.retryReport != nil || len(cp.snapshot()) != 1 || cp.snapshot()[0].ReportID != batch.id {
+	if s.report.retryReport != nil || len(cp.snapshot()) != 1 || cp.snapshot()[0].ReportID != batch.id {
 		t.Fatal("磁盘恢复后应使用原编号完成上报")
 	}
 }

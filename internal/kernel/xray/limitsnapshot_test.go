@@ -15,7 +15,6 @@ func TestConnectionSnapshotExcludesRejectedRegistrationAndKeepsExistingSameIP(t 
 	l.UpdateUsers([]model.UserSpec{{ID: 1, ConnLimit: 1}})
 	d.SetConnLimiter(l)
 	d.checkDeviceLimit(email, "198.51.100.1", true)
-	d.userConnCounter(1).Store(1)
 	for _, source := range []string{"203.0.113.1", "198.51.100.1"} {
 		d.checkDeviceLimit(email, source, true)
 		_, _, _, _, rejected := d.checkConnGate(email, source)

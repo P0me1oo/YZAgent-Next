@@ -27,7 +27,7 @@ func TestLeaseCacheExpiryClosesXrayTransport(t *testing.T) {
 	dispatcher := newTestDispatcher()
 	dispatcher.innerDisp = &admissionDispatcher{}
 	dispatcher.UpdateLimits(map[string]int{userEmail(1): 1}, nil, nil)
-	dispatcher.deviceGate.Store(gate)
+	dispatcher.SetDeviceGate(gate)
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	ctx := session.ContextWithInbound(t.Context(), &session.Inbound{User: &protocol.MemoryUser{Email: userEmail(1)},
@@ -94,7 +94,7 @@ func TestDispatchInvalidPermitReleasesTrackedCountersAndPipes(t *testing.T) {
 
 	dispatcher := newTestDispatcher()
 	dispatcher.UpdateLimits(map[string]int{userEmail(1): 1}, nil, nil)
-	dispatcher.deviceGate.Store(gate)
+	dispatcher.SetDeviceGate(gate)
 	dispatcher.SetRelayRoutes(map[xnet.Port]int{0: 9})
 	cl := limiter.New()
 	cl.UpdateUsers([]model.UserSpec{{ID: 1, ConnLimit: 1}})
@@ -128,7 +128,7 @@ func TestDispatchInvalidPermitReleasesTrackedCountersAndPipes(t *testing.T) {
 		t.Fatalf("expected link pipes interrupted on revoked permit: reader=%v writer=%v",
 			inner.reader.interrupted.Load(), inner.writer.interrupted.Load())
 	}
-	if got := dispatcher.userConnCounter(1).Load(); got != 0 {
+	if got := dispatcher.sessions.UserActiveCount(1); got != 0 {
 		t.Fatalf("concurrent connection quota leaked: %d", got)
 	}
 	alive, connCount := dispatcher.GetConnectionState()

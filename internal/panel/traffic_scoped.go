@@ -8,7 +8,7 @@ import (
 
 const scopedTrafficVersion = "scoped-v2"
 
-func (c *Client) UsesScopedTraffic() bool { return c.scopedAccounting.Load() }
+func (c *Client) UsesScopedTraffic() bool { return c.policy().scopedAccounting.Load() }
 
 // ReportScopedTraffic sends only frozen accounting fields. Machine status
 // and connection samples have their own sequence and are not replayed.

@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
-	"github.com/P0me1oo/YZ-Agent/internal/healthcheck"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/P0me1oo/YZ-Agent/internal/probeauth"
@@ -23,7 +22,7 @@ func TestIndependentHealthIdentityForwarding(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			node := runtimeNode(t, "vless")
 			user := runtimeUser(t, probeauth.UserID)
-			node.HealthCheck = &healthcheck.Config{Enabled: true, Identity: &probeauth.Identity{UUID: user.UUID}}
+			node.HealthCheck = &model.HealthCheckConfig{Enabled: true, Identity: &model.HealthProbeIdentity{UUID: user.UUID}}
 			echo := runtimeEcho(t)
 			core := relayStartCore(t, kind, node, nil, kernel.TLSCert{}, echo.String())
 			forward, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -88,7 +87,7 @@ func TestIndependentHealthIdentityRuntime(t *testing.T) {
 				node := runtimeNode(t, protocol)
 				node.CustomRoutes = nil
 				identity := runtimeUser(t, probeauth.UserID)
-				node.HealthCheck = &healthcheck.Config{Enabled: true, Identity: &probeauth.Identity{UUID: identity.UUID}}
+				node.HealthCheck = &model.HealthCheckConfig{Enabled: true, Identity: &model.HealthProbeIdentity{UUID: identity.UUID}}
 				certificate := runtimeCertificate(t)
 				echo := runtimeEcho(t)
 				core := relayStartCore(t, kind, node, nil, certificate, echo.String())
@@ -141,7 +140,7 @@ func TestIndependentHealthIdentityRuntime(t *testing.T) {
 				runtimeExchange(t, runtimeDial(t, client, target))
 				end()
 				disabled := *node
-				disabled.HealthCheck = &healthcheck.Config{Enabled: false}
+				disabled.HealthCheck = &model.HealthCheckConfig{Enabled: false}
 				if err := core.Reload(t.Context(), &disabled, []model.UserSpec{user}, certificate); err != nil {
 					t.Fatal(err)
 				}
@@ -163,10 +162,10 @@ func TestIndependentHealthIdentityRelayAndSourcePolicy(t *testing.T) {
 			entry := runtimeNode(t, "vless")
 			identity := runtimeUser(t, probeauth.UserID)
 			entry.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Accounting: "routes", Children: []model.RelayChild{{NodeID: 7, Tag: "relay-7", RouteID: 12, Protocol: "vless", Address: "127.0.0.1", Port: landing.ServerPort, Proxy: landing.Relay.Proxy}}}
-			entry.HealthCheck = &healthcheck.Config{Enabled: true, Identity: &probeauth.Identity{UUID: identity.UUID, RelayRoutes: []int{12}}}
+			entry.HealthCheck = &model.HealthCheckConfig{Enabled: true, Identity: &model.HealthProbeIdentity{UUID: identity.UUID, RelayRoutes: []int{12}}}
 			core := relayStartCore(t, kind, entry, nil, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
 			target := singM.ParseSocksaddr("198.51.100.10:80")
-			identity.UUID = relayCredential(identity, 12)
+			identity.UUID = model.RelayCredential(identity, 12)
 			client := runtimeClient(t, entry, identity)
 			end, err := core.(probeAuthorizer).BeginHealthProbe(t.Context(), []string{target.String()}, []string{"127.0.0.1"})
 			if err != nil {
@@ -176,18 +175,18 @@ func TestIndependentHealthIdentityRelayAndSourcePolicy(t *testing.T) {
 			relayMarkerExchange(t, client, "landing", "tcp")
 			relayMarkerReject(t, client, "udp")
 			traffic, ips, count, _ := core.GetUserTraffic(t.Context())
-			relay, _ := core.(kernel.RelayUserTrafficReader).GetRelayUserTraffic(t.Context())
+			relay, _ := core.(kernel.RelayTelemetry).GetRelayUserTraffic(t.Context())
 			if len(traffic) != 0 || len(ips) != 0 || count != 0 || len(relay) != 0 {
 				t.Fatalf("probe charged: traffic=%v ips=%v count=%d relay=%v", traffic, ips, count, relay)
 			}
 			forbidden := identity
-			forbidden.UUID = relayCredential(identity, 11)
+			forbidden.UUID = model.RelayCredential(identity, 11)
 			relayMarkerReject(t, runtimeClient(t, entry, forbidden), "tcp")
 			end()
 			revoked := *entry
 			identityWithoutRoute := *entry.HealthCheck.Identity
 			identityWithoutRoute.RelayRoutes = []int{11}
-			revoked.HealthCheck = &healthcheck.Config{Enabled: true, Identity: &identityWithoutRoute}
+			revoked.HealthCheck = &model.HealthCheckConfig{Enabled: true, Identity: &identityWithoutRoute}
 			if err := core.Reload(t.Context(), &revoked, nil, kernel.TLSCert{}); err != nil {
 				t.Fatal(err)
 			}
@@ -219,7 +218,7 @@ func TestIndependentHealthIdentitySurvivesUserHotUpdates(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			node := runtimeNode(t, "vless")
 			identity := runtimeUser(t, probeauth.UserID)
-			node.HealthCheck = &healthcheck.Config{Enabled: true, Identity: &probeauth.Identity{UUID: identity.UUID}}
+			node.HealthCheck = &model.HealthCheckConfig{Enabled: true, Identity: &model.HealthProbeIdentity{UUID: identity.UUID}}
 			target := singM.ParseSocksaddr("8.8.8.8:443")
 			echo := runtimeEcho(t)
 			core := relayStartCore(t, kind, node, nil, kernel.TLSCert{}, echo.String())
@@ -258,7 +257,7 @@ func TestIndependentHealthIdentitySurvivesUserHotUpdates(t *testing.T) {
 func TestIndependentHealthIdentityRouteOverride(t *testing.T) {
 	node := runtimeNode(t, "vless")
 	identity := runtimeUser(t, probeauth.UserID)
-	node.HealthCheck = &healthcheck.Config{Enabled: true, Identity: &probeauth.Identity{UUID: identity.UUID}}
+	node.HealthCheck = &model.HealthCheckConfig{Enabled: true, Identity: &model.HealthProbeIdentity{UUID: identity.UUID}}
 	echo := runtimeEcho(t)
 	node.CustomRoutes = []map[string]any{{"action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": int(echo.Port)}}
 	core := New(config.KernelConfig{Type: "singbox", LogLevel: "fatal", ConfigDir: t.TempDir()})

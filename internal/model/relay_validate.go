@@ -312,8 +312,8 @@ func validateSingBoxRelayVLESS(network, flow, encryption string, tlsMode int, se
 var relayVLESSNetworks = map[string]string{
 	"tcp": "tcp", "raw": "tcp",
 	"ws": "ws", "websocket": "ws",
-	"grpc":  "grpc",
-	"xhttp": "xhttp", "splithttp": "xhttp",
+	"grpc":        "grpc",
+	"xhttp":       "xhttp",
 	"httpupgrade": "httpupgrade",
 	"http":        "http", "h2": "http",
 	"kcp": "kcp", "mkcp": "kcp",

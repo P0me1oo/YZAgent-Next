@@ -178,7 +178,7 @@ func TestDeviceHandoverHTTPPreservesMachineNodeAuthAndEmptySnapshot(t *testing.T
 	}))
 	defer server.Close()
 	client := NewClient(config.PanelConfig{URL: server.URL, Token: "handover-test-only", MachineID: 3}).ForNode(7)
-	if _, err := client.Handshake(); err != nil || !client.DeviceHandoverSupported() {
+	if _, err := client.HandshakeContext(t.Context()); err != nil || !client.DeviceHandoverSupported() {
 		t.Fatalf("能力握手失败：%v", err)
 	}
 	if reply, err := client.BeginDeviceSession(t.Context(), run); err != nil || reply.Run != run {

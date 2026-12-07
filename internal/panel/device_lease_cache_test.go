@@ -50,7 +50,7 @@ func TestDeviceLeaseCacheHTTPNegotiatesAndPreservesExpiryAndRetirement(t *testin
 	}))
 	defer server.Close()
 	client := NewClient(config.PanelConfig{URL: server.URL, Token: "lease-cache-test-only", NodeID: 7})
-	if _, err := client.Handshake(); err != nil {
+	if _, err := client.HandshakeContext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if reply, err := client.BeginDeviceSession(t.Context(), run); err != nil || reply.LeaseCache != 1 {

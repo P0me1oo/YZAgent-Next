@@ -1,4 +1,4 @@
-// Package buildinfo 提供 Node 构建和内嵌内核的可审计版本信息。
+// Package buildinfo 提供 Agent 构建和内嵌内核的可审计版本信息。
 package buildinfo
 
 import (
@@ -15,17 +15,9 @@ const (
 
 	// sing-box 的 require 版本和 replace 后实际使用的版本需要同时记录。
 	SingBoxRequestedVersion = "v1.14.0"
-	SingBoxResolvedVersion  = "v1.16.0"
+	SingBoxResolvedVersion  = "v1.16.1"
 	SingBoxUpstreamCommit   = "0b8995879f29a9b98ee027bc17b75e101445b238"
-	SingBoxForkCommit       = "ad0c0cfbc7c3827f3058aa666d9f1a3b0e0fd085"
-
-	// SS2022 关闭补丁与 Node 同一提交发布，上游来源保持独立可查。
-	ShadowsocksUpstreamVersion = "v0.2.8"
-	ShadowsocksUpstreamCommit  = "e0612494bafdd1429e9632bc52fd278585d28690"
-
-	// AnyTLS 关闭状态补丁随 Node 源码固定，上游版本单独标识。
-	AnyTLSUpstreamVersion = "v0.0.11"
-	AnyTLSUpstreamCommit  = "130d2e61b8895727bfed4942c535e91b246a9603"
+	SingBoxForkCommit       = "985d201591c763ccf7ff7473b4f0a714ac804570"
 )
 
 // ModuleVersion 返回构建产物中嵌入的模块版本。
@@ -50,14 +42,13 @@ func ModuleVersion(path string) string {
 	return "not-linked"
 }
 
-// Report 生成两个命令行程序共用的版本信息输出。
+// Report 生成命令行程序共用的版本信息输出。
 func Report(binary, version, buildTime, commit string) string {
 	return fmt.Sprintf(
 		"%s %s (built %s, commit %s)\n"+
 			"xray-core: fork %s (upstream %s @ %s; fork commit %s; module %s)\n"+
 			"sing-box: requested %s, resolved %s (upstream commit %s; fork commit %s; module %s)\n"+
-			"sing-shadowsocks: upstream %s @ %s; Node compatibility source %s\n"+
-			"anytls: upstream %s @ %s; Node compatibility source %s",
+			"sing-anytls: module %s",
 		binary,
 		version,
 		buildTime,
@@ -72,11 +63,6 @@ func Report(binary, version, buildTime, commit string) string {
 		SingBoxUpstreamCommit,
 		SingBoxForkCommit,
 		ModuleVersion("github.com/sagernet/sing-box"),
-		ShadowsocksUpstreamVersion,
-		ShadowsocksUpstreamCommit,
-		ModuleVersion("github.com/sagernet/sing-shadowsocks"),
-		AnyTLSUpstreamVersion,
-		AnyTLSUpstreamCommit,
-		ModuleVersion("github.com/anytls/sing-anytls"),
+		ModuleVersion("github.com/sagernet/sing-anytls"),
 	)
 }

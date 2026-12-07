@@ -261,8 +261,14 @@ func TestChunkedHTTPRejectsWrongIdentityAndDigestWithoutPartialUsers(t *testing.
 func TestChunkedHTTPSharedBudgetWaitCanBeCancelled(t *testing.T) {
 	client := NewClient(config.PanelConfig{})
 	node := client.ForNode(1)
-	client.snapshotSlots <- struct{}{}
-	defer func() { <-client.snapshotSlots }()
+	for range cap(client.snapshotSlots) {
+		client.snapshotSlots <- struct{}{}
+	}
+	defer func() {
+		for range cap(client.snapshotSlots) {
+			<-client.snapshotSlots
+		}
+	}()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	manifest, _ := snapshotFixture([]byte(`[]`), "cancelled", 1)

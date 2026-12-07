@@ -2,21 +2,16 @@
 package accesslog
 
 import (
-	"crypto/rand"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/P0me1oo/YZ-Agent/internal/privacy"
+	"github.com/P0me1oo/YZ-Agent/internal/nlog"
 	"golang.org/x/net/idna"
 )
 
@@ -48,13 +43,15 @@ type savedState struct {
 
 type Recorder struct {
 	// 创建后不再改变；中转出站可为单条记录指定实际落地。
-	NodeID  int
-	enabled atomic.Bool
-	dropped atomic.Uint64
-	mu      sync.Mutex
-	queue   []*Batch
-	pending *Batch
-	count   int
+	NodeID   int
+	enabled  atomic.Bool
+	dropped  atomic.Uint64
+	mu       sync.Mutex
+	queue    []*Batch
+	pending  *Batch
+	count    int
+	revision uint64
+	cache    nlog.BatchCache
 }
 
 func (r *Recorder) Enabled() bool { return r != nil && r.enabled.Load() }
@@ -64,6 +61,7 @@ func (r *Recorder) Enable(enabled bool) {
 		r.enabled.Store(enabled)
 	}
 }
+
 func (r *Recorder) Dropped() uint64 {
 	if r == nil {
 		return 0
@@ -73,7 +71,6 @@ func (r *Recorder) Dropped() uint64 {
 
 var hostname = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 var numericAddress = regexp.MustCompile(`^[0-9.]+$`)
-var batchID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
 func Host(value string) string {
 	if ip, err := netip.ParseAddr(value); err == nil && ip.Zone() == "" {
@@ -113,16 +110,20 @@ func (r *Recorder) AddBlock(user, rule int, domain, address string, port uint16,
 		batch = r.queue[len(r.queue)-1]
 	}
 	if batch == nil || batch.sealed || len(batch.Records) >= MaxBatch {
-		var id [16]byte
-		if _, err := rand.Read(id[:]); err != nil {
+		id, err := nlog.NewBatchID()
+		if err != nil {
 			r.dropped.Add(1)
 			return
 		}
-		batch = &Batch{ID: hex.EncodeToString(id[:])}
+		batch = &Batch{ID: id}
 		r.queue = append(r.queue, batch)
 	}
-	batch.Records = append(batch.Records, Record{NodeID: r.NodeID, UserID: user, ConnectedAt: time.Now().Unix(), Destination: host, Port: port, RuleID: rule, Network: network})
+	batch.Records = append(batch.Records, Record{
+		NodeID: r.NodeID, UserID: user, ConnectedAt: time.Now().Unix(),
+		Destination: host, Port: port, RuleID: rule, Network: network,
+	})
 	r.count++
+	r.revision++
 }
 
 // 明确停用访问记录后不再补报旧队列；持久化入口会同步移除空缓存。
@@ -144,6 +145,7 @@ func (r *Recorder) Next() (*Batch, error) {
 		}
 		r.count -= len(r.pending.Records)
 		r.pending = nil
+		r.revision++
 	}
 	valid := r.queue[:0]
 	for _, batch := range r.queue {
@@ -158,6 +160,7 @@ func (r *Recorder) Next() (*Batch, error) {
 			valid = append(valid, batch)
 		} else {
 			r.count -= len(batch.Records)
+			r.revision++
 		}
 	}
 	r.queue = valid
@@ -167,6 +170,7 @@ func (r *Recorder) Next() (*Batch, error) {
 	r.pending = r.queue[0]
 	r.pending.sealed = true
 	r.queue = r.queue[1:]
+	r.revision++
 	return r.pending, nil
 }
 
@@ -176,6 +180,7 @@ func (r *Recorder) Ack(id string) {
 	if r.pending != nil && r.pending.ID == id {
 		r.count -= len(r.pending.Records)
 		r.pending = nil
+		r.revision++
 	}
 }
 
@@ -185,87 +190,57 @@ func (r *Recorder) Save(path string) error {
 	return err
 }
 
+func accessCacheOptions(path string) nlog.BatchCacheOptions {
+	return nlog.BatchCacheOptions{
+		Path:            path,
+		MaxPlainBytes:   16 << 20,
+		TempPattern:     ".access-log-*",
+		RemoveWhenEmpty: true,
+	}
+}
+
 // Checkpoint 一次保存所有已封口的批次，返回这次可安全发送的批次数。
 // 新连接创建新批次；中途退出时可以重发整份快照，面板按固定编号去重。
 func (r *Recorder) Checkpoint(path string) (int, error) {
-	r.mu.Lock()
-	for _, batch := range r.queue {
-		batch.sealed = true
-	}
-	state := savedState{
-		Version: 1,
-		Pending: r.pending,
-		Queue:   append([]*Batch(nil), r.queue...),
-	}
-	r.mu.Unlock()
-	count := len(state.Queue)
-	if state.Pending != nil {
-		count++
-	}
-	return count, writeState(path, state)
-}
-
-func writeState(path string, state savedState) error {
-	release := privacy.LockFileWrite(path)
-	defer release()
-	if path == "" {
-		return nil
-	}
-	if state.Pending == nil && len(state.Queue) == 0 {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+	var count int
+	err := r.cache.Save(accessCacheOptions(path), func(canSkip bool, savedRevision uint64) (uint64, bool, bool, any) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		sealedAny := false
+		for _, batch := range r.queue {
+			if !batch.sealed {
+				batch.sealed = true
+				sealedAny = true
+			}
 		}
-		return nil
-	}
-	data, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
-	data, err = privacy.Protect(path, data)
-	if err != nil {
-		return err
-	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".access-log-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if err = f.Chmod(0600); err == nil {
-		_, err = f.Write(data)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(f.Name(), path)
+		if sealedAny {
+			r.revision++
+		}
+		count = len(r.queue)
+		if r.pending != nil {
+			count++
+		}
+		empty := r.pending == nil && len(r.queue) == 0
+		if canSkip && r.revision == savedRevision {
+			return r.revision, true, empty, nil
+		}
+		return r.revision, false, empty, savedState{
+			Version: 1,
+			Pending: r.pending,
+			Queue:   append([]*Batch(nil), r.queue...),
+		}
+	})
+	return count, err
 }
 
 func (r *Recorder) Restore(path string) error {
-	if path == "" {
-		return nil
-	}
-	data, err := privacy.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	var state savedState
+	found, err := r.cache.Restore(accessCacheOptions(path), &state)
 	if err != nil {
 		return err
 	}
-	if len(data) > 16<<20 {
-		return errors.New("访问记录缓存过大")
-	}
-	var state savedState
-	if err = json.Unmarshal(data, &state); err != nil {
-		return errors.New("访问记录缓存格式无效")
+	if !found {
+		return nil
 	}
 	count := 0
 	batches := append([]*Batch(nil), state.Queue...)
@@ -286,7 +261,7 @@ func (r *Recorder) Restore(path string) error {
 	}
 	seen := make(map[string]bool)
 	for _, batch := range batches {
-		if batch == nil || !batchID.MatchString(batch.ID) || seen[batch.ID] || len(batch.Records) == 0 || len(batch.Records) > MaxBatch {
+		if batch == nil || !nlog.ValidBatchID(batch.ID) || seen[batch.ID] || len(batch.Records) == 0 || len(batch.Records) > MaxBatch {
 			return errors.New("访问记录缓存批次无效")
 		}
 		seen[batch.ID] = true
@@ -303,5 +278,6 @@ func (r *Recorder) Restore(path string) error {
 	defer r.mu.Unlock()
 	r.queue, r.pending = state.Queue, state.Pending
 	r.count = count
+	r.revision++
 	return nil
 }

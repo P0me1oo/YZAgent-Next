@@ -9,24 +9,31 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// writeKernelFixture writes a two-instance config, optionally tagging the second
-// instance with a node type.
-func writeKernelFixture(t *testing.T, nodeType string) string {
+func writeKernelFixture(t *testing.T, standaloneProtocol string) string {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yml")
 
-	second := ""
-	if nodeType != "" {
-		second = "\n        node_type: " + nodeType
+	second := `      panel:
+        url: https://panel.example.test
+      machine:
+        machine_id: 9
+        token_env: B_KEY`
+	if standaloneProtocol != "" {
+		second = `      standalone:
+        enabled: true
+        node:
+          protocol: ` + standaloneProtocol + `
+          server_port: 443`
 	}
 
 	content := `instances:
     - id: inst-a
       panel:
         url: https://panel.example.test
+      machine:
+        machine_id: 7
         token_env: A_KEY
-        node_id: 7
       kernel:
         type: singbox
         log_level: warn
@@ -34,10 +41,7 @@ func writeKernelFixture(t *testing.T, nodeType string) string {
         level: info
         output: stdout
     - id: inst-b
-      panel:
-        url: https://panel.example.test
-        token_env: B_KEY
-        node_id: 9` + second + `
+` + second + `
       kernel:
         type: singbox
         log_level: warn
@@ -59,10 +63,7 @@ func kernelTypes(t *testing.T, path string) map[string]string {
 	}
 	var parsed struct {
 		Instances []struct {
-			ID    string `yaml:"id"`
-			Panel struct {
-				NodeID int `yaml:"node_id"`
-			} `yaml:"panel"`
+			ID     string `yaml:"id"`
 			Kernel struct {
 				Type string `yaml:"type"`
 			} `yaml:"kernel"`
@@ -95,7 +96,6 @@ func TestConfigKernelSwitchesAllInstances(t *testing.T) {
 		}
 	}
 
-	// Switching back must work too.
 	if err := runConfigKernel([]string{"singbox", "--config", path}); err != nil {
 		t.Fatalf("switch back: %v", err)
 	}
@@ -106,7 +106,6 @@ func TestConfigKernelSwitchesAllInstances(t *testing.T) {
 	}
 }
 
-// Re-running the same switch must be a no-op rather than an error.
 func TestConfigKernelIsIdempotent(t *testing.T) {
 	path := writeKernelFixture(t, "")
 
@@ -122,7 +121,6 @@ func TestConfigKernelIsIdempotent(t *testing.T) {
 	}
 }
 
-// --instance must leave every other instance untouched.
 func TestConfigKernelTargetsSingleInstance(t *testing.T) {
 	path := writeKernelFixture(t, "")
 
@@ -153,7 +151,6 @@ func TestConfigKernelUnknownInstanceFails(t *testing.T) {
 	}
 }
 
-// A node whose inbound xray cannot serve must not be switched silently.
 func TestConfigKernelRefusesUnsupportedInbound(t *testing.T) {
 	for _, nodeType := range []string{"tuic", "anytls", "mieru", "naive"} {
 		t.Run(nodeType, func(t *testing.T) {
@@ -185,7 +182,6 @@ func TestConfigKernelForceOverridesRefusal(t *testing.T) {
 	}
 }
 
-// Switching to sing-box is always allowed, since it is the superset kernel.
 func TestConfigKernelToSingboxAllowedForAnyNodeType(t *testing.T) {
 	path := writeKernelFixture(t, "tuic")
 
@@ -220,7 +216,6 @@ func TestConfigKernelRejectsBadInput(t *testing.T) {
 	}
 }
 
-// Xray remains the fallback when an instance has no explicit kernel type.
 func TestConfigKernelTreatsEmptyTypeAsXray(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yml")
@@ -228,8 +223,9 @@ func TestConfigKernelTreatsEmptyTypeAsXray(t *testing.T) {
     - id: inst-a
       panel:
         url: https://panel.example.test
+      machine:
+        machine_id: 7
         token_env: A_KEY
-        node_id: 7
       kernel:
         log_level: warn
       log:
@@ -243,7 +239,6 @@ func TestConfigKernelTreatsEmptyTypeAsXray(t *testing.T) {
 	if err := runConfigKernel([]string{"xray", "--config", path}); err != nil {
 		t.Fatalf("switch: %v", err)
 	}
-	// Already effectively Xray, so the file keeps an empty type.
 	if got := kernelTypes(t, path)["inst-a"]; got != "" {
 		t.Fatalf("inst-a = %q, want empty type", got)
 	}
@@ -271,8 +266,9 @@ instances:
   - id: inst-a
     panel:
       url: https://panel.example.test
+    machine:
+      machine_id: 7
       token_env: A_KEY
-      node_id: 7
     kernel:
       type: singbox
       config_dir: /etc/yz-agent/inst-a

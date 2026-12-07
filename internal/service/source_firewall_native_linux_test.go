@@ -87,28 +87,28 @@ func TestNativeSourceSOCKSRuntime(t *testing.T) {
 				}
 			}
 			cfg := config.KernelConfig{Type: kind, LogLevel: "fatal", ConfigDir: t.TempDir()}
-			var core kernel.Kernel
+			var core kernel.ProxyKernel
 			if kind == "xray" {
 				core = xray.New(cfg)
 			} else {
 				core = singbox.New(cfg)
 			}
 			s := newTestService(&fakeKernel{})
-			s.kernel, s.cfg.Kernel = core, cfg
+			s.runtime.kernel, s.cfg.Kernel = core, cfg
 			manager, err := firewall.New(config.FirewallConfig{Backend: os.Getenv("YZ_FIREWALL_BACKEND"), SourceBackend: os.Getenv("YZ_FIREWALL_REDIRECT"), StateDir: t.TempDir()}, filepath.Join(t.TempDir(), "config.yml"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			s.SetFirewallController(manager)
-			s.timeConsumer = "source-socks/" + kind
+			s.runtime.timeConsumer = "source-socks/" + kind
 			t.Cleanup(func() {
 				s.stopKernel()
 				if err := manager.Close(); err != nil {
 					t.Error(err)
 				}
 			})
-			s.lastConfig = &model.NodeSpec{Protocol: "socks", ServerPort: 28463, ListenIP: "::", SourcePolicy: &sourcepolicy.Policy{Mode: "whitelist", AllowIPs: []string{"198.51.100.7"}}}
-			s.lastUsers = []model.UserSpec{{ID: 1, UUID: randomRelayTestID()}}
+			s.runtime.lastConfig = &model.NodeSpec{Protocol: "socks", ServerPort: 28463, ListenIP: "::", SourcePolicy: &sourcepolicy.Policy{Mode: "whitelist", AllowIPs: []string{"198.51.100.7"}}}
+			s.runtime.lastUsers = []model.UserSpec{{ID: 1, UUID: randomRelayTestID()}}
 			probe := func(allowed bool, family6 ...bool) {
 				t.Helper()
 				allowed6 := allowed
@@ -127,19 +127,19 @@ func TestNativeSourceSOCKSRuntime(t *testing.T) {
 					t.Fatalf("SOCKS5 握手隔离探测失败：%v\n%s", err, output)
 				}
 			}
-			if !s.startKernel(context.Background(), s.lastConfig, s.lastUsers) {
+			if !s.startKernel(context.Background(), s.runtime.lastConfig, s.runtime.lastUsers) {
 				if os.Getenv("YZ_FIREWALL_REDIRECT") == "nftables" {
 					if output, debugErr := exec.Command("nft", "--json", "--numeric-priority", "list", "ruleset").CombinedOutput(); debugErr == nil {
 						t.Logf("nft 规则集：%s", output)
 					}
 				}
-				t.Fatalf("受保护启动失败：%v", s.runtimeError)
+				t.Fatalf("受保护启动失败：%v", s.runtime.err)
 			}
 			probe(false)
-			allowed := *s.lastConfig
+			allowed := *s.runtime.lastConfig
 			allowed.SourcePolicy = &sourcepolicy.Policy{Mode: "whitelist", AllowIPs: []string{"192.0.2.2", "2001:db8:1::2"}}
 			if !s.applyConfigUpdate(context.Background(), &allowed, computeConfigHash(&allowed)) {
-				t.Fatalf("允许来源更新失败：%v", s.runtimeError)
+				t.Fatalf("允许来源更新失败：%v", s.runtime.err)
 			}
 			probe(true)
 			if !s.applyChanges(context.Background(), true, false) {
@@ -156,12 +156,12 @@ func TestNativeSourceSOCKSRuntime(t *testing.T) {
 				manual := blocked
 				manual.AutoFirewall = new(false)
 				if !s.applyConfigUpdate(context.Background(), &manual, computeConfigHash(&manual)) {
-					t.Fatalf("退出防火墙接管失败: %v", s.runtimeError)
+					t.Fatalf("退出防火墙接管失败: %v", s.runtime.err)
 				}
 				probe(true, false)
 				allowed.AutoFirewall = new(true)
 				if !s.applyConfigUpdate(context.Background(), &allowed, computeConfigHash(&allowed)) {
-					t.Fatalf("重新接管失败: %v", s.runtimeError)
+					t.Fatalf("重新接管失败: %v", s.runtime.err)
 				}
 				probe(true)
 			}

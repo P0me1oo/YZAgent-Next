@@ -56,7 +56,7 @@ func TestRelayIdentityMappingAndCollision(t *testing.T) {
 	}
 	other := user
 	other.ID++
-	other.UUID = relayCredential(user, 99)
+	other.UUID = model.RelayCredential(user, 99)
 	if model.ValidateRelayUsers(node, []model.UserSpec{user, other}) == nil {
 		t.Fatal("路由字节覆盖后的身份碰撞必须拒绝")
 	}
@@ -64,22 +64,22 @@ func TestRelayIdentityMappingAndCollision(t *testing.T) {
 		t.Fatal("重复用户 ID 必须拒绝")
 	}
 	other = runtimeUser(t, user.ID)
-	if relayUserName(user, 12) == relayUserName(other, 12) {
+	if model.RelayUserName(user, 12) == model.RelayUserName(other, 12) {
 		t.Fatal("凭据轮换必须使旧会话身份失效")
 	}
-	if strings.Contains(relayUserName(user, 12), user.UUID) {
+	if strings.Contains(model.RelayUserName(user, 12), user.UUID) {
 		t.Fatal("内部名称泄露认证凭据")
 	}
 	tracker := NewConnTracker(0)
 	tracker.setNodeUsers(node, []model.UserSpec{user})
 	for _, route := range []int{11, 12} {
-		canonical, id, stats, _, allowed := tracker.resolveUser(relayUserName(user, route), nil)
+		canonical, id, stats, _, allowed := tracker.resolveUser(model.RelayUserName(user, route), nil)
 		if canonical != user.UUID || id != user.ID || stats == nil || !allowed {
 			t.Fatal("线路身份没有映射回原用户")
 		}
 	}
 	tracker.setNodeUsers(node, []model.UserSpec{other})
-	if _, _, _, _, allowed := tracker.resolveUser(relayUserName(user, 12), nil); allowed {
+	if _, _, _, _, allowed := tracker.resolveUser(model.RelayUserName(user, 12), nil); allowed {
 		t.Fatal("凭据轮换后仍接受旧会话身份")
 	}
 }
@@ -102,7 +102,7 @@ func TestRelayPacketCountersUseActualOutbound(t *testing.T) {
 	tracker.SetSpeedLimitFunc(func(value string) *rate.Limiter { seenSpeedUUID = value; return nil })
 	for _, tag := range []string{"relay-7", "direct"} {
 		wrapped := tracker.RoutedPacketConnection(context.Background(), &counterTestPacketConn{reads: [][]byte{[]byte("request")}},
-			testInboundContext(relayUserName(user, 12), "127.0.0.1"), nil, relayTestOutbound{tag: tag})
+			testInboundContext(model.RelayUserName(user, 12), "127.0.0.1"), nil, relayTestOutbound{tag: tag})
 		if _, err := singBufio.CopyPacket(&counterTestPacketConn{}, wrapped); !errors.Is(err, io.EOF) {
 			t.Fatal(err)
 		}
@@ -138,21 +138,21 @@ func TestRelayAliveUsesActualOutbound(t *testing.T) {
 	tracker := NewConnTracker(0)
 	tracker.setNodeUsers(node, []model.UserSpec{user})
 	relay := tracker.RoutedPacketConnection(context.Background(), &counterTestPacketConn{},
-		testInboundContext(relayUserName(user, 12), "198.51.100.7"), nil, relayTestOutbound{tag: "relay-7"})
+		testInboundContext(model.RelayUserName(user, 12), "198.51.100.7"), nil, relayTestOutbound{tag: "relay-7"})
 	direct := tracker.RoutedPacketConnection(context.Background(), &counterTestPacketConn{},
-		testInboundContext(relayUserName(user, 11), "198.51.100.8"), nil, relayTestOutbound{tag: "direct"})
-	alive := tracker.relaySourceSnapshot()
+		testInboundContext(model.RelayUserName(user, 11), "198.51.100.8"), nil, relayTestOutbound{tag: "direct"})
+	alive := tracker.sessions.RelayUserAlive()
 	if !alive[user.ID][7]["198.51.100.7"] || !alive[user.ID][0]["198.51.100.8"] || len(alive[user.ID]) != 2 {
 		t.Fatalf("在线来源没有按实际出网节点拆分: %v", alive)
 	}
 	_ = relay.Close()
 	_ = relay.Close()
-	alive = tracker.relaySourceSnapshot()
+	alive = tracker.sessions.RelayUserAlive()
 	if len(alive[user.ID]) != 1 || !alive[user.ID][0]["198.51.100.8"] {
 		t.Fatalf("关闭落地连接后应只剩入口直连来源: %v", alive)
 	}
 	_ = direct.Close()
-	if alive := tracker.relaySourceSnapshot(); alive != nil {
+	if alive := tracker.sessions.RelayUserAlive(); alive != nil {
 		t.Fatalf("全部关闭后不应保留来源: %v", alive)
 	}
 
@@ -160,7 +160,7 @@ func TestRelayAliveUsesActualOutbound(t *testing.T) {
 	plain.setNodeUsers(&model.NodeSpec{Protocol: "vless"}, []model.UserSpec{user})
 	conn := plain.RoutedPacketConnection(context.Background(), &counterTestPacketConn{},
 		testInboundContext(user.UUID, "198.51.100.9"), nil, relayTestOutbound{tag: "direct"})
-	if alive := plain.relaySourceSnapshot(); alive != nil {
+	if alive := plain.sessions.RelayUserAlive(); alive != nil {
 		t.Fatalf("普通节点不应按出网节点登记来源: %v", alive)
 	}
 	_ = conn.Close()
@@ -171,20 +171,24 @@ func TestRelayConnectionSnapshotCountsPacketsFromOneSource(t *testing.T) {
 	tracker := NewConnTracker(0)
 	tracker.setNodeUsers(testRelayNode(), []model.UserSpec{user})
 	first := tracker.RoutedPacketConnection(context.Background(), &counterTestPacketConn{},
-		testInboundContext(relayUserName(user, 12), "198.51.100.7"), nil, relayTestOutbound{tag: "relay-7"})
+		testInboundContext(model.RelayUserName(user, 12), "198.51.100.7"), nil, relayTestOutbound{tag: "relay-7"})
 	second := tracker.RoutedPacketConnection(context.Background(), &counterTestPacketConn{},
-		testInboundContext(relayUserName(user, 12), "198.51.100.7"), nil, relayTestOutbound{tag: "relay-7"})
-	users, nodes, err := (&SingBox{connTracker: tracker}).GetConnectionSnapshot(context.Background())
-	if err != nil || users[user.ID] != 2 || nodes[user.ID][7] != 2 || len(tracker.relaySourceSnapshot()[user.ID][7]) != 1 {
-		t.Fatalf("同一来源的两条连接应计为 2，而来源只计 1: users=%v nodes=%v err=%v", users, nodes, err)
+		testInboundContext(model.RelayUserName(user, 12), "198.51.100.7"), nil, relayTestOutbound{tag: "relay-7"})
+	_, ips, connCount := tracker.GetUserTraffic()
+	if connCount != 2 || !ips[user.ID]["198.51.100.7"] || len(tracker.sessions.RelayUserAlive()[user.ID][7]) != 1 {
+		t.Fatalf("同一来源的两条连接应计为 2，而来源只计 1: conns=%d ips=%v", connCount, ips)
 	}
 	_ = first.Close()
 	_ = first.Close()
-	users, nodes, _ = (&SingBox{connTracker: tracker}).GetConnectionSnapshot(context.Background())
-	if users[user.ID] != 1 || nodes[user.ID][7] != 1 {
-		t.Fatalf("重复关闭后应只扣减一次: users=%v nodes=%v", users, nodes)
+	_, _, connCount = tracker.GetUserTraffic()
+	if connCount != 1 || len(tracker.sessions.RelayUserAlive()[user.ID][7]) != 1 {
+		t.Fatalf("重复关闭后应只扣减一次: conns=%d", connCount)
 	}
 	_ = second.Close()
+	_, _, connCount = tracker.GetUserTraffic()
+	if connCount != 0 || tracker.sessions.RelayUserAlive() != nil {
+		t.Fatalf("全部关闭后连接数与来源应清零: conns=%d", connCount)
+	}
 }
 
 func BenchmarkSingBoxRelayConfig(b *testing.B) {

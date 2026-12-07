@@ -2,19 +2,14 @@ package xray
 
 import (
 	"encoding/base64"
-	"encoding/pem"
 	"fmt"
-	"github.com/P0me1oo/YZ-Agent/internal/privacy"
 	"maps"
-	"net"
-	"net/netip"
 	"strings"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
-	"github.com/P0me1oo/YZ-Agent/internal/xhttp"
 	xrayTLS "github.com/xtls/xray-core/transport/internet/tls"
 )
 
@@ -132,11 +127,6 @@ func buildConfigWithGuards(kcfg config.KernelConfig, nc *model.NodeSpec, users [
 	return cfg, protectDirectOutbounds(outbounds, kcfg.CustomOutbound, nc.PanelManaged)
 }
 
-var privateDestinationCIDRs = []string{
-	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
-	"172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "::/127", "fc00::/7", "fe80::/10",
-}
-
 func protectDirectOutbounds(outbounds, local []M, panelManaged bool) map[string]bool {
 	localTags := make(map[string]bool, len(local))
 	for _, outbound := range local {
@@ -157,7 +147,7 @@ func protectDirectOutbounds(outbounds, local []M, panelManaged bool) map[string]
 		}
 		protected[tag] = true
 		settings = cloneWithout(settings, []string{"finalRules"})
-		settings["finalRules"] = []M{{"action": "block", "ip": privateDestinationCIDRs, "blockDelay": "0"}}
+		settings["finalRules"] = []M{{"action": "block", "ip": kernel.PrivateDestinationCIDRs(), "blockDelay": "0"}}
 		outbound["settings"] = settings
 	}
 	return protected
@@ -443,31 +433,8 @@ func buildTrojan(base M, kcfg config.KernelConfig, nc *model.NodeSpec, users []m
 	return base
 }
 
-type ss2022Config struct {
-	method string
-	size   int
-}
-
-var ss2022Methods = map[string]ss2022Config{
-	"2022-blake3-aes-128-gcm":       {"2022-blake3-aes-128-gcm", 16},
-	"2022-blake3-aes-256-gcm":       {"2022-blake3-aes-256-gcm", 32},
-	"2022-blake3-chacha20-poly1305": {"2022-blake3-chacha20-poly1305", 32},
-}
-
-// ss2022UserKey 与面板生成订阅密码时的 uuidToBase64 规则保持一致：
-// 截取 UUID 文本的前 size 个字节，再使用标准 Base64 编码。
-// 完整配置和 UserManager 热更新必须复用同一转换，否则 UUID 轮换后
-// 动态加入的用户会得到与客户端订阅不同的 SS2022 密钥。
-func ss2022UserKey(uuid string, size int) string {
-	raw := []byte(uuid)
-	if len(raw) > size {
-		raw = raw[:size]
-	}
-	return base64.StdEncoding.EncodeToString(raw)
-}
-
 func buildShadowsocks(base M, nc *model.NodeSpec, users []model.UserSpec) M {
-	ss2022, isSS2022 := ss2022Methods[nc.Cipher]
+	keySize, isSS2022 := kernel.SS2022KeySize(nc.Cipher)
 
 	clients := make([]M, 0, len(users))
 
@@ -477,7 +444,7 @@ func buildShadowsocks(base M, nc *model.NodeSpec, users []model.UserSpec) M {
 		for i := range users {
 			u := &users[i]
 			clients = append(clients, M{
-				"password": ss2022UserKey(u.UUID, ss2022.size),
+				"password": kernel.DeriveSS2022UserKey(u.UUID, keySize),
 				"email":    userEmail(u.ID),
 			})
 		}
@@ -604,7 +571,7 @@ func buildHysteria(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel
 			"certificates": []M{tlsCert},
 			"alpn":         []string{"h3"},
 		}
-		if echKeys := extractECHServerKeys(nc.TLSSettings); echKeys != "" {
+		if echKeys := kernel.ExtractECHServerKeys(nc.TLSSettings); echKeys != "" {
 			tlsSettings["echServerKeys"] = echKeys
 		}
 		ss["tlsSettings"] = tlsSettings
@@ -630,25 +597,16 @@ func applyStreamSettings(base M, kcfg config.KernelConfig, nc *model.NodeSpec, t
 
 	// TLS
 	if nc.TLS == 1 {
+		spec := kernel.ExtractServerTLS(nc)
 		tlsSettings := M{}
-		if alpn := xhttp.ALPN(nc.TLSSettings); len(alpn) > 0 {
-			tlsSettings["alpn"] = alpn
+		if len(spec.ALPN) > 0 {
+			tlsSettings["alpn"] = spec.ALPN
 		}
-		serverName := nc.ServerName
-		if serverName == "" && nc.Host != "" {
-			serverName = nc.Host
+		if spec.ServerName != "" {
+			tlsSettings["serverName"] = spec.ServerName
 		}
-		if serverName != "" {
-			tlsSettings["serverName"] = serverName
-		}
-		if nc.TLSSettings != nil {
-			if sn, ok := nc.TLSSettings["server_name"]; ok && sn != "" {
-				tlsSettings["serverName"] = sn
-			}
-			// ECH server-side: extract key from tls_settings.ech
-			if echKeys := extractECHServerKeys(nc.TLSSettings); echKeys != "" {
-				tlsSettings["echServerKeys"] = echKeys
-			}
+		if echKeys := spec.ECH.XrayServerKeys(); echKeys != "" {
+			tlsSettings["echServerKeys"] = echKeys
 		}
 		if network == "hysteria" {
 			tlsSettings["alpn"] = []string{"h3"}
@@ -659,10 +617,6 @@ func applyStreamSettings(base M, kcfg config.KernelConfig, nc *model.NodeSpec, t
 				"key":         []string{string(tc.KeyPEM)},
 			}
 			tlsSettings["certificates"] = []M{tlsCert}
-		} else {
-			// Fallback placeholder for auto-TLS environments.
-			// Xray allows empty certificates array in more cases than sing-box,
-			// but providing a placeholder helps documentation.
 		}
 		ss["security"] = "tls"
 		ss["tlsSettings"] = tlsSettings
@@ -715,40 +669,22 @@ func buildRealitySettings(kcfg config.KernelConfig, nc *model.NodeSpec) M {
 		"minClientVer": kcfg.RealityMinClientVersion(),
 	}
 
-	if nc.TLSSettings == nil {
+	spec := kernel.ExtractServerReality(nc)
+	if !spec.HasSettings {
 		return reality
 	}
-
-	if pk, ok := nc.TLSSettings["private_key"]; ok {
-		reality["privateKey"] = pk
+	if spec.HasPrivateKey {
+		reality["privateKey"] = spec.PrivateKey
 	}
-	if sid, ok := nc.TLSSettings["short_id"]; ok {
-		switch v := sid.(type) {
-		case string:
-			reality["shortIds"] = []string{v}
-		case []interface{}:
-			ids := make([]string, 0, len(v))
-			for _, item := range v {
-				ids = append(ids, fmt.Sprintf("%v", item))
-			}
-			reality["shortIds"] = ids
-		}
+	if spec.HasShortIDs {
+		reality["shortIds"] = spec.ShortIDs
 	}
-
-	if dest, ok := nc.TLSSettings["dest"]; ok {
-		destStr := fmt.Sprintf("%v", dest)
-		if host, port, ok := model.RealityOrigin(destStr, 443); ok {
-			destStr = net.JoinHostPort(host, fmt.Sprint(port))
-		}
-		reality["dest"] = destStr
+	if spec.HasDest {
+		reality["dest"] = spec.Dest
 	}
-	if sn, ok := nc.TLSSettings["server_name"]; ok {
-		reality["serverNames"] = []string{fmt.Sprintf("%v", sn)}
-		if _, exists := reality["dest"]; !exists {
-			reality["dest"] = net.JoinHostPort(fmt.Sprint(sn), "443")
-		}
+	if spec.HasServerName {
+		reality["serverNames"] = []string{spec.ServerName}
 	}
-
 	return reality
 }
 
@@ -780,20 +716,8 @@ func buildRouting(rules []model.RouteRule, customRouteRules []model.CustomRouteR
 	}
 
 	xrayRules = append(xrayRules, M{
-		"type": "field",
-		"ip": []string{
-			"10.0.0.0/8",
-			"100.64.0.0/10",
-			"127.0.0.0/8",
-			"169.254.0.0/16",
-			"172.16.0.0/12",
-			"192.0.0.0/24",
-			"192.168.0.0/16",
-			"198.18.0.0/15",
-			"fc00::/7",
-			"fe80::/10",
-			"::1/128",
-		},
+		"type":        "field",
+		"ip":          kernel.PrivateDestinationCIDRs(),
 		"outboundTag": "block",
 	})
 
@@ -826,87 +750,42 @@ func buildRouting(rules []model.RouteRule, customRouteRules []model.CustomRouteR
 // 域名和 IP 各生成一条规则，二者任一命中即可；协议、端口和网络写入每条规则，必须同时满足。
 // 只有附加条件时生成一条不限目标地址的规则；没有任何条件的路由不生成规则。
 func compilePanelRouteRule(rule model.RouteRule) []M {
-	conditions, err := model.PanelRouteConditions(rule)
+	parsed, ok, err := kernel.ParsePanelRoute(rule)
 	if err != nil {
 		nlog.Core().Warn("xray: panel route skipped", "id", rule.ID, "error", err)
 		return nil
 	}
-
-	var sites, suffixes, ips []string
-	hasAddress := false
-	for _, item := range rule.Match {
-		item = strings.TrimSpace(item)
-		if item == "" {
-			continue
-		}
-		hasAddress = true
-		if addr, err := netip.ParseAddr(item); err == nil {
-			ips = append(ips, addr.String())
-			continue
-		}
-		if strings.HasPrefix(item, "geoip:") || strings.Contains(item, "/") {
-			ips = append(ips, item)
-			continue
-		}
-		if strings.HasPrefix(item, "geosite:") {
-			sites = append(sites, item)
-			continue
-		}
-		if strings.HasPrefix(item, "domain:") || strings.HasPrefix(item, "full:") {
-			suffixes = append(suffixes, item)
-			continue
-		}
-		if suffix := strings.TrimSpace(strings.TrimPrefix(item, "*.")); suffix != "" {
-			suffixes = append(suffixes, "domain:"+suffix)
-		}
-	}
-	domains := append(sites, suffixes...)
-	// 填写的目标地址全部无效时整条跳过，不能退化成只按附加条件匹配。
-	if hasAddress && len(domains) == 0 && len(ips) == 0 {
-		return nil
-	}
-	if !hasAddress && conditions.Empty() {
+	if !ok {
 		return nil
 	}
 
-	action := model.RouteAction{Type: "block"}
-	switch rule.Action {
-	case "direct":
-		action.Type = "direct"
-	case "proxy":
-		action.Type = "route"
-		action.Target = rule.ActionValue
-	}
-	outbound := xrayOutboundForAction(action)
-	if rule.Action == "block" && rule.ID > 0 {
-		outbound = model.PanelBlockTag(rule.ID)
-	}
+	outbound := kernel.PanelRouteOutbound(rule, false)
 	newRule := func() M {
 		compiled := M{"type": "field", "outboundTag": outbound}
-		if len(conditions.Protocols) > 0 {
-			compiled["protocol"] = copyStrings(conditions.Protocols)
+		if len(parsed.Conditions.Protocols) > 0 {
+			compiled["protocol"] = kernel.CopyStrings(parsed.Conditions.Protocols)
 		}
-		if len(conditions.Ports) > 0 {
-			compiled["port"] = strings.Join(conditions.Ports, ",")
+		if len(parsed.Conditions.Ports) > 0 {
+			compiled["port"] = strings.Join(parsed.Conditions.Ports, ",")
 		}
-		if len(conditions.Networks) > 0 {
-			compiled["network"] = strings.Join(conditions.Networks, ",")
+		if len(parsed.Conditions.Networks) > 0 {
+			compiled["network"] = strings.Join(parsed.Conditions.Networks, ",")
 		}
 		return compiled
 	}
 
 	var compiled []M
-	if len(domains) > 0 {
+	if len(parsed.XrayDomains) > 0 {
 		domainRule := newRule()
-		domainRule["domain"] = domains
+		domainRule["domain"] = parsed.XrayDomains
 		compiled = append(compiled, domainRule)
 	}
-	if len(ips) > 0 {
+	if len(parsed.XrayIPs) > 0 {
 		ipRule := newRule()
-		ipRule["ip"] = ips
+		ipRule["ip"] = parsed.XrayIPs
 		compiled = append(compiled, ipRule)
 	}
-	if !hasAddress {
+	if !parsed.HasAddress {
 		compiled = append(compiled, newRule())
 	}
 	return compiled
@@ -916,16 +795,16 @@ func compileCustomRouteRule(rule model.CustomRouteRule) []M {
 	if rule.Disabled {
 		return nil
 	}
-	base := M{"type": "field", "outboundTag": xrayOutboundForAction(rule.Action)}
+	base := M{"type": "field", "outboundTag": kernel.CustomRouteOutbound(rule.Action)}
 	for field, values := range map[string][]string{"port": rule.Match.Ports, "network": rule.Match.Networks, "sourcePort": rule.Match.SourcePorts} {
 		if len(values) > 0 {
 			base[field] = strings.Join(values, ",")
 		}
 	}
 	if len(rule.Match.SourceCIDRs) > 0 {
-		base["source"] = copyStrings(rule.Match.SourceCIDRs)
+		base["source"] = kernel.CopyStrings(rule.Match.SourceCIDRs)
 	}
-	domains := copyStrings(rule.Match.Domains)
+	domains := kernel.CopyStrings(rule.Match.Domains)
 	for _, suffix := range rule.Match.DomainSuffixes {
 		if suffix = strings.TrimSpace(suffix); suffix != "" {
 			domains = append(domains, "domain:"+suffix)
@@ -939,52 +818,13 @@ func compileCustomRouteRule(rule model.CustomRouteRule) []M {
 	}
 	if len(rule.Match.IPCIDRs) > 0 {
 		entry := maps.Clone(base)
-		entry["ip"] = copyStrings(rule.Match.IPCIDRs)
+		entry["ip"] = kernel.CopyStrings(rule.Match.IPCIDRs)
 		rules = append(rules, entry)
 	}
 	if len(rules) == 0 && len(base) > 2 {
 		rules = append(rules, base)
 	}
 	return rules
-}
-
-func xrayOutboundForAction(action model.RouteAction) string {
-	switch action.Type {
-	case "direct":
-		return "direct"
-	case "route":
-		if action.Target != "" {
-			return action.Target
-		}
-		return "block"
-	default:
-		return "block"
-	}
-}
-
-func copyStrings(src []string) []string {
-	if len(src) == 0 {
-		return nil
-	}
-	out := make([]string, len(src))
-	copy(out, src)
-	return out
-}
-
-// sanitizeEmptyArrays recursively removes empty slices from a map.
-// PHP encodes empty objects as [] instead of {}; xray-core rejects []
-// for fields that expect struct types (e.g. sockopt, tlsSettings).
-func sanitizeEmptyArrays(m map[string]interface{}) {
-	for k, v := range m {
-		switch val := v.(type) {
-		case []interface{}:
-			if len(val) == 0 {
-				delete(m, k)
-			}
-		case map[string]interface{}:
-			sanitizeEmptyArrays(val)
-		}
-	}
 }
 
 // validateHysteriaECHKeys 校验实际生成的密钥，避免再次读取文件时与配置内容不一致。
@@ -1024,59 +864,4 @@ func validateHysteriaECHKeys(nc *model.NodeSpec, cfg M) error {
 		}
 	}
 	return nil
-}
-
-// extractECHServerKeys extracts the ECH private key from tls_settings.ech
-// and converts it from PEM to base64 for xray-core's echServerKeys field.
-func extractECHServerKeys(tlsSettings map[string]interface{}) string {
-	echRaw, ok := tlsSettings["ech"]
-	if !ok {
-		return ""
-	}
-	echMap, ok := echRaw.(map[string]interface{})
-	if !ok {
-		return ""
-	}
-	enabled, _ := echMap["enabled"].(bool)
-	if !enabled {
-		return ""
-	}
-
-	// Try inline key first, then key_path
-	var pemData []byte
-	if key, _ := echMap["key"].(string); key != "" {
-		pemData = []byte(key)
-	} else if keyPath, _ := echMap["key_path"].(string); keyPath != "" {
-		data, err := privacy.ReadFile(keyPath)
-		if err != nil {
-			nlog.Core().Warn("ECH enabled but key_path read failed", "error", err)
-			return ""
-		}
-		pemData = data
-	} else {
-		nlog.Core().Warn("ECH enabled but no key or key_path provided")
-		return ""
-	}
-
-	return echPEMToBase64(pemData)
-}
-
-// echPEMToBase64 parses an "ECH KEYS" PEM block and returns base64 of the raw bytes.
-// If the input is not valid PEM or has the wrong type, it returns empty string.
-func echPEMToBase64(data []byte) string {
-	trimmed := strings.TrimSpace(string(data))
-	if !strings.Contains(trimmed, "-----") {
-		// Assume already raw base64
-		return trimmed
-	}
-	block, _ := pem.Decode(data)
-	if block == nil {
-		nlog.Core().Warn("ECH key: invalid PEM data")
-		return ""
-	}
-	if block.Type != "ECH KEYS" {
-		nlog.Core().Warn("ECH key: unexpected PEM type", "expected", "ECH KEYS", "got", block.Type)
-		return ""
-	}
-	return base64.StdEncoding.EncodeToString(block.Bytes)
 }

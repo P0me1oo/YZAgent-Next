@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/P0me1oo/YZ-Agent/internal/binding"
 	"github.com/P0me1oo/YZ-Agent/internal/privacy"
 	"gopkg.in/yaml.v3"
 )
@@ -28,14 +27,12 @@ func privacyItems(root *RootConfig) []*Config {
 }
 
 func bootstrapFor(c *Config, path string) privacy.Bootstrap {
-	b := privacy.Bootstrap{URL: c.Panel.URL, NodeID: c.Panel.NodeID, TokenEnv: c.Panel.TokenEnv,
+	b := privacy.Bootstrap{
+		URL:              c.Panel.URL,
+		NodeID:           c.Panel.NodeID,
+		TokenEnv:         c.Panel.TokenEnv,
 		HTTPConfirmedURL: c.Panel.HTTPConfirmedURL,
-		CredentialsFile:  filepath.Join(filepath.Dir(path), "credentials.env")}
-	if !c.IsMachineMode() && c.Panel.NodeID == 0 && len(c.Nodes) > 0 {
-		b.NodeID = c.Nodes[0].NodeID
-	}
-	if c.PrivacyNodeID > 0 {
-		b.NodeID = c.PrivacyNodeID
+		CredentialsFile:  filepath.Join(filepath.Dir(path), "credentials.env"),
 	}
 	token := c.Panel.Token
 	if c.IsMachineMode() {
@@ -44,107 +41,91 @@ func bootstrapFor(c *Config, path string) privacy.Bootstrap {
 	} else if c.Panel.MachineID > 0 {
 		b.MachineID = c.Panel.MachineID
 	}
-	// 仅供内存中的凭据更新使用；公开配置仍只保存环境变量引用。
 	b.Token = token
 	return b
 }
 
-// 兼容恢复用的整文件密文；日常配置按实例保存。
-func ReadConfigData(path string) ([]byte, error) {
-	data, err := privacy.ReadRegularFile(path, 96<<20)
-	if err != nil || !privacy.IsEncrypted(data) {
-		return data, err
+func hasCipherConfig(data []byte) bool {
+	if privacy.IsEncrypted(data) {
+		return true
 	}
-	header, err := privacy.BootstrapData(data)
-	var b privacy.Bootstrap
-	if err != nil || json.Unmarshal(header, &b) != nil || b.URL == "" {
-		return nil, errors.New("加密配置缺少启动信息")
+	var root RootConfig
+	if yaml.Unmarshal(data, &root) != nil {
+		return false
 	}
-	return openInstance(path, data, &b)
+	for _, c := range privacyItems(&root) {
+		if strings.HasPrefix(c.Protected, privacy.Magic) {
+			return true
+		}
+	}
+	return false
 }
 
 func (rc *RootConfig) openProtected(path string, strict bool) error {
 	for _, c := range privacyItems(rc) {
-		if c.Protected != "" {
-			bootstrap := bootstrapFor(c, path)
-			plain, err := openInstance(path, []byte(c.Protected), &bootstrap)
-			if err != nil && !c.IsMachineMode() {
-				for _, node := range c.Nodes {
-					candidate := bootstrap
-					candidate.NodeID = node.NodeID
-					if recovered, recoverErr := openInstance(path, []byte(c.Protected), &candidate); recoverErr == nil {
-						plain, err = recovered, nil
-						c.PrivacyNodeID = node.NodeID
-						break
-					}
-				}
-			}
-			if err != nil {
-				if strict {
-					return err
-				}
-				c.PrivacyError = err
-				continue
-			}
-			var inner RootConfig
-			if err := yaml.Unmarshal(plain, &inner); err != nil {
-				if strict {
-					return errors.New("加密配置内容无效")
-				}
-				c.PrivacyError = errors.New("加密配置内容无效")
-				continue
-			}
-			value := inner.Config
-			if len(inner.Instances) == 1 {
-				value = inner.Instances[0]
-				value.inheritFrom(&inner.Config)
-			}
-			if len(inner.Instances) > 1 || value.Protected != "" {
-				if strict {
-					return errors.New("加密配置实例结构无效")
-				}
-				c.PrivacyError = errors.New("加密配置实例结构无效")
-				continue
-			}
-			value.PrivacyNodeID = c.PrivacyNodeID
-			bound := bootstrapFor(&value, path)
-			expected := bootstrapFor(c, path)
-			if privacy.NormalizePanelURL(bound.URL) == "" || privacy.NormalizePanelURL(bound.URL) != privacy.NormalizePanelURL(expected.URL) ||
-				bound.MachineID != expected.MachineID || bound.NodeID != expected.NodeID || value.IsMachineMode() != c.IsMachineMode() ||
-				value.Panel.NodeID != c.Panel.NodeID {
-				c.PrivacyError = errors.New("加密配置身份不匹配")
-				if strict {
-					return c.PrivacyError
-				}
-				continue
-			}
-			value.Panel.URL = c.Panel.URL
-			value.Panel.HTTPConfirmedURL = c.Panel.HTTPConfirmedURL
-			value.Panel.TokenEnv = c.Panel.TokenEnv
-			value.Panel.Token = c.Panel.Token
-			// Forwarding exceptions are local policy. The readable local override
-			// must win over an older encrypted copy, including an explicit removal.
-			value.Forwarding = c.Forwarding
-			if c.Machine != nil && value.Machine != nil {
-				if c.Machine.MachineID != value.Machine.MachineID {
-					if strict {
-						return errors.New("加密配置机器身份不匹配")
-					}
-					c.PrivacyError = errors.New("加密配置机器身份不匹配")
-					continue
-				}
-				value.Machine.TokenEnv = c.Machine.TokenEnv
-				value.Machine.Token = c.Machine.Token
-			}
-			value.Protected, value.privateSource = c.Protected, plain
-			*c = value
+		if c.Protected == "" {
+			continue
 		}
-		if c.PrivacyDefaults != nil {
-			if c.PrivacyDefaults.PrivacyDefaults != nil {
-				return errors.New("配置默认值不能递归嵌套")
-			}
-			c.inheritFrom(c.PrivacyDefaults)
+		if len(rc.Instances) > 0 {
+			c.inheritFrom(&rc.Config)
 		}
+		bootstrap := bootstrapFor(c, path)
+		plain, err := openInstance(path, []byte(c.Protected), &bootstrap)
+		if err != nil {
+			if strict {
+				return err
+			}
+			c.PrivacyError = err
+			continue
+		}
+		var value Config
+		if err := yaml.Unmarshal(plain, &value); err != nil {
+			if strict {
+				return errors.New("加密配置内容无效")
+			}
+			c.PrivacyError = errors.New("加密配置内容无效")
+			continue
+		}
+		if value.Protected != "" {
+			if strict {
+				return errors.New("加密配置实例结构无效")
+			}
+			c.PrivacyError = errors.New("加密配置实例结构无效")
+			continue
+		}
+		bound := bootstrapFor(&value, path)
+		expected := bootstrapFor(c, path)
+		if privacy.NormalizePanelURL(bound.URL) == "" ||
+			privacy.NormalizePanelURL(bound.URL) != privacy.NormalizePanelURL(expected.URL) ||
+			bound.MachineID != expected.MachineID ||
+			value.IsMachineMode() != c.IsMachineMode() {
+			c.PrivacyError = errors.New("加密配置身份不匹配")
+			if strict {
+				return c.PrivacyError
+			}
+			continue
+		}
+		if c.InstanceID != "" {
+			value.InstanceID = c.InstanceID
+		}
+		value.Panel.URL = c.Panel.URL
+		value.Panel.HTTPConfirmedURL = c.Panel.HTTPConfirmedURL
+		value.Panel.TokenEnv = c.Panel.TokenEnv
+		value.Panel.Token = c.Panel.Token
+		value.Forwarding = c.Forwarding
+		if c.Machine != nil && value.Machine != nil {
+			if c.Machine.MachineID != value.Machine.MachineID {
+				if strict {
+					return errors.New("加密配置机器身份不匹配")
+				}
+				c.PrivacyError = errors.New("加密配置机器身份不匹配")
+				continue
+			}
+			value.Machine.TokenEnv = c.Machine.TokenEnv
+			value.Machine.Token = c.Machine.Token
+		}
+		value.Protected = c.Protected
+		*c = value
 	}
 	return nil
 }
@@ -182,29 +163,6 @@ func openInstance(path string, data []byte, owner *privacy.Bootstrap) ([]byte, e
 	return state.Open(data)
 }
 
-func LoadWritableRoot(path string) (*RootConfig, error) {
-	data, err := ReadConfigData(path)
-	if err != nil {
-		return nil, err
-	}
-	return loadWritableRootData(path, data)
-}
-
-func loadWritableRootData(path string, data []byte) (*RootConfig, error) {
-	var root RootConfig
-	if err := yaml.Unmarshal(data, &root); err != nil {
-		return nil, errors.New("配置格式无效")
-	}
-	root.sourceHash, root.sourcePath = sha256.Sum256(data), path
-	if raw, err := privacy.ReadRegularFile(path, 96<<20); err == nil {
-		root.wrapped = privacy.IsEncrypted(raw)
-	}
-	if err := root.openProtected(path, true); err != nil {
-		return nil, err
-	}
-	return &root, nil
-}
-
 type privateInstance struct {
 	state     *privacy.State
 	bootstrap privacy.Bootstrap
@@ -218,7 +176,7 @@ func resolvePrivacy(ctx context.Context, path string, root *RootConfig) map[int]
 			continue
 		}
 		b := bootstrapFor(c, path)
-		state, enabled, b, err := fetchInstancePrivacy(ctx, c, path, b)
+		state, enabled, err := privacy.Fetch(ctx, b, path, nil)
 		if errors.Is(err, privacy.ErrPanelUnavailable) && c.Protected != "" {
 			if cached := privacy.CachedAuthenticatedState(b, path); cached != nil {
 				if plain, openErr := cached.Open([]byte(c.Protected)); openErr == nil {
@@ -236,15 +194,14 @@ func resolvePrivacy(ctx context.Context, path string, root *RootConfig) map[int]
 		c.logState = state
 		c.logPrivate = enabled
 		c.logPolicyKnown = true
-		// Block plaintext logging before migration; ordinary output resumes only after success.
 		if enabled {
 			c.RegisterRuntimeLogs()
 		}
 		if !enabled {
-			if state == nil && (c.Protected != "" || root.wrapped) {
+			if state == nil && c.Protected != "" {
 				c.PrivacyError = errors.New("面板没有提供已有加密数据的密钥")
 			}
-			if state == nil || c.Protected == "" && c.privateState == nil && !root.wrapped {
+			if state == nil || (c.Protected == "" && c.privateState == nil) {
 				continue
 			}
 		}
@@ -257,7 +214,7 @@ func resolvePrivacy(ctx context.Context, path string, root *RootConfig) map[int]
 	for i, a := range result {
 		for j := range items {
 			b, protected := result[j]
-			if i == j || protected && privacy.StateKey(a.state) == privacy.StateKey(b.state) {
+			if i == j || (protected && privacy.StateKey(a.state) == privacy.StateKey(b.state)) {
 				continue
 			}
 			for _, left := range privateScopes(items[i]) {
@@ -283,56 +240,11 @@ func resolvePrivacy(ctx context.Context, path string, root *RootConfig) map[int]
 			}
 		}
 	}
-
 	return result
 }
 
 func privateScopes(c *Config) []string {
-	paths := []string{c.Kernel.ConfigDir, c.Cert.CertDir}
-	if len(c.Nodes) > 0 {
-		for _, node := range c.ExpandNodes() {
-			paths = append(paths, node.Kernel.ConfigDir, node.Cert.CertDir)
-		}
-	}
-	return paths
-}
-
-func fetchInstancePrivacy(ctx context.Context, c *Config, path string, b privacy.Bootstrap) (*privacy.State, bool, privacy.Bootstrap, error) {
-	candidates := []privacy.Bootstrap{b}
-	if !c.IsMachineMode() {
-		for _, node := range c.Nodes {
-			if node.NodeID != b.NodeID {
-				next := b
-				next.NodeID = node.NodeID
-				candidates = append(candidates, next)
-			}
-		}
-	}
-	var last error
-	answered := false
-	var recovery *privacy.State
-	recoveryOwner := b
-	for _, candidate := range candidates {
-		state, enabled, err := privacy.Fetch(ctx, candidate, path, nil)
-		if err != nil {
-			last = err
-			continue
-		}
-		answered = true
-		if state != nil {
-			recovery, recoveryOwner = state, candidate
-		}
-		if enabled {
-			if len(c.Nodes) > 0 {
-				c.PrivacyNodeID = candidate.NodeID
-			}
-			return state, true, candidate, nil
-		}
-	}
-	if answered {
-		return recovery, false, recoveryOwner, nil
-	}
-	return nil, false, b, last
+	return []string{c.Kernel.ConfigDir, c.Cert.CertDir}
 }
 
 func BindPrivacy(c *Config) {
@@ -352,14 +264,6 @@ func BindPrivacy(c *Config) {
 	if c.PrivacyError == nil {
 		c.PrivacyError = migrateInstance(c, c.privateState)
 	}
-	if len(c.Nodes) > 0 {
-		for _, node := range c.ExpandNodes() {
-			BindPrivacy(node)
-			if node.PrivacyError != nil {
-				c.PrivacyError = node.PrivacyError
-			}
-		}
-	}
 }
 
 func within(root, path string) bool {
@@ -370,172 +274,166 @@ func within(root, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func publicInstance(c *Config) map[string]any {
-	panel := map[string]any{"url": c.Panel.URL}
-	if c.Panel.HTTPConfirmedURL != "" {
-		panel["http_confirmed_url"] = c.Panel.HTTPConfirmedURL
-	}
-	if c.Panel.TokenEnv != "" {
-		panel["token_env"] = c.Panel.TokenEnv
-	} else if !c.IsMachineMode() {
-		panel["token"] = c.Panel.Token
-	}
-	if c.Panel.NodeID > 0 {
-		panel["node_id"] = c.Panel.NodeID
-	}
-	if c.Panel.NodeType != "" {
-		panel["node_type"] = c.Panel.NodeType
-	}
-	out := map[string]any{"id": c.InstanceID, "privacy_node_id": c.PrivacyNodeID, "panel": panel, "kernel": map[string]any{"type": c.Kernel.Type, "config_dir": c.Kernel.ConfigDir},
-		"health_port": c.HealthPort, "firewall": c.Firewall, "forwarding": c.Forwarding, "time_sync": c.TimeSync, "runtime": c.Runtime, "log": c.Log}
-	if c.IsMachineMode() {
-		machine := map[string]any{"machine_id": c.Machine.MachineID}
-		if c.Machine.TokenEnv != "" {
-			machine["token_env"] = c.Machine.TokenEnv
-		} else {
-			machine["token"] = c.Machine.Token
+func sealInstanceConfig(diskCfg, resolvedCfg *Config, state *privacy.State) (Config, error) {
+	var sealed string
+	if diskCfg.Protected != "" && privacy.CurrentKey(diskCfg.Protected) == privacy.StateKey(state) {
+		plain, err := state.Open([]byte(diskCfg.Protected))
+		if err != nil {
+			return Config{}, err
 		}
-		out["machine"] = machine
-	}
-	if len(c.Nodes) > 0 {
-		nodes := make([]map[string]any, 0, len(c.Nodes))
-		for _, node := range c.Nodes {
-			nodes = append(nodes, map[string]any{"node_id": node.NodeID, "node_type": node.NodeType})
+		clear(plain)
+		sealed = diskCfg.Protected
+	} else {
+		plainCfg := sanitizeConfigForSave(*diskCfg)
+		plainCfg.Protected = ""
+		plainBytes, err := yaml.Marshal(&plainCfg)
+		if err != nil {
+			return Config{}, err
 		}
-		out["nodes"] = nodes
+		sealedBytes, err := state.Seal(plainBytes, nil)
+		if err != nil {
+			return Config{}, err
+		}
+		sealed = string(sealedBytes)
 	}
-	return out
+
+	instanceID := diskCfg.InstanceID
+	if instanceID == "" && resolvedCfg != nil {
+		instanceID = resolvedCfg.InstanceID
+	}
+	if instanceID == "" {
+		instanceID, _ = diskCfg.AutoInstanceID()
+	}
+	kernelType := diskCfg.Kernel.Type
+	if kernelType == "" && resolvedCfg != nil {
+		kernelType = resolvedCfg.Kernel.Type
+	}
+	configDir := diskCfg.Kernel.ConfigDir
+	if configDir == "" && resolvedCfg != nil {
+		configDir = resolvedCfg.Kernel.ConfigDir
+	}
+
+	outer := Config{
+		InstanceID: instanceID,
+		Protected:  sealed,
+		Panel: PanelConfig{
+			URL:              diskCfg.Panel.URL,
+			HTTPConfirmedURL: diskCfg.Panel.HTTPConfirmedURL,
+			TokenEnv:         diskCfg.Panel.TokenEnv,
+		},
+		Kernel: KernelConfig{
+			Type:      kernelType,
+			ConfigDir: configDir,
+		},
+		HealthPort: diskCfg.HealthPort,
+		Firewall:   diskCfg.Firewall,
+		Forwarding: diskCfg.Forwarding,
+		TimeSync:   diskCfg.TimeSync,
+		Runtime:    diskCfg.Runtime,
+		Log:        diskCfg.Log,
+	}
+	if outer.Panel.TokenEnv == "" && !diskCfg.IsMachineMode() {
+		outer.Panel.Token = diskCfg.Panel.Token
+	}
+	if diskCfg.IsMachineMode() {
+		m := &MachineConfig{
+			MachineID: diskCfg.Machine.MachineID,
+			TokenEnv:  diskCfg.Machine.TokenEnv,
+		}
+		if m.TokenEnv == "" {
+			m.Token = diskCfg.Machine.Token
+		}
+		outer.Machine = m
+	}
+	return sanitizeConfigForSave(outer), nil
 }
 
-// 原始全局默认值及扩展字段随实例保存，不丢弃未识别的配置。
-func encodePrivateRoot(data []byte, root *RootConfig, states map[int]privateInstance) ([]byte, error) {
-	if len(states) == 0 {
-		return data, nil
+func sharedRootDefaults(root *RootConfig) Config {
+	if len(root.Instances) == 0 {
+		return Config{}
 	}
-	var original map[string]any
-	if err := yaml.Unmarshal(data, &original); err != nil {
+	if root.Config.Panel.URL != "" || root.Config.Machine != nil || root.Config.IsStandalone() {
+		return Config{
+			HealthPort: root.HealthPort,
+			Runtime:    root.Runtime,
+			TimeSync:   root.TimeSync,
+			Firewall:   root.Firewall,
+			Forwarding: root.Forwarding,
+		}
+	}
+	return sanitizeConfigForSave(root.Config)
+}
+
+func marshalProtectedRoot(root *RootConfig, states map[int]privateInstance) ([]byte, error) {
+	items := privacyItems(root)
+	out := RootConfig{
+		Config:    sharedRootDefaults(root),
+		Instances: make([]Config, len(items)),
+	}
+	for i, item := range items {
+		cfg := *item
+		if len(root.Instances) > 0 {
+			cfg.inheritFrom(&root.Config)
+		}
+		st, ok := states[i]
+		if !ok || item.PrivacyError != nil {
+			out.Instances[i] = sanitizeConfigForSave(cfg)
+			continue
+		}
+		if st.enabled {
+			sealed, err := sealInstanceConfig(&cfg, item, st.state)
+			if err != nil {
+				return nil, err
+			}
+			out.Instances[i] = sealed
+			continue
+		}
+		cfg.Protected = ""
+		out.Instances[i] = sanitizeConfigForSave(cfg)
+	}
+	return yaml.Marshal(&out)
+}
+
+func encodeDiskRootWithPrivacy(raw []byte, credentialPath string, resolved *RootConfig, states map[int]privateInstance) ([]byte, error) {
+	if len(states) == 0 {
+		return raw, nil
+	}
+	var diskRoot RootConfig
+	if err := yaml.Unmarshal(raw, &diskRoot); err != nil {
 		return nil, err
 	}
-	var entries []any
-	if values, ok := original["instances"].([]any); ok {
-		entries = values
-		delete(original, "instances")
-	} else {
-		entries = []any{original}
-		original = map[string]any{}
-	}
-	items := privacyItems(root)
-	if len(items) != len(entries) {
+	_ = diskRoot.openProtected(credentialPath, false)
+	diskItems := privacyItems(&diskRoot)
+	resolvedItems := privacyItems(resolved)
+	if len(diskItems) != len(resolvedItems) {
 		return nil, errors.New("配置实例数量变化，请重新加载")
 	}
-	for i, value := range entries {
-		entry, ok := value.(map[string]any)
-		if !ok {
-			return nil, errors.New("配置实例格式无效")
+	out := RootConfig{Instances: make([]Config, len(diskItems))}
+	for i, diskCfg := range diskItems {
+		cfg := *diskCfg
+		if len(diskRoot.Instances) > 0 {
+			cfg.inheritFrom(&diskRoot.Config)
 		}
-		state, enabled := states[i]
-		if !enabled || items[i].PrivacyError != nil {
-			if len(original) > 0 {
-				entry["privacy_defaults"] = original
-			}
+		st, ok := states[i]
+		if !ok || resolvedItems[i].PrivacyError != nil {
+			out.Instances[i] = sanitizeConfigForSave(cfg)
 			continue
 		}
-		if !state.enabled {
-			restored, err := restorePrivateEntry(entry, items[i], state.state)
+		if st.enabled {
+			sealed, err := sealInstanceConfig(&cfg, resolvedItems[i], st.state)
 			if err != nil {
 				return nil, err
 			}
-			entries[i] = mergeFields(original, restored)
+			out.Instances[i] = sealed
 			continue
 		}
-		inner := map[string]any{}
-		for key, value := range original {
-			inner[key] = value
+		if diskCfg.PrivacyError != nil {
+			return nil, diskCfg.PrivacyError
 		}
-		inner["instances"] = []any{entry}
-		if len(items[i].privateSource) > 0 && items[i].Protected == "" {
-			var saved map[string]any
-			if err := yaml.Unmarshal(items[i].privateSource, &saved); err != nil {
-				return nil, errors.New("原加密配置内容无效")
-			}
-			previous := saved
-			if values, ok := saved["instances"].([]any); ok && len(values) == 1 {
-				previous, _ = values[0].(map[string]any)
-			}
-			delete(previous, "protected")
-			delete(previous, "privacy_defaults")
-			saved["instances"] = []any{mergeFields(previous, entry)}
-			inner = mergeFields(saved, inner)
-			inner["instances"] = saved["instances"]
-		}
-		plain, err := yaml.Marshal(inner)
-		if err != nil {
-			return nil, err
-		}
-		existing, _ := entry["protected"].(string)
-		if existing != "" {
-			plain, err = state.state.Open([]byte(existing))
-			if err != nil {
-				return nil, err
-			}
-		}
-		sealed, err := state.state.Seal(plain, nil)
-		if err != nil {
-			return nil, err
-		}
-		if existing != "" && privacy.CurrentKey(existing) == privacy.StateKey(state.state) {
-			sealed = []byte(existing)
-		}
-		outer := publicInstance(items[i])
-		if id, ok := entry["id"].(string); ok && id != "" {
-			outer["id"] = id
-		}
-		outer["protected"] = string(sealed)
-		entries[i] = outer
+		cfg.Protected = ""
+		out.Instances[i] = sanitizeConfigForSave(cfg)
 	}
-	return yaml.Marshal(map[string]any{"instances": entries})
-}
-
-// 把单个实例的密文及其默认值还原，保留扩展字段和公开启动信息。
-func restorePrivateEntry(entry map[string]any, c *Config, state *privacy.State) (map[string]any, error) {
-	plain := c.privateSource
-	if encrypted, _ := entry["protected"].(string); encrypted != "" {
-		var err error
-		plain, err = state.Open([]byte(encrypted))
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(plain) == 0 {
-		return entry, nil
-	}
-	var saved map[string]any
-	if err := yaml.Unmarshal(plain, &saved); err != nil {
-		return nil, errors.New("原加密配置内容无效")
-	}
-	previous := saved
-	if values, ok := saved["instances"].([]any); ok && len(values) == 1 {
-		previous, _ = values[0].(map[string]any)
-		delete(saved, "instances")
-		previous = mergeFields(saved, previous)
-	}
-	outer := mergeFields(nil, entry)
-	delete(outer, "protected")
-	delete(outer, "privacy_defaults")
-	previous = mergeFields(previous, outer)
-	delete(previous, "protected")
-	if defaults, ok := previous["privacy_defaults"].(map[string]any); ok {
-		delete(previous, "privacy_defaults")
-		previous = mergeFields(defaults, previous)
-	}
-	// 本地撤回的 HTTP 授权不能在关闭文件加密时被旧密文恢复。
-	if panel, ok := previous["panel"].(map[string]any); ok {
-		delete(panel, "http_confirmed_url")
-		if c.Panel.HTTPConfirmedURL != "" {
-			panel["http_confirmed_url"] = c.Panel.HTTPConfirmedURL
-		}
-	}
-	return previous, nil
+	return yaml.Marshal(&out)
 }
 
 func PreparePrivacy(ctx context.Context, path string, root *RootConfig) (prepareErr error) {
@@ -586,11 +484,7 @@ func PreparePrivacy(ctx context.Context, path string, root *RootConfig) (prepare
 	if err != nil {
 		return err
 	}
-	data, err := ReadConfigData(path)
-	if err != nil {
-		return err
-	}
-	if root.sourcePath == path && root.sourceHash != sha256.Sum256(data) {
+	if root.sourcePath == path && root.sourceHash != sha256.Sum256(before) {
 		return errors.New("配置已变化，请重新加载")
 	}
 	credentialPath := path
@@ -618,7 +512,7 @@ func PreparePrivacy(ctx context.Context, path string, root *RootConfig) (prepare
 			}
 		}
 	}
-	encoded, err := encodePrivateRoot(data, root, states)
+	encoded, err := encodeDiskRootWithPrivacy(before, credentialPath, root, states)
 	if err != nil {
 		return err
 	}
@@ -637,7 +531,7 @@ func PreparePrivacy(ctx context.Context, path string, root *RootConfig) (prepare
 	root.sourceHash, root.sourcePath, root.PrivacyReady = sha256.Sum256(encoded), path, true
 	for i, state := range states {
 		if !state.enabled && items[i].PrivacyError == nil {
-			items[i].Protected, items[i].privateSource, items[i].PrivacyDefaults = "", nil, nil
+			items[i].Protected = ""
 		}
 	}
 	if err := MinimizeInstallMeta(filepath.Join(filepath.Dir(path), "install-meta.json")); err != nil {
@@ -705,20 +599,16 @@ func migrateBackups(dir string, state privateInstance) error {
 		}
 		matched := map[int]privateInstance{}
 		for i, c := range privacyItems(&root) {
-			if c.PrivacyDefaults != nil {
-				c.inheritFrom(c.PrivacyDefaults)
-			}
 			c.inheritFrom(&root.Config)
 			b := bootstrapFor(c, path)
-			if b.URL == state.bootstrap.URL && b.MachineID == state.bootstrap.MachineID && b.NodeID == state.bootstrap.NodeID && b.Credential(path) != "" {
+			if b.URL == state.bootstrap.URL && b.MachineID == state.bootstrap.MachineID && b.Credential(path) != "" {
 				matched[i] = privateInstance{state.state, b, state.enabled}
 			}
 		}
-		// 不改写无法确认所属身份、无法自动恢复的历史备份。
 		if len(matched) == 0 {
 			return nil
 		}
-		encoded, err := encodePrivateRoot(data, &root, matched)
+		encoded, err := encodeDiskRootWithPrivacy(data, path, &root, matched)
 		if err != nil {
 			return err
 		}
@@ -729,7 +619,6 @@ func migrateBackups(dir string, state privateInstance) error {
 	})
 }
 
-// 安装记录保留版本和实例摘要，不重复保存连接入口。
 func MinimizeInstallMeta(path string) error {
 	data, err := privacy.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -761,130 +650,6 @@ func MinimizeInstallMeta(path string) error {
 	return privacy.WriteRaw(path, encoded, 0o600)
 }
 
-func WriteRootData(path string, data []byte, root *RootConfig) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	unlock, err := privacy.ConfigLock(ctx, path)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if root.sourcePath != "" {
-		current, err := ReadConfigData(root.sourcePath)
-		if err != nil {
-			return err
-		}
-		if root.sourceHash != sha256.Sum256(current) {
-			return errors.New("配置已变化，拒绝覆盖其他修改")
-		}
-		data, err = preserveConfigFields(current, data)
-		if err != nil {
-			return err
-		}
-	}
-	if root.ExportLegacy || root.IsBindingIdle() {
-		return privacy.WriteRaw(path, data, 0o600)
-	}
-	protected := root.wrapped
-	for _, c := range privacyItems(root) {
-		protected = protected || c.Protected != ""
-	}
-	if !protected {
-		return privacy.WriteFile(path, data, 0o600)
-	}
-	credentialPath := path
-	if root.sourcePath != "" {
-		credentialPath = root.sourcePath
-	}
-	states := resolvePrivacy(ctx, credentialPath, root)
-	for _, c := range privacyItems(root) {
-		if c.PrivacyError != nil {
-			return c.PrivacyError
-		}
-	}
-	copyRoot := *root
-	copyRoot.Instances = append([]Config(nil), root.Instances...)
-	copyRoot.Config.Protected = ""
-	for i := range copyRoot.Instances {
-		copyRoot.Instances[i].Protected = ""
-	}
-	encoded, err := encodePrivateRoot(data, &copyRoot, states)
-	if err != nil {
-		return err
-	}
-	if err := privacy.WriteRaw(path, encoded, 0o600); err != nil {
-		return err
-	}
-	root.sourceHash, root.sourcePath = sha256.Sum256(encoded), path
-	return nil
-}
-
-func preserveConfigFields(before, after []byte) ([]byte, error) {
-	var original, updated map[string]any
-	if err := yaml.Unmarshal(before, &original); err != nil {
-		return nil, err
-	}
-	if err := yaml.Unmarshal(after, &updated); err != nil {
-		return nil, err
-	}
-	oldEntries, multi := original["instances"].([]any)
-	if !multi {
-		oldEntries = []any{original}
-	}
-	keyOf := func(entry map[string]any) string {
-		data, err := yaml.Marshal(entry)
-		if err != nil {
-			return ""
-		}
-		var cfg Config
-		if yaml.Unmarshal(data, &cfg) != nil {
-			return ""
-		}
-		if cfg.Panel.URL == "" && !cfg.IsStandalone() {
-			return ""
-		}
-		id, _ := cfg.AutoInstanceID()
-		return id
-	}
-	retained := make(map[string]map[string]any)
-	for _, value := range oldEntries {
-		entry, _ := value.(map[string]any)
-		if id := keyOf(entry); id != "" && entry["protected"] == nil {
-			retained[id] = entry
-		}
-	}
-	if entries, ok := updated["instances"].([]any); ok {
-		for i, value := range entries {
-			entry, _ := value.(map[string]any)
-			merged := mergeFields(retained[keyOf(entry)], entry)
-			for _, key := range []string{"panel", "machine"} {
-				if fields, ok := merged[key].(map[string]any); ok && fields["token_env"] != nil {
-					delete(fields, "token")
-				}
-			}
-			entries[i] = merged
-		}
-	}
-	defaults := mergeFields(nil, original)
-	for _, key := range []string{"instances", "binding_idle", "id", "panel", "machine", "nodes", "standalone", "protected", "privacy_defaults", "privacy_node_id"} {
-		delete(defaults, key)
-	}
-	if !multi && keyOf(original) != "" {
-		// A single instance's fields are carried into its matching entry above.
-		// Only process-wide fields remain defaults when converting the layout.
-		for key := range defaults {
-			switch key {
-			case "health_port", "runtime", "time_sync", "firewall":
-			default:
-				delete(defaults, key)
-			}
-		}
-	}
-	return yaml.Marshal(mergeFields(defaults, updated))
-}
-
-// An unavailable machine can still confirm deletion using its public identity.
-// File/lock failures and node-only startup errors retain their normal handling.
 func (root *RootConfig) CanRetryMachinePrivacy() bool {
 	if !root.PrivacyReady {
 		return false
@@ -897,8 +662,7 @@ func (root *RootConfig) CanRetryMachinePrivacy() bool {
 	return false
 }
 
-// 策略变化或面板恢复后自动重试；已运行的实例不因一次领取失败被停止。
-func WatchPrivacy(ctx context.Context, path string, initial *RootConfig, ready func(*RootConfig)) {
+func WatchPrivacy(ctx context.Context, path string, initial *RootConfig, check BindingDeletionFunc, ready func(*RootConfig)) {
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
 	lastScan := time.Now()
@@ -918,12 +682,11 @@ func WatchPrivacy(ctx context.Context, path string, initial *RootConfig, ready f
 		case <-ticker.C:
 		case <-privacy.Wake():
 		}
-		if len(failedMachines) > 0 {
-			// These instances have no runtime control heartbeat until protection recovers.
+		if len(failedMachines) > 0 && check != nil {
 			changed, _ := pruneDeletedMachines(ctx, path, func(panel string, id int, token string) bool {
 				for _, b := range failedMachines {
 					if b.URL == panel && b.MachineID == id && b.Credential(path) == token {
-						deleted, _ := binding.Deleted(ctx, panel, id, token)
+						deleted, _ := check(ctx, panel, id, token)
 						return deleted
 					}
 				}

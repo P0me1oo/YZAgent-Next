@@ -8,7 +8,6 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
 )
 
 func TestUFWNodeCommentsTrackSharingAndSurviveRestart(t *testing.T) {
@@ -21,7 +20,7 @@ func TestUFWNodeCommentsTrackSharingAndSurviveRestart(t *testing.T) {
 	defer b.Close()
 	m := testManager(b)
 	node := &model.NodeSpec{Protocol: "vless", ServerPort: 43222, ListenIP: "0.0.0.0"}
-	rule := Rule{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 43222, To: 43222}}
+	rule := Rule{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 43222, To: 43222}}
 	check := func(label string) {
 		t.Helper()
 		if len(runner.rules) != 1 || !strings.HasPrefix(runner.rules[rule], "yz-agent:"+label+":test-owner:") {
@@ -60,16 +59,16 @@ func TestUFWNodeCommentsTrackSharingAndSurviveRestart(t *testing.T) {
 
 func TestUFWNodeCommentsCoverMergedRangesAndPortHopping(t *testing.T) {
 	b := &systemBackend{scope: "test-owner", state: savedState{Namespace: "yz-agent"}, plans: map[string]Plan{
-		"first/node/123": {Listeners: []Rule{{Family: 4, Protocol: "udp", Ports: portset.Range{From: 8443, To: 8443}}}, Redirects: []Rule{{Family: 4, Protocol: "udp", Ports: portset.Range{From: 20000, To: 20100}, Target: 8443}}},
-		"first/node/7":   {Listeners: []Rule{{Family: 4, Protocol: "udp", Ports: portset.Range{From: 8444, To: 8444}}}},
-		"other/node/123": {Listeners: []Rule{{Family: 4, Protocol: "udp", Ports: portset.Range{From: 8443, To: 8443}}}},
+		"first/node/123": {Listeners: []Rule{{Family: 4, Protocol: "udp", Ports: model.PortRange{From: 8443, To: 8443}}}, Redirects: []Rule{{Family: 4, Protocol: "udp", Ports: model.PortRange{From: 20000, To: 20100}, Target: 8443}}},
+		"first/node/7":   {Listeners: []Rule{{Family: 4, Protocol: "udp", Ports: model.PortRange{From: 8444, To: 8444}}}},
+		"other/node/123": {Listeners: []Rule{{Family: 4, Protocol: "udp", Ports: model.PortRange{From: 8443, To: 8443}}}},
 	}}
 	for _, test := range []struct {
-		ports portset.Range
+		ports model.PortRange
 		label string
 	}{
-		{portset.Range{From: 8443, To: 8444}, "nodes=7,123"},
-		{portset.Range{From: 20000, To: 20100}, "node=123"},
+		{model.PortRange{From: 8443, To: 8444}, "nodes=7,123"},
+		{model.PortRange{From: 20000, To: 20100}, "node=123"},
 	} {
 		rule := Rule{Family: 4, Protocol: "udp", Ports: test.ports}
 		if !strings.HasPrefix(b.ufwComment(rule), "yz-agent:"+test.label+":") {
@@ -98,7 +97,7 @@ func TestUFWLegacyCommentUpdatesInPlaceAndRetriesFailure(t *testing.T) {
 }
 
 func TestUFWNodeCommentsPreserveManualAndForeignRules(t *testing.T) {
-	rule := Rule{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 43222, To: 43222}}
+	rule := Rule{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 43222, To: 43222}}
 	for _, foreign := range []bool{false, true} {
 		runner := &sourceUFW{rules: map[Rule]string{rule: "manual"}}
 		b, err := newSystemBackend(config.FirewallConfig{StateDir: t.TempDir()}, "owner", runner)
@@ -120,7 +119,7 @@ func TestUFWNodeCommentsPreserveManualAndForeignRules(t *testing.T) {
 
 func TestUFWCommentOwnershipRequiresExactInstanceRuleAndValidNodeList(t *testing.T) {
 	b := &systemBackend{scope: "owner", state: savedState{Namespace: "yz-agent"}}
-	rule := Rule{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 43222, To: 43222}}
+	rule := Rule{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 43222, To: 43222}}
 	legacy := b.ufwLegacyComment(rule)
 	_, suffix, _ := strings.Cut(legacy, ":")
 	for _, test := range []struct {
@@ -154,7 +153,7 @@ func TestUFWInactiveCleanupRecognizesNodeCommentsAndRetainsFailedIntent(t *testi
 		t.Fatal(err)
 	}
 	defer b.Close()
-	rule := Rule{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 43222, To: 43222}}
+	rule := Rule{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 43222, To: 43222}}
 	owned := ownedRule{Backend: "ufw", Rule: rule}
 	if err := b.remember(owned); err != nil {
 		t.Fatal(err)

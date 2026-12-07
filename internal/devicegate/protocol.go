@@ -3,7 +3,7 @@ package devicegate
 import (
 	"context"
 	"errors"
-	"github.com/P0me1oo/YZ-Agent/internal/limitreport"
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 )
 
 var (
@@ -32,18 +32,18 @@ type AdmissionRequest struct {
 }
 
 type AdmissionReply struct {
-	ConfirmedSequence uint64                `json:"confirmed_sequence,omitempty"`
-	ConfirmedAt       int64                 `json:"confirmed_at"`
-	ExpiresAt         int64                 `json:"expires_at"`
-	ServerTime        int64                 `json:"server_time"`
-	Status            string                `json:"status"`
-	Lease             string                `json:"lease"`
-	Limit             int                   `json:"limit"`
-	Observed          int                   `json:"observed"`
-	Reason            string                `json:"reason"`
-	Revoked           []Revocation          `json:"revoked"`
-	LimitSnapshot     *limitreport.Snapshot `json:"limit_snapshot,omitempty"`
-	Sync              *SyncReply            `json:"sync,omitempty"`
+	ConfirmedSequence uint64               `json:"confirmed_sequence,omitempty"`
+	ConfirmedAt       int64                `json:"confirmed_at"`
+	ExpiresAt         int64                `json:"expires_at"`
+	ServerTime        int64                `json:"server_time"`
+	Status            string               `json:"status"`
+	Lease             string               `json:"lease"`
+	Limit             int                  `json:"limit"`
+	Observed          int                  `json:"observed"`
+	Reason            string               `json:"reason"`
+	Revoked           []Revocation         `json:"revoked"`
+	LimitSnapshot     *model.LimitSnapshot `json:"limit_snapshot,omitempty"`
+	Sync              *SyncReply           `json:"sync,omitempty"`
 }
 
 type Source struct {
@@ -107,7 +107,7 @@ type Remote interface {
 type DeniedError struct {
 	Limit, Observed int
 	Reason          string
-	Snapshot        *limitreport.Snapshot
+	Snapshot        *model.LimitSnapshot
 }
 
 func (*DeniedError) Error() string { return "设备来源名额暂不可用" }

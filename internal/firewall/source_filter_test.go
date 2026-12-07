@@ -10,7 +10,6 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
 	"github.com/P0me1oo/YZ-Agent/internal/sourcepolicy"
 )
 
@@ -108,7 +107,7 @@ func TestSourcePlanRequiresPreparedSetAndRejectsUnsafeEnvironments(t *testing.T)
 
 func TestSourceIPSetHandlesEntireAddressFamilyAndScopedRules(t *testing.T) {
 	b := &systemBackend{scope: "test"}
-	plan := sourcePlan{Owner: "node", Listeners: []Rule{{Family: 4, Address: "192.0.2.1", Protocol: "tcp", Ports: portset.Range{From: 1080, To: 1080}}, {Family: 6, Protocol: "tcp", Ports: portset.Range{From: 1080, To: 1080}}}, Blocked: []string{"0.0.0.0/0", "::/0"}}
+	plan := sourcePlan{Owner: "node", Listeners: []Rule{{Family: 4, Address: "192.0.2.1", Protocol: "tcp", Ports: model.PortRange{From: 1080, To: 1080}}, {Family: 6, Protocol: "tcp", Ports: model.PortRange{From: 1080, To: 1080}}}, Blocked: []string{"0.0.0.0/0", "::/0"}}
 	for _, family := range []int{4, 6} {
 		prefixes := ipsetSourcePrefixes(plan, family)
 		if len(prefixes) != 2 || strings.Contains(strings.Join(prefixes, ","), "/0") {
@@ -128,7 +127,7 @@ func TestSourceIPSetHandlesEntireAddressFamilyAndScopedRules(t *testing.T) {
 
 func TestSourceNFTVerificationDetectsChangedRulesAndPrefixes(t *testing.T) {
 	b := &systemBackend{scope: "test"}
-	plans := []sourcePlan{{Owner: "node", Listeners: []Rule{{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 1080, To: 1080}}}, Blocked: []string{"198.51.100.0/24"}}}
+	plans := []sourcePlan{{Owner: "node", Listeners: []Rule{{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 1080, To: 1080}}}, Blocked: []string{"198.51.100.0/24"}}}
 	spec := b.sourceNFTSpec(plans)
 	var script struct {
 		NFTables []map[string]json.RawMessage `json:"nftables"`

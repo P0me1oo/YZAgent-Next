@@ -48,7 +48,7 @@ func TestSnapshotCredentialRotationReplacesActualCoreAuthentication(t *testing.T
 					"redirect": "127.0.0.1:0", "finalRules": []map[string]any{{"action": "allow", "network": "tcp", "ip": []string{"127.0.0.1/32"}}},
 				}}}
 			}
-			var core kernel.Kernel
+			var core kernel.ProxyKernel
 			if kind == "xray" {
 				core = xray.New(cfg)
 			} else {
@@ -56,8 +56,8 @@ func TestSnapshotCredentialRotationReplacesActualCoreAuthentication(t *testing.T
 			}
 			t.Cleanup(core.Stop)
 			s := newTestService(&fakeKernel{})
-			s.kernel, s.cfg.Kernel = core, cfg
-			t.Cleanup(s.cert.Stop)
+			s.runtime.kernel, s.cfg.Kernel = core, cfg
+			t.Cleanup(s.runtime.cert.Stop)
 			previous := model.UserSpec{ID: 1, UUID: randomRelayTestID()}
 			replacement := model.UserSpec{ID: 1, UUID: randomRelayTestID()}
 			s.prepareUserState([]model.UserSpec{previous})
@@ -65,12 +65,12 @@ func TestSnapshotCredentialRotationReplacesActualCoreAuthentication(t *testing.T
 				Protocol: "vless", Network: "tcp", ListenIP: "127.0.0.1", ServerPort: port,
 			}
 			if !s.applyConfigUpdate(t.Context(), node, computeConfigHash(node)) {
-				t.Fatal(s.runtimeError)
+				t.Fatal(s.runtime.err)
 			}
 			check := func(user model.UserSpec) error {
 				ctx, cancel := context.WithTimeout(t.Context(), 750*time.Millisecond)
 				defer cancel()
-				dial, closeClient, err := healthcheck.ForwardClient(ctx, map[string]any{
+				dial, closeClient, err := healthcheck.ForwardClient(singbox.ProtocolContext(ctx), map[string]any{
 					"type": "vless", "server": "127.0.0.1", "server_port": port, "uuid": user.UUID,
 				})
 				if err != nil {
@@ -93,11 +93,11 @@ func TestSnapshotCredentialRotationReplacesActualCoreAuthentication(t *testing.T
 				t.Fatal("initial credential failed", err)
 			}
 			next := *node
-			next.HealthCheck = &healthcheck.Config{Enabled: true, Generation: "new-health", Interval: 60}
+			next.HealthCheck = &model.HealthCheckConfig{Enabled: true, Generation: "new-health", Interval: 60}
 			users := []model.UserSpec{replacement}
 			result := pullResult{
 				config: &next, configHash: computeConfigHash(&next), users: users,
-				userHash: computeUserHash(users), generation: s.controlGeneration,
+				userHash: computeUserHash(users), generation: s.sync.controlGeneration,
 			}
 			s.applyPullResult(t.Context(), result)
 			s.applyPullResult(t.Context(), result)

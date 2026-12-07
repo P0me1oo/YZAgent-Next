@@ -14,16 +14,6 @@ func BenchmarkHostSample(b *testing.B) {
 	measureHostWork(b, func() { host.collect(time.Now()) })
 }
 
-func BenchmarkProcess64Nodes(b *testing.B) {
-	measureHostWork(b, func() {
-		// Each group starts a fresh 1-second window, as in a multi-node Agent.
-		processSampler.expires = time.Time{}
-		for range 64 {
-			CollectWithHost(false)
-		}
-	})
-}
-
 func measureHostWork(b *testing.B, work func()) {
 	b.Helper()
 	b.ReportAllocs()

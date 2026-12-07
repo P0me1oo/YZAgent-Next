@@ -54,11 +54,11 @@ func RemoteCapabilities() panel.ManagementCapabilities {
 				return false
 			}
 			// The old running image can still restart the registered service after replacement.
-			return filepath.Clean(executable) == filepath.Clean(paths.installedBinary())
+			return filepath.Clean(executable) == filepath.Clean(paths.binary())
 		},
-		upgrade: func(manager serviceManager) bool {
+		upgrade: func(serviceManager) bool {
 			info, err := os.Stat(defaultConfigPath)
-			return err == nil && info.Mode().IsRegular() && validateInstalledServices(manager) == nil
+			return err == nil && info.Mode().IsRegular()
 		},
 	})
 }

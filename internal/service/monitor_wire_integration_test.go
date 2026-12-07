@@ -55,7 +55,7 @@ func TestMonitorStateWireSize(t *testing.T) {
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/handshake"):
-			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","host_monitoring":false,"realtime":{"version":1,"traffic_ack":true}}`))
+			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true}}`))
 		case strings.HasSuffix(r.URL.Path, "/begin"):
 			_, _ = w.Write([]byte(`{"data":{"epoch":"bench-epoch"}}`))
 		case r.URL.Path == "/ws":
@@ -92,25 +92,22 @@ func TestMonitorStateWireSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.SetWebSocketProvider(func() *panel.WSClient { return ws })
-	cp := controlplane.NewMachinePanelControlPlane(client, nil, nil)
+	cp := controlplane.NewMachinePanelControlPlane(client, nil)
 	s, _ := newShutdownReportService()
-	s.source, s.sink = cp, cp
-	s.operations.snapshot.Store(&operationsSnapshot{Run: "running", Version: 1})
+	s.cp = cp
+	s.telemetry.operations.snapshot.Store(&operationsSnapshot{Run: "running", Version: 1})
 	ips := map[int]map[string]bool{}
-	counts := map[int]int{}
 	ipCounts := map[int]map[string]int{}
 	for i := 1; i <= 128; i++ {
 		ips[i] = map[string]bool{"8.8.8.8": true}
-		counts[i] = 2
 		ipCounts[i] = map[string]int{"8.8.8.8": 2}
 	}
-	s.tracker.Process(nil, ips, 256)
-	s.tracker.ProcessConnectionCounts(counts, nil)
-	s.tracker.ProcessIPConnectionCounts(ipCounts)
+	s.report.tracker.Process(nil, ips, 256)
+	s.report.tracker.ProcessIPConnectionCounts(ipCounts)
 	var sizes [4]stateExchangeSize
 	for i := range sizes {
 		s.publishRuntimeState(ctx)
-		for s.stateActive.Load() && ctx.Err() == nil {
+		for s.telemetry.stateActive.Load() && ctx.Err() == nil {
 			runtime.Gosched()
 		}
 		select {
@@ -160,7 +157,7 @@ func measureStateFrames(t *testing.T, w http.ResponseWriter, r *http.Request, fr
 			t.Error("unexpected device snapshot shape")
 		}
 		demand := panel.TelemetryDemand{DetailInterval: 60, LeaseSeconds: 60, OmitDeviceDetails: i >= 3}
-		receipt := map[string]any{"accepted": true, "epoch": msg.Data.Epoch, "sequence": msg.Data.Sequence, "request_id": msg.Data.Request, "node_id": msg.Data.Node, "host_monitoring": false, "telemetry": demand}
+		receipt := map[string]any{"accepted": true, "epoch": msg.Data.Epoch, "sequence": msg.Data.Sequence, "request_id": msg.Data.Request, "node_id": msg.Data.Node, "telemetry": demand}
 		ack, err := json.Marshal(map[string]any{"event": "state.ack", "data": receipt})
 		if err != nil {
 			t.Error(err)

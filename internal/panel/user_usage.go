@@ -8,6 +8,7 @@ type UserUsageBatch struct {
 
 type UserUsage struct {
 	IPs            []string        `json:"ips"`
+	IPConnections  map[string]int  `json:"ip_connections"`
 	Upload         *int64          `json:"upload_bps,omitempty"`
 	Download       *int64          `json:"download_bps,omitempty"`
 	Connections    *int            `json:"connections,omitempty"`

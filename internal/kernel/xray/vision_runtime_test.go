@@ -22,7 +22,7 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/gofrs/uuid/v5"
-	"github.com/sagernet/sing-vmess/vless"
+	"github.com/sagernet/sing-box/third_party/sing-vmess/vless"
 	"github.com/sagernet/sing/common/logger"
 	singM "github.com/sagernet/sing/common/metadata"
 	"github.com/xtls/xray-core/testing/realitytest"

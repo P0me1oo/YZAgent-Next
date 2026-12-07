@@ -167,7 +167,7 @@ func tlsCert(cfg testConfig) kernel.TLSCert {
 	return kernel.TLSCert{CertPEM: []byte(cfg.Certificate), KeyPEM: []byte(cfg.PrivateKey)}
 }
 
-func newCore(kind, dir string, custom []map[string]any) (kernel.Kernel, error) {
+func newCore(kind, dir string, custom []map[string]any) (kernel.ProxyKernel, error) {
 	cfg := config.KernelConfig{Type: kind, LogLevel: "fatal", ConfigDir: dir, CustomOutbound: custom}
 	switch kind {
 	case "singbox":
@@ -179,7 +179,7 @@ func newCore(kind, dir string, custom []map[string]any) (kernel.Kernel, error) {
 }
 
 func runLandings(file string, cfg testConfig) error {
-	var cores []kernel.Kernel
+	var cores []kernel.ProxyKernel
 	defer func() {
 		for _, core := range cores {
 			core.Stop()
@@ -410,7 +410,7 @@ func probeProtocol(file string, cfg testConfig, kind, protocol string) error {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	lines, err := core.(kernel.RelayUserTrafficReader).GetRelayUserTraffic(context.Background())
+	lines, err := core.(kernel.RelayTelemetry).GetRelayUserTraffic(context.Background())
 	if err != nil {
 		return err
 	}
@@ -421,7 +421,7 @@ func probeProtocol(file string, cfg testConfig, kind, protocol string) error {
 			}
 		}
 	}
-	totals, err := core.(kernel.RelayTrafficReader).GetRelayTraffic(context.Background())
+	totals, err := core.(kernel.RelayTelemetry).GetRelayTraffic(context.Background())
 	if err != nil {
 		return err
 	}

@@ -12,24 +12,22 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 )
 
 const realtimeFallbackInterval = 10 * time.Second
 
 // StatePayload 只含当前状态，不含会累计结算的流量或超限事件。
 type StatePayload struct {
-	OnlineCount           *int                     `json:"online_count,omitempty"`
-	UserUsage             *UserUsageBatch          `json:"user_usage,omitempty"`
-	IPConnectionCounts    map[int]map[string]int   `json:"ip_connection_counts,omitempty"`
-	Operations            any                      `json:"operations,omitempty"`
-	Alive                 map[int][]string         `json:"alive,omitempty"`
-	Online                map[int]int              `json:"online,omitempty"`
-	ConnectionCounts      map[int]int              `json:"connection_counts,omitempty"`
-	UserSpeeds            map[int][2]int64         `json:"user_speeds,omitempty"`
-	RelayUserAlive        map[int]map[int][]string `json:"relay_user_alive,omitempty"`
-	RelayConnectionCounts map[int]map[int]int      `json:"relay_connection_counts,omitempty"`
-	Status                map[string]interface{}   `json:"status,omitempty"`
-	Metrics               map[string]interface{}   `json:"metrics,omitempty"`
+	OnlineCount        *int                     `json:"online_count,omitempty"`
+	UserUsage          *UserUsageBatch          `json:"user_usage,omitempty"`
+	IPConnectionCounts map[int]map[string]int   `json:"ip_connection_counts,omitempty"`
+	Operations         any                      `json:"operations,omitempty"`
+	Alive              map[int][]string         `json:"alive,omitempty"`
+	Online             map[int]int              `json:"online,omitempty"`
+	RelayUserAlive     map[int]map[int][]string `json:"relay_user_alive,omitempty"`
+	Metrics            map[string]interface{}   `json:"metrics,omitempty"`
 }
 
 // mapValue 保留非 nil 的空快照，空状态与不支持该采样不是一回事。
@@ -53,20 +51,8 @@ func (s StatePayload) mapValue() map[string]interface{} {
 	if s.Online != nil {
 		out["online"] = s.Online
 	}
-	if s.ConnectionCounts != nil {
-		out["connection_counts"] = s.ConnectionCounts
-	}
-	if s.UserSpeeds != nil {
-		out["user_speeds"] = s.UserSpeeds
-	}
 	if s.RelayUserAlive != nil {
 		out["relay_user_alive"] = s.RelayUserAlive
-	}
-	if s.RelayConnectionCounts != nil {
-		out["relay_connection_counts"] = s.RelayConnectionCounts
-	}
-	if s.Status != nil {
-		out["status"] = s.Status
 	}
 	if s.Metrics != nil {
 		out["metrics"] = s.Metrics
@@ -77,7 +63,6 @@ func (s StatePayload) mapValue() map[string]interface{} {
 type realtimeClient struct {
 	telemetry    atomic.Pointer[telemetryLease]
 	lastDetail   atomic.Int64
-	enabled      atomic.Bool
 	stateMu      sync.Mutex
 	run          string
 	version      StateVersion
@@ -90,23 +75,39 @@ type realtimeClient struct {
 	retryAfter       time.Time
 }
 
-func (c *Client) RealtimeEnabled() bool { return c.realtime.enabled.Load() }
+func (c *Client) RealtimeEnabled() bool { return c.policy().realtimeEnabled.Load() }
 
 // SetWebSocketProvider 让机器内各节点取得当前共享连接，而不是固定旧连接指针。
 func (c *Client) SetWebSocketProvider(provider func() *WSClient) {
+	if c.parent == nil {
+		p := c.policy()
+		p.wsMu.Lock()
+		p.wsProvider = provider
+		p.wsMu.Unlock()
+	}
 	c.realtime.pushMu.Lock()
 	c.realtime.push = provider
 	c.realtime.pushMu.Unlock()
 }
 
-func (c *Client) realtimeSocket() *WSClient {
+func (c *Client) webSocket() *WSClient {
 	c.realtime.pushMu.Lock()
 	provider := c.realtime.push
 	c.realtime.pushMu.Unlock()
 	if provider == nil {
+		p := c.policy()
+		p.wsMu.RLock()
+		provider = p.wsProvider
+		p.wsMu.RUnlock()
+	}
+	if provider == nil {
 		return nil
 	}
-	ws := provider()
+	return provider()
+}
+
+func (c *Client) realtimeSocket() *WSClient {
+	ws := c.webSocket()
 	if ws == nil || !ws.IsConnected() {
 		return nil
 	}
@@ -183,7 +184,6 @@ func (c *Client) PublishState(ctx context.Context, state StatePayload) error {
 	}
 	c.realtime.version.Sequence++
 	version := c.realtime.version
-	state = c.filterHostState(state)
 	payload := map[string]interface{}{"epoch": version.Epoch, "sequence": version.Sequence, "state": state.mapValue(), "telemetry_mode": 1}
 	if ws != nil {
 		event := "runtime.state"
@@ -195,7 +195,6 @@ func (c *Client) PublishState(ctx context.Context, state StatePayload) error {
 		cancel()
 		if err == nil && receipt.Epoch == version.Epoch && receipt.Sequence >= version.Sequence {
 			c.acceptTelemetry(receipt.Telemetry, state)
-			c.applyHostMonitoring(receipt.HostMonitoring)
 			confirmed = true
 			c.realtime.lastFallback = time.Time{}
 			return nil
@@ -229,7 +228,6 @@ func (c *Client) PublishState(ctx context.Context, state StatePayload) error {
 		return fmt.Errorf("panel did not confirm the state version")
 	}
 	c.acceptTelemetry(response.Data.Telemetry, state)
-	c.applyHostMonitoring(response.Data.HostMonitoring)
 	confirmed = true
 	return nil
 }
@@ -303,17 +301,33 @@ func (c *Client) realtimeHTTP(ctx context.Context, method, path string, payload 
 type ControlSnapshot struct {
 	StateVersion
 	NodeID        int               `json:"node_id"`
-	Config        NodeConfig        `json:"config"`
-	Users         []User            `json:"users"`
+	Config        model.NodeSpec    `json:"config"`
+	Users         []model.UserSpec  `json:"users"`
 	UsersSnapshot *snapshotManifest `json:"users_snapshot,omitempty"`
 }
 
 type ControlState struct {
-	Control ControlSnapshot    `json:"control"`
-	Devices syncDevicesPayload `json:"devices"`
+	Control ControlSnapshot `json:"control"`
 }
 
 func (c *Client) GetControlState(ctx context.Context) (*ControlState, error) {
+	for attempt := 0; ; attempt++ {
+		state, err := c.readControlState(ctx)
+		var remote *RemoteError
+		if attempt >= 2 || !errors.As(err, &remote) || remote.Code != http.StatusConflict {
+			return state, err
+		}
+		// A revision change invalidates the manifest and every previously read chunk.
+		// Retry the complete snapshot, including during the first node startup.
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 100 * time.Millisecond):
+		}
+	}
+}
+
+func (c *Client) readControlState(ctx context.Context) (*ControlState, error) {
 	var response struct {
 		Data ControlState `json:"data"`
 	}
@@ -324,6 +338,7 @@ func (c *Client) GetControlState(ctx context.Context) (*ControlState, error) {
 	if result.Control.Epoch == "" || result.Control.Config.Protocol == "" {
 		return nil, fmt.Errorf("invalid realtime control snapshot")
 	}
+	result.Control.Config.PanelManaged = true
 	if result.Control.UsersSnapshot != nil {
 		if result.Control.NodeID != c.nodeID {
 			return nil, errors.New("snapshot belongs to another node")
@@ -335,7 +350,7 @@ func (c *Client) GetControlState(ctx context.Context) (*ControlState, error) {
 		result.Control.Users = users
 	}
 	if result.Control.Users == nil {
-		result.Control.Users = []User{}
+		result.Control.Users = []model.UserSpec{}
 	}
 	return result, nil
 }

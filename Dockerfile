@@ -12,9 +12,6 @@ RUN apk add --no-cache git
 WORKDIR /build
 
 COPY go.mod go.sum ./
-COPY compat/sing-anytls/go.mod ./compat/sing-anytls/go.mod
-COPY compat/sing-shadowsocks/go.mod ./compat/sing-shadowsocks/go.mod
-COPY compat/sing-vmess/go.mod ./compat/sing-vmess/go.mod
 RUN go mod download
 
 COPY . .
@@ -55,7 +52,6 @@ WORKDIR /etc/yz-agent
 #   MACHINE_TOKEN         → Next 机器令牌
 #   MACHINE_ID            → Next 机器编号
 #   kernel   / KERNEL_TYPE → 新建建议显式设置 singbox，VLESS 设置 xray；历史省略值仍为 xray
-#   domain   / DOMAIN      → TLS domain (enables auto_tls)
 #   certFile / CERT_FILE   → TLS cert path
 #   keyFile  / KEY_FILE    → TLS key path
 #   logLevel / LOG_LEVEL   → log level

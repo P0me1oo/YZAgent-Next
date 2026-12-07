@@ -210,10 +210,10 @@ func TestDHTRuntimeReload(t *testing.T) {
 	}
 }
 
-func dhtStartNative(t *testing.T, kind string, node *model.NodeSpec, user model.UserSpec, log *accesslog.Recorder) kernel.Kernel {
+func dhtStartNative(t *testing.T, kind string, node *model.NodeSpec, user model.UserSpec, log *accesslog.Recorder) kernel.ProxyKernel {
 	t.Helper()
 	cfg := config.KernelConfig{Type: kind, LogLevel: "fatal", ConfigDir: t.TempDir()}
-	var core kernel.Kernel
+	var core kernel.ProxyKernel
 	if kind == "singbox" {
 		// 回环测试需在内置私网保护之前放行夹具，并先放置同条件的 BT 规则。
 		// 仍使用生产路由编译器和同一个拦截出站，避免夹具的通用放行覆盖受测规则。
@@ -278,7 +278,7 @@ func TestDHTRuntimeRelay(t *testing.T) {
 					} {
 						t.Run(path.name, func(t *testing.T) {
 							routed := user
-							routed.UUID = relayCredential(user, path.route)
+							routed.UUID = model.RelayCredential(user, path.route)
 							conn := dhtSession(t, routeTestClient(t, entry, routed), destination)
 							dhtExchange(t, conn, destination, []byte(runtimePayload), path.marker, false)
 							dhtExchange(t, conn, destination, dhtPing(), path.marker, path.blocked)

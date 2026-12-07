@@ -14,9 +14,9 @@ func waitForPendingCapture(t *testing.T, s *Service, batch *reportBatch) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		s.reportMu.Lock()
+		s.report.reportMu.Lock()
 		captured := batch.stored != nil
-		s.reportMu.Unlock()
+		s.report.reportMu.Unlock()
 		if captured {
 			return
 		}
@@ -31,8 +31,8 @@ func TestSamplingContinuesDuringPendingWrite(t *testing.T) {
 	s, _ := newPersistentReportService(t, dir)
 	recordShutdownTraffic(s, 100)
 	batch := s.takeReportBatchWithPersist(false)
-	s.kernel = &shutdownTrafficKernel{fakeKernel: &fakeKernel{}, traffic: map[int][2]int64{1: {140, 140}}}
-	release := privacy.LockFileWrite(s.pendingStore.path)
+	s.runtime.kernel = &shutdownTrafficKernel{fakeKernel: &fakeKernel{}, traffic: map[int][2]int64{1: {140, 140}}}
+	release := privacy.LockFileWrite(s.report.pendingStore.path)
 	released := false
 	defer func() {
 		if !released {
@@ -60,7 +60,7 @@ func TestSamplingContinuesDuringPendingWrite(t *testing.T) {
 	if err := s.persistPending(); err != nil {
 		t.Fatal(err)
 	}
-	restored, _, pending, err := newPendingReportStore(s.cfg).loadQueue()
+	restored, pending, err := newPendingReportStore(s.cfg).load()
 	if err != nil || restored == nil || restored.ID != batch.id || restored.Direct[1] != [2]int64{100, 100} || pending.Direct[1] != [2]int64{40, 40} {
 		t.Fatalf("concurrent sampling was lost or merged into an old batch: batch=%+v pending=%+v err=%v", restored, pending, err)
 	}
@@ -72,7 +72,7 @@ func TestCompletedBatchCannotBeResurrectedByOlderSave(t *testing.T) {
 	s, _ := newPersistentReportService(t, dir)
 	recordShutdownTraffic(s, 100)
 	batch := s.takeReportBatchWithPersist(false)
-	release := privacy.LockFileWrite(s.pendingStore.path)
+	release := privacy.LockFileWrite(s.report.pendingStore.path)
 	saved := make(chan error, 1)
 	go func() { saved <- s.persistPending() }()
 	waitForPendingCapture(t, s, batch)
@@ -88,7 +88,7 @@ func TestCompletedBatchCannotBeResurrectedByOlderSave(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("acknowledgement did not finish")
 	}
-	old, _, pending, err := newPendingReportStore(s.cfg).loadQueue()
+	old, pending, err := newPendingReportStore(s.cfg).load()
 	if err != nil || old != nil || pending.Direct[1] != [2]int64{30, 30} {
 		t.Fatalf("stale durable state: batch=%+v pending=%+v err=%v", old, pending, err)
 	}

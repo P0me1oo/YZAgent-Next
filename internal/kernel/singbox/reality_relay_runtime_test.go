@@ -18,7 +18,6 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/realityrelay"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	singJSON "github.com/sagernet/sing/common/json"
 	xnet "github.com/xtls/xray-core/common/net"
@@ -41,7 +40,7 @@ func TestRealityShortIDRelayRuntime(t *testing.T) {
 				ids := [][8]byte{fixture.ShortID, secondID}
 				user := runtimeUser(t, 771)
 				cfg := realityrelay.Config{Listen: "127.0.0.1:0", ServerNames: []string{"reality.test"}, Keys: []realityrelay.KeyConfig{{Name: "shared", PrivateKeyEnv: "YZ_REALITY_RUNTIME_TEST_KEY"}}}
-				var cores []kernel.Kernel
+				var cores []kernel.ProxyKernel
 				var nodes []*model.NodeSpec
 				for i, name := range []string{"first", "second"} {
 					node := runtimeNode(t, "vless")
@@ -161,7 +160,7 @@ func shortIDRealityClient(t *testing.T, port int, user model.UserSpec, public []
 	if err != nil {
 		t.Fatal("构建独立客户端失败")
 	}
-	ctx := include.Context(context.Background())
+	ctx := ProtocolContext(context.Background())
 	options, err := singJSON.UnmarshalExtendedContext[option.Options](ctx, data)
 	if err != nil {
 		t.Fatal("解析独立客户端配置失败")

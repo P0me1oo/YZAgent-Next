@@ -11,7 +11,7 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/devicegate"
 )
 
-func (c *Client) DeviceHandoverSupported() bool { return c.deviceHandover.Load() }
+func (c *Client) DeviceHandoverSupported() bool { return c.policy().deviceHandover.Load() }
 
 func deviceRequest[T any](c *Client, ctx context.Context, action string, data map[string]interface{}) (T, error) {
 	data["sync_version"] = devicegate.SyncVersion
@@ -38,7 +38,7 @@ func deviceRequest[T any](c *Client, ctx context.Context, action string, data ma
 
 func deviceRequestOnce[T any](c *Client, ctx context.Context, action string, data map[string]interface{}) (T, error) {
 	var empty T
-	if c.deviceHandoverWS.Load() {
+	if c.policy().deviceHandoverWS.Load() {
 		if ws := c.realtimeSocket(); ws != nil {
 			ackCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			receipt, err := ws.Request(ackCtx, "device."+action, c.nodeID, data)

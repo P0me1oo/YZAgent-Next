@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 )
 
-// Batches are immutable after creation. Retain one private copy and digest per
-// queue slot so a slow acknowledgement never re-encodes the batch every tick.
 type pendingBatchCache struct {
 	source *pendingBatch
 	value  *pendingBatch
@@ -26,7 +24,6 @@ func (c *pendingBatchCache) freeze(batch *pendingBatch) error {
 	if err != nil {
 		return err
 	}
-	// Decode once to also detach nested event snapshots from the source.
 	var frozen pendingBatch
 	if err := json.Unmarshal(raw, &frozen); err != nil {
 		return err
@@ -36,24 +33,22 @@ func (c *pendingBatchCache) freeze(batch *pendingBatch) error {
 }
 
 func clonePendingTraffic(traffic pendingTraffic) pendingTraffic {
-	copy := pendingTraffic{Scoped: traffic.Scoped, Direct: cloneTraffic(traffic.Direct), Entry: cloneTraffic(traffic.Entry), Traffic: cloneTraffic(traffic.Traffic), Relay: cloneTraffic(traffic.Relay)}
+	copied := pendingTraffic{
+		Direct: cloneTraffic(traffic.Direct),
+		Entry:  cloneTraffic(traffic.Entry),
+		Relay:  cloneTraffic(traffic.Relay),
+	}
 	if len(traffic.RelayUser) > 0 {
-		copy.RelayUser = make(map[int]map[int][2]int64, len(traffic.RelayUser))
+		copied.RelayUser = make(map[int]map[int][2]int64, len(traffic.RelayUser))
 		for uid, nodes := range traffic.RelayUser {
-			copy.RelayUser[uid] = cloneTraffic(nodes)
+			copied.RelayUser[uid] = cloneTraffic(nodes)
 		}
 	}
-	return copy
+	return copied
 }
 
-// 每条记录带不同类别和完整身份后计算摘要，再无序合并。
-// 只有检查点需要编码完整待上报流量；增量保存不再每秒编码整份 JSON。
-func pendingStateHash(state pendingReportFile, batch, deferred [32]byte) [32]byte {
+func pendingStateHash(state pendingReportFile, batch [32]byte) [32]byte {
 	header := append([]byte(state.Identity+"\x00"), batch[:]...)
-	header = append(header, deferred[:]...)
-	if state.Pending.Scoped {
-		header = append(header, 1)
-	}
 	hash := sha256.Sum256(header)
 	add := func(kind byte, uid, node int, value [2]int64) {
 		var row [33]byte
@@ -66,9 +61,6 @@ func pendingStateHash(state pendingReportFile, batch, deferred [32]byte) [32]byt
 		for i := range hash {
 			hash[i] ^= digest[i]
 		}
-	}
-	for id, value := range state.Pending.Traffic {
-		add(1, id, 0, value)
 	}
 	for id, value := range state.Pending.Direct {
 		add(4, id, 0, value)

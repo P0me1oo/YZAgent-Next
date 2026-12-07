@@ -82,7 +82,7 @@ func TestVisionAccountingPreservesSpliceAndDispatchLifecycle(t *testing.T) {
 					}
 					common.Interrupt(link.Writer)
 				}
-				if d.connCount.Load() != 0 || d.userConnCounter(1).Load() != 0 {
+				if d.connCount.Load() != 0 || d.sessions.UserActiveCount(1) != 0 {
 					t.Fatal("关闭或失败后连接名额未归还")
 				}
 			})
@@ -243,7 +243,7 @@ func TestVisionAccountingCopiesEveryByteAndEnforcesLimiter(t *testing.T) {
 						t.Fatalf("限速额度未完整消耗: tokens=%.0f", limiter.Tokens())
 					}
 					common.Interrupt(link.Writer)
-					if d.connCount.Load() != 0 || d.userConnCounter(1).Load() != 0 {
+					if d.connCount.Load() != 0 || d.sessions.UserActiveCount(1) != 0 {
 						t.Fatal("重复关闭扣减了连接计数")
 					}
 				}
@@ -292,7 +292,7 @@ func TestVisionAccountingCanceledLimiterStopsTransfer(t *testing.T) {
 		t.Fatalf("失败传输计数=%d", got)
 	}
 	common.Interrupt(link.Writer)
-	if d.connCount.Load() != 0 || d.userConnCounter(1).Load() != 0 {
+	if d.connCount.Load() != 0 || d.sessions.UserActiveCount(1) != 0 {
 		t.Fatal("取消后名额未归还")
 	}
 }

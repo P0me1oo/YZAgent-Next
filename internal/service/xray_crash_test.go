@@ -21,11 +21,11 @@ func crashTestService(t *testing.T, name string) (*Service, *fakeKernel, *[]nlog
 	t.Helper()
 	k := &fakeKernel{}
 	s := newTestService(k)
-	s.kernel = &crashTestKernel{fakeKernel: k, name: name}
+	s.runtime.kernel = &crashTestKernel{fakeKernel: k, name: name}
 	s.cfg.Panel.NodeID = 7
 	s.cfg.InstanceID = t.Name()
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 18443}
-	s.lastUsers = []model.UserSpec{{ID: 1, UUID: "crash-test-user"}}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 18443}
+	s.runtime.lastUsers = []model.UserSpec{{ID: 1, UUID: "crash-test-user"}}
 	events := new([]nlog.Event)
 	stop := nlog.Subscribe(s.cfg.LogScope(), func(event nlog.Event) {
 		if event.Event != "" {
@@ -52,12 +52,12 @@ func TestXrayCrashStartReloadRecoveryAndDuplicateFailure(t *testing.T) {
 		t.Fatal("故障事件身份、时间或原始诊断内容错误")
 	}
 	k.startErr = nil
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 21443}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 21443}
 	if !s.applyChanges(ctx, true, false) || !k.running {
 		t.Fatal("修正配置后必须恢复")
 	}
 	k.reloadErr = errors.New("reload failed")
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 22443}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 22443}
 	if s.applyChanges(ctx, true, false) || k.running {
 		t.Fatal("重载失败必须停止")
 	}
@@ -78,11 +78,11 @@ func TestXrayCrashUnexpectedStopAndNormalStop(t *testing.T) {
 	if len(*events) != 1 || !strings.Contains((*events)[0].Message, "内核意外停止") {
 		t.Fatal("意外停止应通知一次")
 	}
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 21443}
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 21443}
 	if !s.applyChanges(ctx, true, false) {
 		t.Fatal("恢复失败")
 	}
-	s.lastUsers = nil
+	s.runtime.lastUsers = nil
 	s.applyChanges(ctx, true, false)
 	s.trackAndEnforce(ctx)
 	if len(*events) != 1 {
@@ -94,12 +94,12 @@ func TestXrayCrashIgnoresOtherKernelAndPreparationErrors(t *testing.T) {
 	for _, name := range []string{"xray", "singbox"} {
 		t.Run(name, func(t *testing.T) {
 			s, _, events := crashTestService(t, name)
-			s.failRuntime("应用防火墙规则失败", s.lastConfig, s.lastUsers, errors.New("test failure"))
-			s.failRuntime("配置校验失败", s.lastConfig, s.lastUsers, errors.New("test failure"))
+			s.failRuntime("应用防火墙规则失败", s.runtime.lastConfig, s.runtime.lastUsers, errors.New("test failure"))
+			s.failRuntime("配置校验失败", s.runtime.lastConfig, s.runtime.lastUsers, errors.New("test failure"))
 			if len(*events) != 0 {
 				t.Fatal("准备配置失败不能冒充核心崩溃")
 			}
-			s.failRuntime("启动内核失败", s.lastConfig, s.lastUsers, errors.New("test failure"))
+			s.failRuntime("启动内核失败", s.runtime.lastConfig, s.runtime.lastUsers, errors.New("test failure"))
 			expected := 0
 			if name == "xray" {
 				expected = 1
@@ -122,7 +122,7 @@ func TestXrayCrashDoesNotAlertWhenLastUserRemovalStopsKernel(t *testing.T) {
 		t.Fatal("删除用户失败")
 	}
 	s.trackAndEnforce(ctx)
-	if len(*events) != 0 || s.runtimeError != nil {
+	if len(*events) != 0 || s.runtime.err != nil {
 		t.Fatal("删除最后一个用户后停止不能视为崩溃")
 	}
 }

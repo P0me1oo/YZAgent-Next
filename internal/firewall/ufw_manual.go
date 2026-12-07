@@ -1,27 +1,27 @@
 package firewall
 
 import (
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
 )
 
 // 手工拒绝和限流接管其覆盖的端口；只为剩余范围创建自动放行。
 func splitUFWManagedAllows(allows []Rule, existing []ufwRule) (managed, manual []Rule) {
 	for _, rule := range allows {
-		var exclusions []portset.Range
+		var exclusions []model.PortRange
 		for _, current := range existing {
 			if current.Action != "ALLOW" && overlaps(rule, current.Rule) {
-				exclusions = append(exclusions, portset.Range{
+				exclusions = append(exclusions, model.PortRange{
 					From: max(rule.Ports.From, current.Rule.Ports.From),
 					To:   min(rule.Ports.To, current.Rule.Ports.To),
 				})
 			}
 		}
 		from := rule.Ports.From
-		for _, excluded := range portset.Merge(exclusions) {
+		for _, excluded := range model.MergePortRanges(exclusions) {
 			if from < excluded.From {
 				part := rule
-				part.Ports = portset.Range{From: from, To: excluded.From - 1}
+				part.Ports = model.PortRange{From: from, To: excluded.From - 1}
 				managed = append(managed, part)
 			}
 			part := rule
@@ -52,7 +52,7 @@ func checkUFWRedirectRestrictions(redirects []Rule, existing []ufwRule) error {
 		external := redirect
 		external.Target = 0
 		target := external
-		target.Ports = portset.Range{From: redirect.Target, To: redirect.Target}
+		target.Ports = model.PortRange{From: redirect.Target, To: redirect.Target}
 		if err := checkUFWBlockingRules([]Rule{external, target}, existing); err != nil {
 			return err
 		}

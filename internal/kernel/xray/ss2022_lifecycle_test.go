@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sagernet/sing-shadowsocks/shadowaead_2022"
+	"github.com/sagernet/sing-box/third_party/sing-shadowsocks/shadowaead_2022"
 	singMetadata "github.com/sagernet/sing/common/metadata"
 	"github.com/xtls/xray-core/common"
 	xnet "github.com/xtls/xray-core/common/net"

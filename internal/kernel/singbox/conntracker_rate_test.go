@@ -81,19 +81,16 @@ func TestConnTrackerKnownUserSkipsPerConnSpeedLookupAndShardsConnMap(t *testing.
 	}
 }
 
-func TestWaitRateReusesPooledTimerWithoutHeapAllocs(t *testing.T) {
+// sync.Pool may discard timers, especially under -race; allocations are a benchmark metric.
+func BenchmarkWaitRatePooledTimer(b *testing.B) {
 	ctx := context.Background()
 	lim := rate.NewLimiter(rate.Limit(100_000), 64)
-	// 先耗尽突发额度，确保后续调用稳定走等待定时器分支。
-	if err := waitRate(ctx, lim, 64); err != nil {
-		t.Fatal(err)
-	}
-	allocs := testing.AllocsPerRun(10, func() {
-		if err := waitRate(ctx, lim, 16); err != nil {
-			t.Fatal(err)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		// More than one burst forces the timer path even after a slow iteration.
+		if err := waitRate(ctx, lim, 128); err != nil {
+			b.Fatal(err)
 		}
-	})
-	if allocs > 0 {
-		t.Fatalf("触发带宽限速等待不应每包分配定时器: allocs=%v", allocs)
 	}
 }

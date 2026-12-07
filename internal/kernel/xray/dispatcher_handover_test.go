@@ -39,7 +39,7 @@ func TestDeviceHandoverXrayWaitsForUnderlyingWriterToClose(t *testing.T) {
 			gate := gatetest.Manager(t, &gatetest.Remote{})
 			ld := newTestDispatcher()
 			ld.UpdateLimits(map[string]int{userEmail(1): 1}, nil, nil)
-			ld.deviceGate.Store(gate)
+			ld.SetDeviceGate(gate)
 			permit, err := ld.acquireDevice(t.Context(), userEmail(1), "8.8.8.8")
 			if err != nil {
 				t.Fatal(err)
@@ -80,7 +80,7 @@ func TestDeviceHandoverClosesXrayTransportAndPreservesOtherAccount(t *testing.T)
 			ld := newTestDispatcher()
 			ld.innerDisp = &admissionDispatcher{}
 			ld.UpdateLimits(map[string]int{userEmail(1): 1, userEmail(2): 2}, nil, nil)
-			ld.deviceGate.Store(gate)
+			ld.SetDeviceGate(gate)
 			connect := func(user int) (net.Conn, net.Conn) {
 				server, peer := net.Pipe()
 				t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
@@ -141,7 +141,7 @@ func TestDeviceHandoverXrayRejectedOrFailedDispatchLeavesNoClaim(t *testing.T) {
 		gate := gatetest.Manager(t, remote)
 		ld := newTestDispatcher()
 		ld.UpdateLimits(map[string]int{userEmail(1): 1}, nil, nil)
-		ld.deviceGate.Store(gate)
+		ld.SetDeviceGate(gate)
 		ld.innerDisp = &admissionDispatcher{fail: true}
 		ctx := session.ContextWithInbound(t.Context(), &session.Inbound{
 			User: &protocol.MemoryUser{Email: userEmail(1)}, Source: xnet.TCPDestination(xnet.ParseAddress("8.8.8.8"), 1),
@@ -160,7 +160,7 @@ func TestDeviceHandoverXrayFailedDispatchLinkClosesTransportBeforeRelease(t *tes
 	gate := gatetest.Manager(t, &gatetest.Remote{})
 	ld := newTestDispatcher()
 	ld.UpdateLimits(map[string]int{userEmail(1): 1}, nil, nil)
-	ld.deviceGate.Store(gate)
+	ld.SetDeviceGate(gate)
 	ld.innerDisp = &admissionDispatcher{fail: true}
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })

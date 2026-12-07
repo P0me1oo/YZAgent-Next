@@ -24,7 +24,7 @@ func TestDeviceHandoverClosesSingboxTCPAndUDPOnlyForSelectedAccount(t *testing.T
 	gate := gatetest.Manager(t, &gatetest.Remote{})
 	tracker := NewConnTracker(0)
 	tracker.SetUserMap(map[string]int{"handover-one": 1, "handover-two": 2})
-	tracker.deviceGate.Store(gate)
+	tracker.SetDeviceGate(gate)
 	open := func(identity string) (net.Conn, net.Conn) {
 		server, peer := net.Pipe()
 		wrapped := tracker.RoutedConnection(t.Context(), server, testInboundContext(identity, "8.8.8.8"), nil, nil)
@@ -79,7 +79,7 @@ func TestDeviceHandoverPendingSingboxAdmissionIsNotReportedAsOnline(t *testing.T
 	gate := gatetest.Manager(t, remote)
 	tracker := NewConnTracker(0)
 	tracker.SetUserMap(map[string]int{"pending-user": 1})
-	tracker.deviceGate.Store(gate)
+	tracker.SetDeviceGate(gate)
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	done := make(chan net.Conn, 1)
@@ -93,9 +93,7 @@ func TestDeviceHandoverPendingSingboxAdmissionIsNotReportedAsOnline(t *testing.T
 	}
 	close(finish)
 	_ = (<-done).Close()
-	tracker.users[1].mu.RLock()
-	pending := tracker.users[1].pendingConns
-	tracker.users[1].mu.RUnlock()
+	pending := tracker.sessions.UserPendingCount(1)
 	if pending != 0 || len(gate.Snapshot().Sources) != 0 {
 		t.Fatal("拒绝后没有归还并发预留名额")
 	}

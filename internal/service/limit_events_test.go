@@ -19,7 +19,7 @@ func TestCollectLimitEventsIncludesDeviceEvents(t *testing.T) {
 	l.ReportDeviceLimited(1, 2, 2, "8.8.4.4")
 	l.ReportDeviceLimited(1, 2, 2, "8.8.4.4")
 
-	s := &Service{limiter: l}
+	s := &Service{policy: policyEnforcer{limiter: l}}
 	events := s.collectLimitEvents()
 	if len(events) != 3 {
 		t.Fatalf("事件数 = %d，期望 3：%#v", len(events), events)
@@ -46,7 +46,7 @@ func TestCollectLimitEventsPreservesSnapshotsForEveryKind(t *testing.T) {
 			return model.NewLimitSnapshot("203.0.113.1", []string{"198.51.100.1"}, true)
 		})
 	}
-	s := &Service{limiter: l}
+	s := &Service{policy: policyEnforcer{limiter: l}}
 	events := s.collectLimitEvents()
 	if len(events) != 3 {
 		t.Fatalf("期望三种事件，实际 %d", len(events))

@@ -10,15 +10,8 @@ import (
 	"strings"
 )
 
-// Versioned Next policies never inherit the legacy trust-all PROXY behavior.
 func validateAccessPolicy(n *NodeSpec) error {
-	if n.AccessPolicyVersion == 0 {
-		return nil
-	}
-	if n.AccessPolicyVersion != 1 {
-		return fmt.Errorf("不支持的访问策略版本，请升级 Agent")
-	}
-	if n.GetProxyProtocol() && len(n.TrustedProxyIPs) == 0 {
+	if n.BalancerReceiver == nil && n.GetProxyProtocol() && len(n.TrustedProxyIPs) == 0 {
 		return fmt.Errorf("PROXY 接收缺少可信来源")
 	}
 	if len(n.TrustedProxyIPs) > 128 {
@@ -32,6 +25,12 @@ func validateAccessPolicy(n *NodeSpec) error {
 		} else if p, err := netip.ParsePrefix(value); err != nil || p.Bits() == 0 || p.Addr().Is4In6() || p.Addr().IsMulticast() {
 			return fmt.Errorf("来源网段无效")
 		}
+	}
+	if n.AccessPolicyVersion == 0 {
+		return nil
+	}
+	if n.AccessPolicyVersion != 1 {
+		return fmt.Errorf("不支持的访问策略版本，请升级 Agent")
 	}
 	if n.IsRelayLanding() && (n.SourcePolicy.Enabled() || n.GetProxyProtocol()) {
 		return fmt.Errorf("内部中转来源策略须设置在入口")

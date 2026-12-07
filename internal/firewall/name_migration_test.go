@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
+	"github.com/P0me1oo/YZ-Agent/internal/model"
 )
 
 type migrationCommands struct {
@@ -100,7 +100,7 @@ func TestFirewallMigratesLegacyNamesAfterSuccessfulCleanup(t *testing.T) {
 		for _, failFirst := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/failure=%v", driver, failFirst), func(t *testing.T) {
 				dir, scope := t.TempDir(), "a1b2c3d4e5f6"
-				rule := Rule{Family: 4, Protocol: "udp", Ports: portset.Range{From: 8443, To: 8443}}
+				rule := Rule{Family: 4, Protocol: "udp", Ports: model.PortRange{From: 8443, To: 8443}}
 				legacy := savedState{Version: 1, Scope: scope}
 				if driver == "ufw" {
 					legacy.Owned = []ownedRule{{Backend: "ufw", Rule: rule}}
@@ -175,7 +175,7 @@ func TestUFWRecognizesOtherInstancesWithEitherName(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rule := Rule{Family: 4, Protocol: "udp", Ports: portset.Range{From: 8443, To: 8443}}
+		rule := Rule{Family: 4, Protocol: "udp", Ports: model.PortRange{From: 8443, To: 8443}}
 		err = backend.ensureUFW(context.Background(), ownedRule{Backend: "ufw", Rule: rule}, []ufwRule{{Rule: rule, Action: "ALLOW", Comment: prefix + "other-instance"}})
 		backend.Close()
 		if err == nil || len(spy.calls) != 0 {

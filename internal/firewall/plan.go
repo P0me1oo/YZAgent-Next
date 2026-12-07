@@ -9,18 +9,17 @@ import (
 	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
 	"go4.org/netipx"
 )
 
 // Rule 只保存地址、协议和端口，不保存节点凭据或完整运行配置。
 type Rule struct {
-	Family   int           `json:"family"`
-	Address  string        `json:"address,omitempty"`
-	Source   string        `json:"source,omitempty"`
-	Protocol string        `json:"protocol"`
-	Ports    portset.Range `json:"ports"`
-	Target   int           `json:"target,omitempty"`
+	Family   int             `json:"family"`
+	Address  string          `json:"address,omitempty"`
+	Source   string          `json:"source,omitempty"`
+	Protocol string          `json:"protocol"`
+	Ports    model.PortRange `json:"ports"`
+	Target   int             `json:"target,omitempty"`
 }
 
 func (r Rule) valid() bool {
@@ -143,7 +142,7 @@ func PlanForNode(nc *model.NodeSpec, kernelType string) (Plan, error) {
 		for _, protocol := range protocols {
 			rule := address
 			rule.Protocol = protocol
-			rule.Ports = portset.Range{From: node.ServerPort, To: node.ServerPort}
+			rule.Ports = model.PortRange{From: node.ServerPort, To: node.ServerPort}
 			plan.Listeners = append(plan.Listeners, rule)
 		}
 	}
@@ -190,12 +189,12 @@ func PlanForNode(nc *model.NodeSpec, kernelType string) (Plan, error) {
 	if node.Protocol != "hysteria" || node.Version != 2 || node.IsRelayLanding() {
 		return Plan{}, fmt.Errorf("端口跳跃只支持 Hysteria2 普通节点或中转入口")
 	}
-	ports, err := portset.Parse(node.PortHopping)
+	ports, err := model.ParsePortRanges(node.PortHopping)
 	if err != nil {
 		return Plan{}, fmt.Errorf("port_hopping: %w", err)
 	}
 	for _, address := range addresses {
-		for _, ports := range portset.Without(ports, node.ServerPort) {
+		for _, ports := range model.PortRangesWithout(ports, node.ServerPort) {
 			rule := address
 			rule.Protocol, rule.Ports, rule.Target = "udp", ports, node.ServerPort
 			plan.Redirects = append(plan.Redirects, rule)
@@ -311,7 +310,7 @@ func combinePlans(plans map[string]Plan) (allows, redirects []Rule, err error) {
 func mergeRules(rules []Rule) []Rule {
 	type group struct {
 		rule  Rule
-		ports []portset.Range
+		ports []model.PortRange
 	}
 	groups := map[string]*group{}
 	for _, rule := range rules {
@@ -323,7 +322,7 @@ func mergeRules(rules []Rule) []Rule {
 	}
 	var merged []Rule
 	for _, group := range groups {
-		for _, ports := range portset.Merge(group.ports) {
+		for _, ports := range model.MergePortRanges(group.ports) {
 			rule := group.rule
 			rule.Ports = ports
 			merged = append(merged, rule)

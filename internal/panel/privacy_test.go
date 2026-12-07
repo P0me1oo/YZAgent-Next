@@ -27,11 +27,11 @@ func TestLogPolicyIsAppliedBeforeReturningPanelResponses(t *testing.T) {
 				var err error
 				switch endpoint {
 				case "handshake":
-					_, err = client.Handshake()
+					_, err = client.HandshakeContext(t.Context())
 				case "nodes":
-					_, err = client.GetMachineNodes()
+					_, err = client.GetMachineNodesContext(t.Context())
 				case "control":
-					_, err = client.ExchangeMachineControl("v2.26.0", "test-only", false, nil)
+					_, _, err = client.ExchangeMachineControlCapabilities(t.Context(), "v2.26.0", "test-only", ManagementCapabilities{}, nil, nil)
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -61,7 +61,7 @@ func TestMissingOrUnknownLogPolicyKeepsStartupSilent(t *testing.T) {
 		key := nlog.LogPolicyKey(server.URL, 0, 1)
 		nlog.ConfigureLogPolicies([]string{key})
 		client := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1})
-		_, err := client.Handshake()
+		_, err := client.HandshakeContext(t.Context())
 		if err != nil || !nlog.LogsDisabled() {
 			t.Fatal("missing or unsupported policy must remain silent")
 		}

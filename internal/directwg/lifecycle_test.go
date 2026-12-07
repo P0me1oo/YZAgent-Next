@@ -11,7 +11,7 @@ import (
 )
 
 type preparingKernel struct {
-	kernel.Kernel
+	kernel.ProxyKernel
 	started chan context.Context
 }
 
@@ -25,52 +25,40 @@ func (k *preparingKernel) Reload(ctx context.Context, n *model.NodeSpec, u []mod
 	return k.Start(ctx, n, u, c)
 }
 
-type preparingUsageKernel struct{ *preparingKernel }
-
-func (*preparingUsageKernel) ReadUserUsage(context.Context, []int) kernel.UsageSample {
+func (*preparingKernel) ReadUserUsage(context.Context, []int) kernel.UsageSample {
 	return kernel.UsageSample{}
 }
 
 func TestWrappedLifecycleCancelsPreparation(t *testing.T) {
-	for _, usage := range []bool{false, true} {
-		for _, operation := range []string{"start", "reload"} {
-			name := operation
-			if usage {
-				name += "/usage"
+	for _, operation := range []string{"start", "reload"} {
+		t.Run(operation, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			base := &preparingKernel{started: make(chan context.Context, 1)}
+			core := Wrap(base)
+			apply := core.Start
+			if operation == "reload" {
+				apply = core.Reload
 			}
-			t.Run(name, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				base := &preparingKernel{started: make(chan context.Context, 1)}
-				var core kernel.Kernel = base
-				if usage {
-					core = &preparingUsageKernel{base}
+			done := make(chan error, 1)
+			go func() { done <- apply(ctx, &model.NodeSpec{Protocol: "vless"}, nil, kernel.TLSCert{}) }()
+			select {
+			case received := <-base.started:
+				if received != ctx {
+					t.Fatal("准备阶段丢失调用方上下文")
 				}
-				core = Wrap(core)
-				apply := core.Start
-				if operation == "reload" {
-					apply = core.Reload
+			case <-time.After(time.Second):
+				t.Fatal("未进入准备阶段")
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("取消未传到底层: %v", err)
 				}
-				done := make(chan error, 1)
-				go func() { done <- apply(ctx, &model.NodeSpec{Protocol: "vless"}, nil, kernel.TLSCert{}) }()
-				select {
-				case received := <-base.started:
-					if received != ctx {
-						t.Fatal("准备阶段丢失调用方上下文")
-					}
-				case <-time.After(time.Second):
-					t.Fatal("未进入准备阶段")
-				}
-				cancel()
-				select {
-				case err := <-done:
-					if !errors.Is(err, context.Canceled) {
-						t.Fatalf("取消未传到底层: %v", err)
-					}
-				case <-time.After(time.Second):
-					t.Fatal("取消后准备工作没有停止")
-				}
-			})
-		}
+			case <-time.After(time.Second):
+				t.Fatal("准备阶段未及时停止")
+			}
+		})
 	}
 }

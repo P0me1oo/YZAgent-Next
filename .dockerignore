@@ -1,10 +1,6 @@
 # 排除产物，命令源码目录必须保留。
 /yz-agent
 /yz-agent-linux-*
-/xboard-node
-/xboard-node-linux-*
-/xbctl
-/xbctl-linux-*
 !cmd/
 !cmd/**
 *.exe

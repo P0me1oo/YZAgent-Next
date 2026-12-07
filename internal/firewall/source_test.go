@@ -10,20 +10,18 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
 )
 
 func landingWithSources(sources ...string) *model.NodeSpec {
 	return &model.NodeSpec{Protocol: "shadowsocks", ServerPort: 28388, Relay: &model.RelayConfig{
 		Mode: "landing", Protocol: "shadowsocks", ListenPort: 28388, EntryNodeID: 1,
-		Firewall: &panel.RelayFirewallConfig{Status: "ready", Sources: sources},
+		Firewall: &model.RelayFirewallConfig{Status: "ready", Sources: sources},
 	}}
 }
 
 // 旧面板仍可能下发来源策略，新版必须忽略并恢复普通双栈放行。
 func TestRelaySourcePolicyRemoved(t *testing.T) {
-	for _, policy := range []*panel.RelayFirewallConfig{nil, {Status: "pending"}, {Status: "ready", Sources: []string{"192.0.2.1"}}} {
+	for _, policy := range []*model.RelayFirewallConfig{nil, {Status: "pending"}, {Status: "ready", Sources: []string{"192.0.2.1"}}} {
 		for _, kernel := range []string{"xray", "singbox"} {
 			node := landingWithSources()
 			node.Relay.Firewall = policy
@@ -50,7 +48,7 @@ func TestRelaySourcePolicyRemoved(t *testing.T) {
 
 func TestUFWSourceRoundTripAndLegacyIdentity(t *testing.T) {
 	b := &systemBackend{scope: "scope", state: savedState{Namespace: "yz-agent"}}
-	rule := Rule{Family: 4, Protocol: "tcp", Ports: portset.Range{From: 28388, To: 28388}}
+	rule := Rule{Family: 4, Protocol: "tcp", Ports: model.PortRange{From: 28388, To: 28388}}
 	oldKey := rule.key()
 	if oldKey != "4//tcp/28388/0" {
 		t.Fatal("旧版规则标识改变")
@@ -102,7 +100,7 @@ func (c runtimeFirewalldCommands) Run(_ context.Context, name, _ string, args ..
 }
 
 func TestFirewalldRuntimeSourceConflicts(t *testing.T) {
-	wanted := Rule{Family: 4, Source: "192.0.2.1", Protocol: "tcp", Ports: portset.Range{From: 28388, To: 28388}}
+	wanted := Rule{Family: 4, Source: "192.0.2.1", Protocol: "tcp", Ports: model.PortRange{From: 28388, To: 28388}}
 	for _, tc := range []struct {
 		name, zone, service string
 		blocked             bool
@@ -134,7 +132,7 @@ func TestExternalRulesAreCheckedBeforeSourceMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	wanted := Rule{Family: 4, Source: "192.0.2.1", Protocol: "tcp", Ports: portset.Range{From: 28388, To: 28388}}
+	wanted := Rule{Family: 4, Source: "192.0.2.1", Protocol: "tcp", Ports: model.PortRange{From: 28388, To: 28388}}
 	for _, line := range []string{
 		"[ 1] 28000:29000/tcp ALLOW IN Anywhere # manual",
 		"[ 1] 28388/tcp DENY IN Anywhere # manual",

@@ -3,7 +3,6 @@ package xray
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/limiter"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
@@ -22,7 +21,6 @@ func TestLimitDispatcherReportsDeviceLimit(t *testing.T) {
 			t.Fatalf("名额未满时 %s 应放行", ip)
 		}
 	}
-	// 已登记的来源再次连接不算超限。
 	if ld.checkDeviceLimit(email, "1.1.1.1", true) {
 		t.Fatal("已登记来源应继续放行")
 	}
@@ -47,31 +45,10 @@ func TestLimitDispatcherReportsDeviceLimit(t *testing.T) {
 	}
 }
 
-func TestLimitDispatcherDeviceReportCountsGlobalSources(t *testing.T) {
-	ld := newTestDispatcher()
-	email := userEmail(1)
-	ld.UpdateLimits(map[string]int{email: 1}, map[string]int{email: 2}, nil)
-	ld.UpdateGlobalDevices(map[int][]string{1: {"9.9.9.9"}}, time.Now())
-	cl := limiter.New()
-	cl.UpdateUsers([]model.UserSpec{{ID: 1, UUID: "uuid-1", DeviceLimit: 2}})
-	ld.SetConnLimiter(cl)
-
-	if ld.checkDeviceLimit(email, "1.1.1.1", true) {
-		t.Fatal("第二个名额应放行")
-	}
-	if !ld.checkDeviceLimit(email, "2.2.2.2", true) {
-		t.Fatal("本节点与其他节点合计已满，新来源应被拒")
-	}
-	if stat := cl.SnapshotLimitEvents()[1]; stat.PeakDevices != 2 {
-		t.Fatalf("已计入来源数 = %d，期望包含其他节点的来源共 2 个", stat.PeakDevices)
-	}
-}
-
 func TestLimitDispatcherDeviceLimitWithoutReporter(t *testing.T) {
 	ld := newTestDispatcher()
 	email := userEmail(1)
 	ld.UpdateLimits(map[string]int{email: 1}, map[string]int{email: 1}, nil)
-	// 只实现连接准入接口的 limiter 不支持设备上报，拒绝逻辑照常。
 	ld.SetConnLimiter(&stubConnLimiter{allowRate: true})
 
 	if ld.checkDeviceLimit(email, "1.1.1.1", true) {

@@ -70,7 +70,7 @@ func TestPrivacyWatcherAppliesNotificationAndSkipsStableScan(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	go func() { defer close(done); WatchPrivacy(ctx, path, root, func(*RootConfig) {}) }()
+	go func() { defer close(done); WatchPrivacy(ctx, path, root, nil, func(*RootConfig) {}) }()
 	t.Cleanup(func() { cancel(); <-done })
 	b := bootstrapFor(instances[0], path)
 	wait := func(test func() bool) {

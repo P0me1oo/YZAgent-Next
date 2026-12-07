@@ -7,15 +7,14 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"github.com/xtls/xray-core/infra/conf/serial"
 )
 
 // 没有附加条件的面板路由必须与旧版生成完全相同的规则。
 func TestCompilePanelRouteRule_LegacyOutputUnchanged(t *testing.T) {
-	got := compilePanelRouteRule(testRouteRules([]panel.RouteRule{{
+	got := compilePanelRouteRule(model.RouteRule{
 		ID: 1, Match: []string{"*.example.com", "geosite:cn", " ", "10.0.0.0/8", "geoip:private"}, Action: "proxy", ActionValue: "warp",
-	}})[0])
+	})
 	want := []M{
 		{"type": "field", "domain": []string{"geosite:cn", "domain:example.com"}, "outboundTag": "warp"},
 		{"type": "field", "ip": []string{"10.0.0.0/8", "geoip:private"}, "outboundTag": "warp"},
@@ -27,11 +26,11 @@ func TestCompilePanelRouteRule_LegacyOutputUnchanged(t *testing.T) {
 
 // 附加条件写入每条地址规则，只有附加条件时生成一条不限地址的规则。
 func TestCompilePanelRouteRule_Conditions(t *testing.T) {
-	routes := testRouteRules([]panel.RouteRule{
-		{ID: 1, Match: []string{"example.com", "1.1.1.0/24"}, Action: "block", Protocol: []string{"bittorrent"}, Port: "25,6881-6889", Network: "udp"},
-		{ID: 2, Action: "block", Protocol: []string{"bittorrent"}},
-		{ID: 3, Action: "direct", Port: "443", Network: "udp"},
-	})
+	routes := []model.RouteRule{
+		{ID: 1, Match: []string{"example.com", "1.1.1.0/24"}, Action: "block", Protocols: []string{"bittorrent"}, Ports: []string{"25", "6881-6889"}, Networks: []string{"udp"}},
+		{ID: 2, Action: "block", Protocols: []string{"bittorrent"}},
+		{ID: 3, Action: "direct", Ports: []string{"443"}, Networks: []string{"udp"}},
+	}
 	got := compilePanelRouteRule(routes[0])
 	want := []M{
 		{"type": "field", "domain": []string{"domain:example.com"}, "protocol": []string{"bittorrent"}, "port": "25,6881-6889", "network": "udp", "outboundTag": "yz-panel-block-1"},
@@ -50,38 +49,38 @@ func TestCompilePanelRouteRule_Conditions(t *testing.T) {
 
 // 无法识别的条件、无效地址和空路由都不能生成规则，避免扩大匹配范围。
 func TestCompilePanelRouteRule_SkipsUnsafeRoutes(t *testing.T) {
-	for name, route := range map[string]panel.RouteRule{
-		"未知协议":    {ID: 1, Match: []string{"example.com"}, Action: "block", Protocol: []string{"quic"}},
-		"无效端口":    {ID: 2, Action: "block", Port: "70000"},
-		"未知网络":    {ID: 3, Action: "block", Network: "icmp"},
-		"地址全部无效":  {ID: 4, Match: []string{"*."}, Action: "block", Protocol: []string{"bittorrent"}},
+	for name, route := range map[string]model.RouteRule{
+		"未知协议":    {ID: 1, Match: []string{"example.com"}, Action: "block", Protocols: []string{"quic"}},
+		"无效端口":    {ID: 2, Action: "block", Ports: []string{"70000"}},
+		"未知网络":    {ID: 3, Action: "block", Networks: []string{"icmp"}},
+		"地址全部无效":  {ID: 4, Match: []string{"*."}, Action: "block", Protocols: []string{"bittorrent"}},
 		"没有任何条件":  {ID: 5, Action: "block"},
 		"只有空白匹配值": {ID: 6, Match: []string{" ", ""}, Action: "block"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := compilePanelRouteRule(testRouteRules([]panel.RouteRule{route})[0]); got != nil {
+			if got := compilePanelRouteRule(route); got != nil {
 				t.Fatalf("rules = %#v, want nil", got)
 			}
 		})
 	}
 }
 
-func btRouteNode(nc *panel.NodeConfig) *panel.NodeConfig {
-	nc.Routes = append(nc.Routes, panel.RouteRule{ID: 21, Action: "block", Protocol: []string{"bittorrent"}})
+func btRouteNode(nc *model.NodeSpec) *model.NodeSpec {
+	nc.Routes = append(nc.Routes, model.RouteRule{ID: 21, Action: "block", Protocols: []string{"bittorrent"}})
 	return nc
 }
 
 // 只有绑定了协议条件的节点开启嗅探，并且不改写目标地址。
 func TestBuildConfig_SniffingFollowsProtocolRoutes(t *testing.T) {
-	plain := &panel.NodeConfig{Protocol: "vless", ServerPort: 24443, Network: "tcp", Decryption: "none",
-		Routes: []panel.RouteRule{{ID: 1, Match: []string{"example.com"}, Action: "block", Port: "25"}}}
+	plain := &model.NodeSpec{Protocol: "vless", ServerPort: 24443, Network: "tcp", Decryption: "none",
+		Routes: []model.RouteRule{{ID: 1, Match: []string{"example.com"}, Action: "block", Ports: []string{"25"}}}}
 	inbound := buildConfig(testKernelCfg, testNodeSpec(plain), testUsers, kernel.TLSCert{})["inbounds"].([]M)[0]
 	if _, ok := inbound["sniffing"]; ok {
 		t.Fatalf("没有协议条件时不应开启嗅探: %#v", inbound["sniffing"])
 	}
 
-	for name, nc := range map[string]*panel.NodeConfig{
-		"普通节点": btRouteNode(&panel.NodeConfig{Protocol: "vless", ServerPort: 24443, Network: "tcp", Decryption: "none"}),
+	for name, nc := range map[string]*model.NodeSpec{
+		"普通节点": btRouteNode(&model.NodeSpec{Protocol: "vless", ServerPort: 24443, Network: "tcp", Decryption: "none"}),
 		"落地节点": btRouteNode(relayLandingNode()),
 		"中转入口": btRouteNode(relayEntryNode()),
 	} {
@@ -132,10 +131,10 @@ func TestBuildConfig_RelayEntryPanelRoutesApplyToEntryUsers(t *testing.T) {
 }
 
 func TestBuildRoutingIPBlockBeforeRelay(t *testing.T) {
-	routes := testRouteRules([]panel.RouteRule{
+	routes := []model.RouteRule{
 		{ID: 1, Action: "direct", Match: []string{"example.test"}},
 		{ID: 2, Action: "block", Match: []string{"geoip:cn"}},
-	})
+	}
 	routing := buildRouting(routes, nil, nil, []M{{"type": "field", "outboundTag": "relay-7"}}, nil)
 	if routing["domainStrategy"] != "IPOnDemand" {
 		t.Fatal("IP block must resolve domain targets")

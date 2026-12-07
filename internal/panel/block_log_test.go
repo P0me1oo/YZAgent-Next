@@ -56,7 +56,7 @@ func TestBlockLogProtocolAuthCapabilityAndReceipt(t *testing.T) {
 	if err := client.ReportBlockLog(t.Context(), batch); err == nil {
 		t.Fatal("握手前不得上报")
 	}
-	if _, err := client.Handshake(); err != nil {
+	if _, err := client.HandshakeContext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := client.ReportBlockLog(t.Context(), batch); err != nil {
@@ -71,11 +71,11 @@ func TestBlockLogProtocolAuthCapabilityAndReceipt(t *testing.T) {
 		t.Fatal("失败响应处理错误")
 	}
 	mode = "legacy"
-	if _, err := client.Handshake(); err != nil || client.BlockLogEnabled() {
+	if _, err := client.HandshakeContext(t.Context()); err != nil || client.BlockLogEnabled() {
 		t.Fatal("旧面板能力回退失败")
 	}
 	mode = "entry-only"
-	if _, err := client.Handshake(); err != nil || client.BlockLogEnabled() {
+	if _, err := client.HandshakeContext(t.Context()); err != nil || client.BlockLogEnabled() {
 		t.Fatal("只支持入口归属的旧面板不得启用新版采集")
 	}
 }

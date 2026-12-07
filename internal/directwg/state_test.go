@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"golang.org/x/time/rate"
 )
 
@@ -22,7 +21,7 @@ func stateUser(t *testing.T) model.UserSpec {
 	if e != nil {
 		t.Fatal(e)
 	}
-	return model.UserSpec{ID: 1, UUID: "dedicated-test-user", DeviceLimit: 1, WireGuard: &panel.WireGuardPeer{PublicKey: base64.StdEncoding.EncodeToString(k.PublicKey().Bytes()), Address: []string{"10.0.0.2/32"}}}
+	return model.UserSpec{ID: 1, UUID: "dedicated-test-user", DeviceLimit: 1, WireGuard: &model.WireGuardPeer{PublicKey: base64.StdEncoding.EncodeToString(k.PublicKey().Bytes()), Address: []string{"10.0.0.2/32"}}}
 }
 func TestIPAdmissionSharesQuota(t *testing.T) {
 	s := newState()
@@ -30,10 +29,11 @@ func TestIPAdmissionSharesQuota(t *testing.T) {
 	s.replaceUsers([]model.UserSpec{u})
 	now := time.Now()
 	key := u.WireGuard.PublicKey
-	s.global = map[int][]string{1: {"8.8.8.8"}}
-	s.globalAt = now
+	if !s.admit(key, netip.MustParseAddr("8.8.8.8"), true, now) {
+		t.Fatal("首个来源准入失败")
+	}
 	if s.admit(key, netip.MustParseAddr("1.1.1.1"), true, now) {
-		t.Fatal("跨协议设备额度被绕过")
+		t.Fatal("单节点设备额度被绕过")
 	}
 	if !s.admit(key, netip.MustParseAddr("8.8.8.8"), true, now) {
 		t.Fatal("已有来源被重复计数")

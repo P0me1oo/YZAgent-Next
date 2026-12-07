@@ -12,13 +12,13 @@ func TestLoadInstallPaths(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "bin-dir")
 	paths, err := loadInstallPaths(file)
 	if err != nil || paths.binDir != defaultBinDir {
-		t.Fatalf("旧安装目录解析失败: %+v, %v", paths, err)
+		t.Fatalf("默认程序目录解析失败: %+v, %v", paths, err)
 	}
-	if err := os.WriteFile(file, []byte("/boot/node-bin/\n"), 0o600); err != nil {
+	if err := writeBinDirRecord(file, "/boot/node-bin/"); err != nil {
 		t.Fatal(err)
 	}
 	paths, err = loadInstallPaths(file)
-	if err != nil || paths.binary() != "/boot/node-bin/yz-agent" || paths.cli() != "/boot/node-bin/yz-agent" {
+	if err != nil || paths.binary() != "/boot/node-bin/yz-agent" {
 		t.Fatalf("自定义目录解析失败: %+v, %v", paths, err)
 	}
 }
@@ -57,27 +57,6 @@ func TestInstallationLockRejectsConcurrentMutation(t *testing.T) {
 	second()
 }
 
-func TestInstallationLockFollowsDirectoryMigration(t *testing.T) {
-	dir := t.TempDir()
-	previous, current := filepath.Join(dir, "previous"), filepath.Join(dir, "current")
-	release, err := lockInstallationRoots([]string{previous, current})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	if err := os.Rename(previous, current); err != nil {
-		t.Fatal(err)
-	}
-	if other, err := lockInstallation(current); err == nil {
-		other()
-		t.Fatal("搬迁后丢失安装锁")
-	}
-	release()
-	if _, err := os.Stat(filepath.Join(current, installLockName)); !os.IsNotExist(err) {
-		t.Fatalf("父进程没有释放搬迁后的锁: %v", err)
-	}
-}
-
 func TestCustomDirectoryServiceDefinitions(t *testing.T) {
 	t.Parallel()
 	paths := installPaths{binDir: "/boot/node-bin"}
@@ -87,8 +66,8 @@ func TestCustomDirectoryServiceDefinitions(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := string(data)
-		if !strings.Contains(text, paths.binary()) || strings.Contains(text, "/usr/local/bin/xboard-node") {
-			t.Fatalf("服务未使用自定义程序: %s", text)
+		if !strings.Contains(text, paths.binary()) || !strings.Contains(text, "run -c") {
+			t.Fatalf("服务未使用自定义 yz-agent run 命令: %s", text)
 		}
 		if manager == serviceManagerSystemd && !strings.Contains(text, "RequiresMountsFor=/boot/node-bin") {
 			t.Fatal("systemd 必须等待程序目录挂载")

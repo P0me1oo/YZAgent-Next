@@ -6,7 +6,6 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"github.com/xtls/xray-core/infra/conf/serial"
 )
 
@@ -34,11 +33,11 @@ func TestCustomOutbound_DirectAndBlockAliases(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.given, func(t *testing.T) {
-			nc := &panel.NodeConfig{
+			nc := &model.NodeSpec{
 				Protocol:   "shadowsocks",
 				ServerPort: 1234,
 				Cipher:     "aes-128-gcm",
-				CustomOutbounds: []panel.OutboundConfig{{
+				CustomOutbounds: []model.OutboundConfig{{
 					Tag:      "custom-out",
 					Protocol: tc.given,
 				}},
@@ -58,11 +57,11 @@ func TestCustomOutbound_DirectAndBlockAliases(t *testing.T) {
 
 // sendThrough 在 xray 里是 outbound 顶层字段，必须从 settings 提升上来。
 func TestCustomOutbound_SendThroughIsHoisted(t *testing.T) {
-	nc := &panel.NodeConfig{
+	nc := &model.NodeSpec{
 		Protocol:   "shadowsocks",
 		ServerPort: 1234,
 		Cipher:     "aes-128-gcm",
-		CustomOutbounds: []panel.OutboundConfig{{
+		CustomOutbounds: []model.OutboundConfig{{
 			Tag:      "direct",
 			Protocol: "freedom",
 			Settings: map[string]any{
@@ -116,11 +115,11 @@ func TestCustomOutbound_SendThroughDoesNotMutateInput(t *testing.T) {
 
 // 自定义的 direct 出站应当替换内置的那个，而不是共存。
 func TestCustomOutbound_DirectReplacesBuiltIn(t *testing.T) {
-	nc := &panel.NodeConfig{
+	nc := &model.NodeSpec{
 		Protocol:   "shadowsocks",
 		ServerPort: 1234,
 		Cipher:     "aes-128-gcm",
-		CustomOutbounds: []panel.OutboundConfig{{
+		CustomOutbounds: []model.OutboundConfig{{
 			Tag:      "direct",
 			Protocol: "direct",
 			Settings: map[string]any{"domainStrategy": "UseIPv6v4"},
@@ -146,11 +145,11 @@ func TestCustomOutbound_DirectReplacesBuiltIn(t *testing.T) {
 // 生产上 ATTV6 节点的真实需求：绑定指定的 AT&T v6 源地址，解析优先 v6。
 // 生成的配置必须能通过 xray 自己的解析器。
 func TestCustomOutbound_DualStackConfigParsesInXray(t *testing.T) {
-	nc := &panel.NodeConfig{
+	nc := &model.NodeSpec{
 		Protocol:   "shadowsocks",
 		ServerPort: 13432,
 		Cipher:     "aes-128-gcm",
-		CustomOutbounds: []panel.OutboundConfig{{
+		CustomOutbounds: []model.OutboundConfig{{
 			Tag:      "direct",
 			Protocol: "direct",
 			Settings: map[string]any{
@@ -171,11 +170,11 @@ func TestCustomOutbound_DualStackConfigParsesInXray(t *testing.T) {
 
 // 拦截出站不需要任何参数。
 func TestCustomOutbound_BlockNeedsNoSettings(t *testing.T) {
-	nc := &panel.NodeConfig{
+	nc := &model.NodeSpec{
 		Protocol:   "shadowsocks",
 		ServerPort: 1234,
 		Cipher:     "aes-128-gcm",
-		CustomOutbounds: []panel.OutboundConfig{{
+		CustomOutbounds: []model.OutboundConfig{{
 			Tag:      "drop-v6",
 			Protocol: "block",
 		}},

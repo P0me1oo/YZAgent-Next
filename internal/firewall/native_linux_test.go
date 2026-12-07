@@ -18,7 +18,6 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/portset"
 )
 
 // 原生命令测试只能在独立 rootfs、网络命名空间和专用客户端中显式运行。
@@ -228,7 +227,7 @@ func TestNativeFirewallLifecycle(t *testing.T) {
 		// 用真实 UFW 验证旧注释原位迁移和共享节点变化，不能重排或重复添加规则。
 		var oldAllows []Rule
 		for _, family := range []int{4, 6} {
-			oldAllows = append(oldAllows, Rule{Family: family, Protocol: "tcp", Ports: portset.Range{From: 28443, To: 28443}})
+			oldAllows = append(oldAllows, Rule{Family: family, Protocol: "tcp", Ports: model.PortRange{From: 28443, To: 28443}})
 		}
 		if err := b.Apply(ctx, oldAllows, nil); err != nil {
 			t.Fatal(err)
@@ -262,7 +261,7 @@ func TestNativeFirewallLifecycle(t *testing.T) {
 			source = "2001:db8:1::99"
 		}
 		for _, protocol := range []string{"tcp", "udp"} {
-			legacy = append(legacy, Rule{Family: family, Protocol: protocol, Source: source, Ports: portset.Range{From: 28443, To: 28443}})
+			legacy = append(legacy, Rule{Family: family, Protocol: protocol, Source: source, Ports: model.PortRange{From: 28443, To: 28443}})
 		}
 	}
 	if err := b.Apply(ctx, legacy, nil); err != nil {

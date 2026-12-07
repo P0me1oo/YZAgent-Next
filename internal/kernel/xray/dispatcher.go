@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/P0me1oo/YZ-Agent/internal/accesslog"
 	"reflect"
 	"sync"
 	"sync/atomic"
-	"time"
 	_ "unsafe"
 
 	xrayDispatcher "github.com/xtls/xray-core/app/dispatcher"
@@ -19,8 +17,8 @@ import (
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport"
 
+	"github.com/P0me1oo/YZ-Agent/internal/accesslog"
 	"github.com/P0me1oo/YZ-Agent/internal/devicegate"
-	"github.com/P0me1oo/YZ-Agent/internal/deviceip"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
@@ -69,132 +67,37 @@ func limitDispatcherFactory(ctx context.Context, config interface{}) (interface{
 // LimitDispatcher wraps xray's DefaultDispatcher to enforce per-user
 // admission checks before a request is dispatched into xray-core.
 //
-// It intentionally does NOT mutate transport.Link.Reader/Writer. Xray's
-// mux/XUDP close path requires the original concrete *pipe.Reader to remain
-// intact, so the dispatcher is limited to gate-keeping and safe connection
-// lifecycle bookkeeping.
+// Per-user IP refcounting, IPv6 /64 device normalization, concurrency/rate
+// gates, relay source tracking, and cross-node devicegate permits are unified
+// in kernel.SessionTracker.
 type LimitDispatcher struct {
-	probe     probeauth.Gate
-	probeUUID string
-	blockLog  *accesslog.Recorder
-	// 核心创建时的上下文供 WG 入站复用，保留实例级调度与带宽管理。
+	probe             probeauth.Gate
+	probeUUID         string
+	blockLog          *accesslog.Recorder
 	coreContext       context.Context
 	relayAccess       kernel.RelayAccess
 	relayConnectionID atomic.Uint64
-	inner             interface{}        // original DefaultDispatcher (Feature + Dispatcher)
-	innerDisp         routing.Dispatcher // same object, typed as Dispatcher
-	deviceGate        atomic.Pointer[devicegate.Manager]
+	inner             interface{}
+	innerDisp         routing.Dispatcher
+	sessions          kernel.SessionTracker
 
-	// 限制和身份映射由读写锁保护，变更上限不迁移或清空已有连接。
-	mu               sync.RWMutex
-	deviceLimits     map[string]int          // email → max devices
-	emailToUID       map[string]int          // email → panel user ID
-	globalDevices    map[int]map[string]bool // 面板汇总的来源 IP 快照
-	globalLastUpdate time.Time
+	mu           sync.RWMutex
+	deviceLimits map[string]int // email → max devices
+	emailToUID   map[string]int // email → panel user ID
 
-	// 所有用户共用同一种连接记录；每个用户独立加锁，准入和关闭始终操作同一份计数。
-	userIPs sync.Map // email → *ipCounter
+	connCount atomic.Int64 // total active links tracked by dispatcher
 
-	connCount atomic.Int64 // total active connections tracked by dispatcher
-
-	// userConns 按面板 userID 统计活跃连接数，供并发上限判断。
-	// xray 的 email 是 user@<id>，只有装了 connLimiter 才会开始计数。
-	userConns sync.Map // int → *atomic.Int64
-
-	// connLimiter 做连接数和新建速率准入，nil 表示不限制。
-	connLimiter atomic.Pointer[model.ConnLimiter]
-
-	// relayRoutes 把 VLESS 路由编号映射到落地节点 ID，只在中转入口设置；
-	// 未命中的编号属于入口自身出网，记为节点 0。nil 表示不按实际节点拆分在线来源。
 	relayRoutes  atomic.Pointer[map[net.Port]int]
 	relayAliases atomic.Pointer[map[string]relayAlias]
 	relayLanding atomic.Bool
-	// relaySources 按用户和实际出网节点登记来源 IP，键为 relaySourceKey。
-	relaySources sync.Map
 }
 
-// relaySourceKey 标识中转入口上的用户和实际出网节点，节点 0 表示入口直连。
-type relaySourceKey struct {
-	email string
-	node  int
-}
-
-// relaySourceSet 记录同一用户经同一出网节点的来源 IP 引用计数。
-// 连接建立和关闭时才会访问，使用互斥锁保证计数与删除一致。
-type relaySourceSet struct {
-	mu  sync.Mutex
-	ips map[string]int
-}
-
-func (s *relaySourceSet) add(ip string) {
-	s.mu.Lock()
-	if s.ips == nil {
-		s.ips = make(map[string]int)
-	}
-	s.ips[ip]++
-	s.mu.Unlock()
-}
-
-func (s *relaySourceSet) remove(ip string) {
-	s.mu.Lock()
-	if s.ips[ip]--; s.ips[ip] <= 0 {
-		delete(s.ips, ip)
-	}
-	s.mu.Unlock()
-}
-
-func (s *relaySourceSet) snapshot() map[string]bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.ips) == 0 {
-		return nil
-	}
-	out := make(map[string]bool, len(s.ips))
-	for ip := range s.ips {
-		out[ip] = true
-	}
-	return out
-}
-
-func (s *relaySourceSet) connectionCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	count := 0
-	for _, n := range s.ips {
-		count += n
-	}
-	return count
-}
-
-func (d *LimitDispatcher) countKey(raw string) string {
-	return deviceip.Normalize(raw)
-}
-
-// ipCounter 保存用户的实际连接引用数，不随是否设置设备上限而变化。
-type ipCounter struct {
-	mu  sync.Mutex
-	ips map[string]int
-}
-
-// aliveIPs returns a snapshot of distinct IPs.
-func (ic *ipCounter) aliveIPs() map[string]bool {
-	ic.mu.Lock()
-	defer ic.mu.Unlock()
-	result := make(map[string]bool)
-	for ip := range ic.ips {
-		result[ip] = true
-	}
-	return result
-}
-
-func (ic *ipCounter) connectionCount() int {
-	ic.mu.Lock()
-	defer ic.mu.Unlock()
-	count := 0
-	for _, n := range ic.ips {
-		count += n
-	}
-	return count
+func (d *LimitDispatcher) lookupAccount(email string) (uid int, limit int, hasLimit bool) {
+	d.mu.RLock()
+	uid = d.emailToUID[email]
+	limit, hasLimit = d.deviceLimits[email]
+	d.mu.RUnlock()
+	return
 }
 
 // ─── routing.Dispatcher ──────────────────────────────────────────────────────
@@ -210,9 +113,6 @@ func (d *LimitDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*
 	}
 	permit, err := d.acquireDevice(ctx, email, sourceIP)
 	if err != nil {
-		if uid > 0 {
-			d.userConnCounter(uid).Add(-1)
-		}
 		return nil, err
 	}
 
@@ -224,9 +124,6 @@ func (d *LimitDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*
 	link, err := d.innerDisp.Dispatch(ctx, dest)
 	if err != nil {
 		cancel()
-		if uid > 0 {
-			d.userConnCounter(uid).Add(-1)
-		}
 		if email != "" {
 			d.delConn(email, sourceIP)
 		}
@@ -236,7 +133,7 @@ func (d *LimitDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*
 
 	var release func()
 	if email != "" {
-		release = d.trackLink(link, email, sourceIP, uid, isTCP, d.relaySourceSet(ctx, email), access)
+		release = d.trackLink(link, email, sourceIP, uid, isTCP, d.trackRelaySource(ctx, uid, sourceIP), access)
 	}
 	if !permit.Valid() {
 		if release != nil {
@@ -259,20 +156,15 @@ func (d *LimitDispatcher) DispatchLink(ctx context.Context, dest net.Destination
 	}
 	permit, err := d.acquireDevice(ctx, email, sourceIP)
 	if err != nil {
-		if uid > 0 {
-			d.userConnCounter(uid).Add(-1)
-		}
 		return err
 	}
 
-	// Successful dispatch transfers cancellation to trackLink's close callback;
-	// rejection and dispatch failure release the same owned connection below.
 	ctx, cancel := trackedConnectionContext(ctx, email != "" && (d.relayRoutes.Load() != nil || permit != nil))
 	var release func()
 	if email != "" {
 		access := relayTrackingFor(ctx, cancel)
 		access.devicePermit = permit
-		release = d.trackLink(link, email, sourceIP, uid, isTCP, d.relaySourceSet(ctx, email), access)
+		release = d.trackLink(link, email, sourceIP, uid, isTCP, d.trackRelaySource(ctx, uid, sourceIP), access)
 	}
 	if !permit.Valid() {
 		if release != nil {
@@ -284,7 +176,6 @@ func (d *LimitDispatcher) DispatchLink(ctx context.Context, dest net.Destination
 	ctx = d.accessContext(ctx, uid, dest)
 	err = d.innerDisp.DispatchLink(ctx, dest, link)
 	if err != nil && release != nil {
-		// 内层可能已经关闭 writer；与关闭回调共用一次性回收，避免重复扣减。
 		release()
 	}
 	if err != nil {
@@ -300,10 +191,6 @@ func trackedConnectionContext(ctx context.Context, needed bool) (context.Context
 	return ctx, func() {}
 }
 
-// identifyAndCheck extracts user identity from the session context, enforces
-// device and connection limits, and returns the user's email, source IP,
-// panel user ID, and TCP flag.
-// Returns a non-nil error only when the connection should be rejected.
 func (d *LimitDispatcher) identifyAndCheck(ctx context.Context, dest net.Destination) (email, sourceIP string, uid int, isTCP bool, err error) {
 	if internal, _ := ctx.Value(healthProbeContextKey{}).(bool); !internal && !d.relayAccess.Allows(relayAccessKey(ctx)) {
 		return "", "", 0, false, errors.New("relay route access denied")
@@ -319,195 +206,66 @@ func (d *LimitDispatcher) identifyAndCheck(ctx context.Context, dest net.Destina
 	sourceIP = si.Source.Address.IP().String()
 	isTCP = dest.Network == net.Network_TCP
 
-	// 超限拒绝属于运营需要看到的事件，用 Info 级别，与 sing-box 侧保持一致；
-	// 默认日志级别是 Info，用 Debug 会导致节点上完全看不到超限记录。
-	managed := d.deviceGate.Load().Enabled()
-	if !managed && d.checkDeviceLimit(email, sourceIP, isTCP) {
-		nlog.Core().Info("xray: device limit exceeded", "email", email, "ip", sourceIP)
-		return "", "", 0, false, errors.New("device limit exceeded for " + email)
-	}
-
-	uid, kind, limit, observed, reject := d.checkConnGate(email, sourceIP)
-	if reject {
-		nlog.Core().Info("xray: conn limit exceeded",
-			"email", email, "ip", sourceIP, "kind", kind, "limit", limit, "observed", observed)
-		// 设备检查已经登记了来源，拒绝前必须回退。
-		if !managed {
-			d.delConn(email, sourceIP)
+	uid, devLimit, hasDevLimit := d.lookupAccount(email)
+	if rej, ok := d.sessions.AdmitLocal(uid, sourceIP, devLimit, hasDevLimit); !ok {
+		if rej.Kind == model.ConnLimitKindDevice {
+			nlog.Core().Info("xray: device limit exceeded", "email", email, "ip", sourceIP)
+			return "", "", 0, false, errors.New("device limit exceeded for " + email)
 		}
+		nlog.Core().Info("xray: conn limit exceeded",
+			"email", email, "ip", sourceIP, "kind", rej.Kind, "limit", rej.Limit, "observed", rej.Observed)
 		return "", "", 0, false, errors.New("connection limit exceeded for " + email)
 	}
 	return email, sourceIP, uid, isTCP, nil
 }
 
 func (d *LimitDispatcher) acquireDevice(ctx context.Context, email, sourceIP string) (*devicegate.Permit, error) {
-	gate := d.deviceGate.Load()
-	if !gate.Enabled() || email == "" {
+	if !d.sessions.DeviceGateEnabled() || email == "" {
 		return nil, nil
 	}
-	d.mu.RLock()
-	uid := d.emailToUID[email]
-	d.mu.RUnlock()
+	uid, _, _ := d.lookupAccount(email)
 	if uid <= 0 {
 		return nil, errors.New("设备来源用户已失效")
 	}
-	var permit *devicegate.Permit
-	var err error
-	if d.countKey(sourceIP) != "" {
-		permit, err = gate.Acquire(ctx, uid, sourceIP)
-	}
-	if err != nil {
-		var denied *devicegate.DeniedError
-		if errors.As(err, &denied) {
-			d.reportDeviceLimited(uid, denied.Limit, denied.Observed, sourceIP, func() *model.LimitSnapshot {
-				if denied.Snapshot != nil {
-					return denied.Snapshot
-				}
-				return model.NewLimitSnapshot(sourceIP, nil, false)
-			})
-		}
-		return nil, err
-	}
-	d.mu.RLock()
-	if d.emailToUID[email] != uid {
-		d.mu.RUnlock()
-		permit.Release()
-		return nil, errors.New("设备来源用户已变更")
-	}
-	v, _ := d.userIPs.LoadOrStore(email, &ipCounter{})
-	ic := v.(*ipCounter)
-	ic.mu.Lock()
-	if ic.ips == nil {
-		ic.ips = make(map[string]int)
-	}
-	ic.ips[sourceIP]++
-	ic.mu.Unlock()
-	d.mu.RUnlock()
-	return permit, nil
+	return d.sessions.AcquireDevice(ctx, uid, sourceIP, func() bool {
+		currentUID, _, _ := d.lookupAccount(email)
+		return currentUID == uid
+	})
 }
 
-// checkConnGate 判断新连接是否超过该用户的并发或新建速率上限，
-// 返回 (userID, 原因, 上限, 实测值, 是否拒绝)。
-//
-// 没装 connLimiter 时走无锁快速路径，不解析 userID 也不计数。
-// 并发检查在速率检查之前，避免并发已超限时还白白消耗一个速率令牌。
-// 放行时已占用并发名额，由调度失败分支或连接关闭回调归还。
 func (d *LimitDispatcher) checkConnGate(email string, sources ...string) (int, string, int, int, bool) {
+	if d.sessions.ConnLimiter() == nil {
+		return 0, "", 0, 0, false
+	}
+	uid, _, _ := d.lookupAccount(email)
+	if uid <= 0 {
+		return 0, "", 0, 0, false
+	}
 	sourceIP := ""
+	preRegistered := false
 	if len(sources) > 0 {
 		sourceIP = sources[0]
+		preRegistered = !d.sessions.DeviceGateEnabled()
 	}
-	ptr := d.connLimiter.Load()
-	if ptr == nil {
-		return 0, "", 0, 0, false
-	}
-	cl := *ptr
-	if cl == nil {
-		return 0, "", 0, 0, false
-	}
-
-	d.mu.RLock()
-	uid := d.emailToUID[email]
-	d.mu.RUnlock()
-	if uid <= 0 {
-		return 0, "", 0, 0, false
-	}
-
-	counter := d.userConnCounter(uid)
-	limit, limited := cl.MaxConnByUserID(uid)
-	for {
-		current := counter.Load()
-		if limited && current >= int64(limit) {
-			model.ReportLimit(cl, uid, model.ConnLimitKindConcurrent, limit, int(current), sourceIP, func() *model.LimitSnapshot { return d.connectionLimitSnapshot(email, sourceIP) })
-			return uid, model.ConnLimitKindConcurrent, limit, int(current), true
-		}
-		if counter.CompareAndSwap(current, current+1) {
-			break
-		}
-	}
-
-	if !cl.AllowNewConn(uid) {
-		counter.Add(-1)
-		// 速率上限由 limiter 自己补全，内核不需要知道具体配置。
-		model.ReportLimit(cl, uid, model.ConnLimitKindRate, 0, 0, sourceIP, func() *model.LimitSnapshot { return d.connectionLimitSnapshot(email, sourceIP) })
-		return uid, model.ConnLimitKindRate, 0, 0, true
-	}
-
-	return uid, "", 0, 0, false
+	kind, limit, observed, rejected := d.sessions.AdmitConnOnly(uid, sourceIP, preRegistered)
+	return uid, kind, limit, observed, rejected
 }
 
-// reportDeviceLimited 把设备数超限记入本周期统计，随状态上报面板。
-// 调用方持有 d.mu；limiter 不会回调 dispatcher，不存在锁顺序问题。
-func (d *LimitDispatcher) reportDeviceLimited(uid, limit, observed int, sourceIP string, build func() *model.LimitSnapshot) {
-	if uid <= 0 {
-		return
-	}
-	ptr := d.connLimiter.Load()
-	if ptr == nil {
-		return
-	}
-	model.ReportLimit(*ptr, uid, model.ConnLimitKindDevice, limit, observed, sourceIP, build)
-}
-
-func (d *LimitDispatcher) connectionLimitSnapshot(email, source string) *model.LimitSnapshot {
-	ips := []string{}
-	if value, ok := d.userIPs.Load(email); ok {
-		counter := value.(*ipCounter)
-		counter.mu.Lock()
-		defer counter.mu.Unlock()
-		for ip, count := range counter.ips {
-			// 旧设备检查已提前登记本请求；快照扣除这一次，保留同 IP 的其他连接。
-			if !d.deviceGate.Load().Enabled() && ip == source {
-				count--
-			}
-			if count > 0 {
-				ips = append(ips, ip)
-			}
-		}
-	}
-	return model.NewLimitSnapshot(source, ips, true)
-}
-
-// userConnCounter 返回该用户的活跃连接计数器，不存在时创建。
-func (d *LimitDispatcher) userConnCounter(uid int) *atomic.Int64 {
-	if v, ok := d.userConns.Load(uid); ok {
-		return v.(*atomic.Int64)
-	}
-	v, _ := d.userConns.LoadOrStore(uid, &atomic.Int64{})
-	return v.(*atomic.Int64)
-}
-
-// relaySourceSet 返回本连接实际出网节点的来源登记表；非中转入口返回 nil。
-// 路由编号与核心中转流量计数使用同一个会话字段，两类统计归属一致。
-func (d *LimitDispatcher) relaySourceSet(ctx context.Context, email string) *relaySourceSet {
+func (d *LimitDispatcher) trackRelaySource(ctx context.Context, uid int, sourceIP string) func() {
 	routes := d.relayRoutes.Load()
-	if routes == nil {
+	if routes == nil || uid <= 0 {
 		return nil
 	}
 	node := 0
 	if si := session.InboundFromContext(ctx); si != nil {
 		node = (*routes)[si.VlessRoute]
 	}
-	v, _ := d.relaySources.LoadOrStore(relaySourceKey{email: email, node: node}, &relaySourceSet{})
-	return v.(*relaySourceSet)
+	return d.sessions.TrackRelaySource(uid, node, sourceIP)
 }
 
-// trackLink records connection lifecycle without mutating xray-core owned
-// transport primitives. This keeps mux/XUDP compatible while still allowing
-// the dispatcher to release device-limit state when the link closes.
-// relay 非空时同时登记实际出网节点的来源，关闭时一并回收。
-func (d *LimitDispatcher) trackLink(link *transport.Link, email, sourceIP string, uid int, isTCP bool, relay *relaySourceSet, access ...relayTracking) func() {
+func (d *LimitDispatcher) trackLink(link *transport.Link, email, sourceIP string, _ int, _ bool, relayRelease func(), access ...relayTracking) func() {
 	accessID := fmt.Sprint(d.relayConnectionID.Add(1))
 	d.connCount.Add(1)
-	if relay != nil {
-		relay.add(sourceIP)
-	}
-
-	// 计数器在这里取一次，关闭回调直接复用，避免关闭路径再查 sync.Map。
-	var userConns *atomic.Int64
-	if uid > 0 {
-		userConns = d.userConnCounter(uid)
-	}
 
 	onClose := func() {
 		if len(access) > 0 {
@@ -515,11 +273,8 @@ func (d *LimitDispatcher) trackLink(link *transport.Link, email, sourceIP string
 		}
 		d.relayAccess.Remove(accessID)
 		d.delConn(email, sourceIP)
-		if relay != nil {
-			relay.remove(sourceIP)
-		}
-		if userConns != nil {
-			userConns.Add(-1)
+		if relayRelease != nil {
+			relayRelease()
 		}
 		d.connCount.Add(-1)
 		if len(access) > 0 {
@@ -533,7 +288,6 @@ func (d *LimitDispatcher) trackLink(link *transport.Link, email, sourceIP string
 	}
 	link.Writer = writer
 	if len(access) > 0 {
-		// 保留核心的 Reader 类型；撤权通过其原生中断接口关闭连接。
 		reader := link.Reader
 		closeConnection := func() {
 			access[0].cancel()
@@ -578,29 +332,12 @@ func (d *LimitDispatcher) UpdateLimits(emailToUID map[string]int, deviceLimits, 
 	d.emailToUID = emailToUID
 	d.deviceLimits = deviceLimits
 	d.mu.Unlock()
-
 }
 
-// UpdateGlobalDevices 用面板的全量快照更新跨节点设备状态。
-func (d *LimitDispatcher) UpdateGlobalDevices(users map[int][]string, updatedAt time.Time) {
-	devices := make(map[int]map[string]bool, len(users))
-	for uid, ips := range users {
-		set := make(map[string]bool, len(ips))
-		for _, ip := range ips {
-			if public := deviceip.Normalize(ip); public != "" {
-				set[public] = true
-			}
-		}
-		devices[uid] = set
-	}
-	d.mu.Lock()
-	d.globalDevices = devices
-	d.globalLastUpdate = updatedAt
-	d.mu.Unlock()
+func (d *LimitDispatcher) SetDeviceGate(gate *devicegate.Manager) {
+	d.sessions.SetDeviceGate(gate)
 }
 
-// SetRelayRoutes 设置中转入口的路由编号到落地节点的映射；传 nil 表示不按实际节点拆分。
-// 实例配置变化都会重建 Xray 实例，映射在实例开始接收连接前设置一次。
 func (d *LimitDispatcher) SetRelayRoutes(routes map[net.Port]int) {
 	if routes == nil {
 		d.relayRoutes.Store(nil)
@@ -609,205 +346,37 @@ func (d *LimitDispatcher) SetRelayRoutes(routes map[net.Port]int) {
 	d.relayRoutes.Store(&routes)
 }
 
-// RelayUserAlive 返回按用户和实际出网节点拆分的在线来源，节点 0 表示入口直连。
 func (d *LimitDispatcher) RelayUserAlive() map[int]map[int]map[string]bool {
-	d.mu.RLock()
-	emailToUID := d.emailToUID
-	d.mu.RUnlock()
-
-	out := make(map[int]map[int]map[string]bool)
-	d.relaySources.Range(func(key, value interface{}) bool {
-		k := key.(relaySourceKey)
-		uid := emailToUID[k.email]
-		if uid <= 0 {
-			return true
-		}
-		ips := value.(*relaySourceSet).snapshot()
-		if len(ips) == 0 {
-			return true
-		}
-		if out[uid] == nil {
-			out[uid] = make(map[int]map[string]bool)
-		}
-		if out[uid][k.node] == nil {
-			out[uid][k.node] = ips
-			return true
-		}
-		for ip := range ips {
-			out[uid][k.node][ip] = true
-		}
-		return true
-	})
-	return out
+	return d.sessions.RelayUserAlive()
 }
 
-// ConnectionSnapshot 从连接引用计数读取真实连接条数，不受用户是否设置并发上限影响。
 func (d *LimitDispatcher) ConnectionSnapshot() (map[int]int, map[int]map[int]int) {
-	d.mu.RLock()
-	emailToUID := d.emailToUID
-	counts := make(map[int]int)
-	d.userIPs.Range(func(key, value interface{}) bool {
-		uid := emailToUID[key.(string)]
-		if uid <= 0 {
-			return true
-		}
-		if n := value.(*ipCounter).connectionCount(); n > 0 {
-			counts[uid] += n
-		}
-		return true
-	})
-	d.mu.RUnlock()
-	relay := make(map[int]map[int]int)
-	d.relaySources.Range(func(key, value interface{}) bool {
-		k := key.(relaySourceKey)
-		uid := emailToUID[k.email]
-		if uid <= 0 {
-			return true
-		}
-		if n := value.(*relaySourceSet).connectionCount(); n > 0 {
-			if relay[uid] == nil {
-				relay[uid] = make(map[int]int)
-			}
-			relay[uid][k.node] += n
-		}
-		return true
-	})
-	return counts, relay
+	return d.sessions.ConnectionCounts()
 }
 
-// SetConnLimiter 配置连接数与新建速率准入，传 nil 表示关闭。
 func (d *LimitDispatcher) SetConnLimiter(limiter model.ConnLimiter) {
-	if limiter == nil {
-		d.connLimiter.Store(nil)
-		return
-	}
-	d.connLimiter.Store(&limiter)
+	d.sessions.SetConnLimiter(limiter)
 }
 
 func (d *LimitDispatcher) ResetConns() {
-	d.mu.Lock()
-	d.userIPs.Clear()
-	d.mu.Unlock()
-
-	d.userConns.Range(func(key, _ interface{}) bool {
-		d.userConns.Delete(key)
-		return true
-	})
-
-	d.relaySources.Range(func(key, _ interface{}) bool {
-		d.relaySources.Delete(key)
-		return true
-	})
-
+	d.sessions.Reset()
 	d.connCount.Store(0)
 }
 
-// GetConnectionState returns dispatcher-tracked alive IPs and connection count.
-// Traffic bytes are intentionally left to xray's built-in stats pipeline.
 func (d *LimitDispatcher) GetConnectionState() (aliveIPs map[int]map[string]bool, connCount int) {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	emailToUID := d.emailToUID
-
-	aliveIPs = make(map[int]map[string]bool)
-	d.userIPs.Range(func(key, value interface{}) bool {
-		email := key.(string)
-		uid := emailToUID[email]
-		if uid == 0 {
-			return true
-		}
-		ic := value.(*ipCounter)
-		if ips := ic.aliveIPs(); len(ips) > 0 {
-			// 普通入口和中转认证身份可能对应同一面板用户，按来源合并。
-			if existing, ok := aliveIPs[uid]; ok {
-				for ip := range ips {
-					existing[ip] = true
-				}
-			} else {
-				aliveIPs[uid] = ips
-			}
-		}
-		return true
-	})
-
+	aliveIPs, _ = d.sessions.AliveSnapshot()
 	connCount = int(d.connCount.Load())
 	return
 }
 
-// ─── Internal helpers ───────────────────────────────────────────────────────
-
-// checkDeviceLimit 在用户自己的锁内完成设备检查与连接登记。
-// 所有来源都登记，供在线人数统计；非公网或名单内的来源不占名额，也不参与计数。
 func (d *LimitDispatcher) checkDeviceLimit(email, sourceIP string, _ bool) bool {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	limit, hasLimit := d.deviceLimits[email]
-	v, _ := d.userIPs.LoadOrStore(email, &ipCounter{})
-	ic := v.(*ipCounter)
-	ic.mu.Lock()
-	defer ic.mu.Unlock()
-	if ic.ips == nil {
-		ic.ips = make(map[string]int)
-	}
-	ips := ic.ips
-	if !hasLimit || limit <= 0 || ips[sourceIP] > 0 {
-		ips[sourceIP]++
-		return false
-	}
-	newKey := d.countKey(sourceIP)
-	if newKey == "" {
-		ips[sourceIP]++
-		return false
-	}
-	// 名单可能在连接存续期间变化，已登记的来源按当前名单重新判断。
-	seen := make(map[string]bool, len(ips))
-	for ip := range ips {
-		if key := d.countKey(ip); key != "" {
-			seen[key] = true
-		}
-	}
-	// 同一 IPv6 网段的新地址属于已在线的设备。
-	if seen[newKey] {
-		ips[sourceIP]++
-		return false
-	}
-	uid := d.emailToUID[email]
-	fresh := !d.globalLastUpdate.IsZero() && time.Since(d.globalLastUpdate) <= 2*time.Minute
-	if fresh && d.globalDevices[uid][newKey] {
-		ips[sourceIP]++
-		return false
-	}
-	if fresh {
-		for ip := range d.globalDevices[uid] {
-			if key := deviceip.Normalize(ip); key != "" {
-				seen[key] = true
-			}
-		}
-	}
-	if len(seen) >= limit {
-		d.reportDeviceLimited(uid, limit, len(seen), sourceIP, func() *model.LimitSnapshot {
-			return model.NewLimitSnapshot(sourceIP, model.DeviceLimitSources(seen), true)
-		})
-		return true
-	}
-	ips[sourceIP]++
-	return false
+	uid, limit, hasLimit := d.lookupAccount(email)
+	return d.sessions.AdmitDeviceOnly(uid, sourceIP, limit, hasLimit)
 }
 
-// delConn decrements the IP refcount when a connection closes.
 func (d *LimitDispatcher) delConn(email, sourceIP string) {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	if v, ok := d.userIPs.Load(email); ok {
-		ic := v.(*ipCounter)
-		ic.mu.Lock()
-		defer ic.mu.Unlock()
-		if n := ic.ips[sourceIP]; n > 1 {
-			ic.ips[sourceIP] = n - 1
-		} else {
-			delete(ic.ips, sourceIP)
-		}
-	}
+	uid, _, _ := d.lookupAccount(email)
+	d.sessions.ReleaseConn(uid, sourceIP)
 }
 
 type closeTrackingWriter struct {
@@ -816,7 +385,6 @@ type closeTrackingWriter struct {
 	closed  atomic.Bool
 }
 
-// 关闭登记不改变数据，允许核心快速复制遍历其后的计数和限速包装。
 func (w *closeTrackingWriter) UnwrapWriter() buf.Writer { return w.Writer }
 
 func (w *closeTrackingWriter) release() {

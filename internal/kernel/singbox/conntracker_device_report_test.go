@@ -52,21 +52,3 @@ func TestConnTrackerReportsDeviceLimit(t *testing.T) {
 		t.Fatalf("设备拒绝发生在连接准入之前，不应计入连接数次数：%#v", stat)
 	}
 }
-
-func TestConnTrackerDeviceReportCountsGlobalSources(t *testing.T) {
-	tracker := NewConnTracker(0)
-	tracker.SetUserMap(map[string]int{"uuid-1": 1})
-	cl := limiter.New()
-	cl.UpdateUsers([]model.UserSpec{{ID: 1, UUID: "uuid-1", DeviceLimit: 2}})
-	tracker.SetConnLimiter(cl)
-	us := tracker.users[1]
-	us.addConn("1.1.1.1")
-	tracker.UpdateGlobalDevices(map[int][]string{1: {"9.9.9.9"}})
-
-	if !tracker.checkDeviceGate(us, 1, "2.2.2.2", 2) {
-		t.Fatal("本节点与其他节点合计已满，新来源应被拒")
-	}
-	if stat := cl.SnapshotLimitEvents()[1]; stat.PeakDevices != 2 || !slices.Equal(stat.DeviceIPs, []string{"2.2.2.2"}) {
-		t.Fatalf("设备超限统计 = %#v，期望已计入 2 个来源", stat)
-	}
-}

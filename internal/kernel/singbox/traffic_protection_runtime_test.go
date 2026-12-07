@@ -20,7 +20,7 @@ func TestTrafficProtectionImmediateStopRuntime(t *testing.T) {
 			t.Run(kind+"/"+protocol, func(t *testing.T) {
 				node, user, cert := runtimeNode(t, protocol), runtimeUser(t, 990), runtimeCertificate(t)
 				cfg := config.KernelConfig{Type: kind, LogLevel: "fatal", ConfigDir: t.TempDir()}
-				var core kernel.Kernel
+				var core kernel.ProxyKernel
 				if kind == "xray" {
 					// 共用客户端夹具，但 Xray 使用自己的路由格式和本地测试出口白名单。
 					node.CustomRoutes = []map[string]any{{"type": "field", "ip": []string{"127.0.0.1/32"}, "outboundTag": "direct"}}
@@ -46,7 +46,7 @@ func TestTrafficProtectionImmediateStopRuntime(t *testing.T) {
 				runtimeExchange(t, conn)
 				before, _, _, _ := core.GetUserTraffic(context.Background())
 				start := time.Now()
-				core.(kernel.ImmediateStopper).StopNow()
+				core.StopNow()
 				if time.Since(start) >= 3*time.Second {
 					t.Fatal("保护仍等待自然排空")
 				}
@@ -57,7 +57,7 @@ func TestTrafficProtectionImmediateStopRuntime(t *testing.T) {
 					t.Fatal("保护后已有连接仍可传输")
 				}
 				runtimeReject(t, client, echo)
-				core.(kernel.ImmediateStopper).StopNow()
+				core.StopNow()
 				after, _, _, _ := core.GetUserTraffic(context.Background())
 				if after[user.ID][0] < before[user.ID][0] || after[user.ID][1] < before[user.ID][1] {
 					t.Fatal("立即停止丢失代理历史统计")
@@ -76,26 +76,26 @@ func TestTrafficProtectionRelayNoDirectFallbackRuntime(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			user := runtimeUser(t, 991)
 			landing := runtimeNode(t, "vless")
-			landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", Proxy: &model.RelayProxyConfig{ID: relayCredential(runtimeUser(t, 992), 0)}}
+			landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", Proxy: &model.RelayProxyConfig{ID: model.RelayCredential(runtimeUser(t, 992), 0)}}
 			landingCore := relayStartCore(t, kind, landing, nil, kernel.TLSCert{}, relayMarkerEcho(t, "landing"))
 			entry := runtimeNode(t, "vless")
 			entry.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{{NodeID: 12, TrafficBinding: 81, RouteID: 12, Tag: "relay-12", Protocol: "vless", Address: "127.0.0.1", Port: landing.ServerPort, Proxy: &model.RelayProxyConfig{ID: landing.Relay.Proxy.ID, Network: "tcp", Encryption: "none"}}}}
 			entryCore := relayStartCore(t, kind, entry, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
 			routed := user
-			routed.UUID = relayCredential(user, 12)
+			routed.UUID = model.RelayCredential(user, 12)
 			client := runtimeClient(t, entry, routed)
 			for _, network := range []string{"tcp", "udp"} {
 				relayMarkerExchange(t, client, "landing", network)
 			}
-			amounts, err := entryCore.(kernel.RelayTrafficReader).GetRelayTraffic(context.Background())
+			amounts, err := entryCore.(kernel.RelayTelemetry).GetRelayTraffic(context.Background())
 			if err != nil || amounts[-81][0] == 0 || amounts[-81][1] == 0 || amounts[12] != [2]int64{} {
 				t.Fatalf("physical traffic binding %v: %v", amounts, err)
 			}
-			users, err := entryCore.(kernel.RelayUserTrafficReader).GetRelayUserTraffic(context.Background())
+			users, err := entryCore.(kernel.RelayTelemetry).GetRelayUserTraffic(context.Background())
 			if err != nil || users[user.ID][12][0] == 0 {
 				t.Fatalf("logical route usage %v: %v", users, err)
 			}
-			landingCore.(kernel.ImmediateStopper).StopNow()
+			landingCore.StopNow()
 			for _, network := range []string{"tcp", "udp"} {
 				relayMarkerReject(t, client, network)
 			}
@@ -113,7 +113,7 @@ func TestTrafficProtectionRelayNoDirectFallbackRuntime(t *testing.T) {
 				}
 			}
 			direct := user
-			direct.UUID = relayCredential(user, 11)
+			direct.UUID = model.RelayCredential(user, 11)
 			relayMarkerExchange(t, runtimeClient(t, &protected, direct), "direct", "tcp")
 		})
 	}

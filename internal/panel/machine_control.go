@@ -5,14 +5,54 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/P0me1oo/YZ-Agent/internal/privacy"
+	"io"
 	"net/http"
 	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/binding"
+	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/monitor"
+	"github.com/P0me1oo/YZ-Agent/internal/privacy"
 	"github.com/P0me1oo/YZ-Agent/internal/realityscan"
 )
+
+// CheckBindingDeleted queries /api/v2/server/machine/nodes with a fresh challenge
+// using only the public binding envelope (safe before config decryption).
+func CheckBindingDeleted(ctx context.Context, panelURL string, id int, token string) (bool, error) {
+	nonce := binding.Challenge(panelURL)
+	if nonce == "" || id <= 0 || token == "" {
+		return false, nil
+	}
+	client := NewClient(config.PanelConfig{
+		URL:       panelURL,
+		MachineID: id,
+		Token:     token,
+	})
+	client.httpClient.Timeout = 5 * time.Second
+	client.httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	body, err := json.Marshal(map[string]any{"nonce": nonce})
+	if err != nil {
+		return false, err
+	}
+	resp, err := client.doRequestContext(ctx, http.MethodPost, "/api/v2/server/machine/nodes", body, "")
+	if err != nil {
+		return false, errors.New("绑定状态暂时无法确认，保留本机配置")
+	}
+	defer drainAndClose(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return false, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
+	var result struct {
+		Deletion *binding.Proof `json:"binding_deletion"`
+	}
+	if err != nil || len(data) > 4096 || json.Unmarshal(data, &result) != nil {
+		return false, nil
+	}
+	_, ok := result.Deletion.Verify(panelURL, id, token, nonce)
+	return ok, nil
+}
 
 // SetBindingDeletionHandler is configured before starting the machine control loop.
 func (c *Client) SetBindingDeletionHandler(handle func(binding.Confirmation)) {
@@ -40,28 +80,14 @@ type ManagementCapabilities struct {
 }
 
 func (c *Client) ExchangeMachineControlCapabilities(ctx context.Context, version, bootID string, capabilities ManagementCapabilities, operation *MachineOperation, scan *realityscan.Report) (*MachineOperation, *realityscan.Task, error) {
-	return c.exchangeMachineControl(ctx, version, bootID, capabilities.Restart.Supported && capabilities.Upgrade.Supported, operation, scan, true, capabilities)
-}
-
-// ExchangeMachineControl 独立于节点配置和负载采样，空服务器也能接受操作。
-func (c *Client) ExchangeMachineControl(version, bootID string, manageable bool, operation *MachineOperation) (*MachineOperation, error) {
-	command, _, err := c.exchangeMachineControl(context.Background(), version, bootID, manageable, operation, nil, false)
-	return command, err
-}
-
-// 检测能力独立于远程重启权限，旧面板忽略新增字段后仍可正常工作。
-func (c *Client) ExchangeMachineControlWithReality(version, bootID string, manageable bool, operation *MachineOperation, scan *realityscan.Report) (*MachineOperation, *realityscan.Task, error) {
-	return c.exchangeMachineControl(context.Background(), version, bootID, manageable, operation, scan, true)
-}
-
-func (c *Client) ExchangeMachineControlContext(ctx context.Context, version, bootID string, manageable bool, operation *MachineOperation, scan *realityscan.Report) (*MachineOperation, *realityscan.Task, error) {
-	return c.exchangeMachineControl(ctx, version, bootID, manageable, operation, scan, true)
-}
-
-func (c *Client) exchangeMachineControl(ctx context.Context, version, bootID string, manageable bool, operation *MachineOperation, scan *realityscan.Report, supported bool, capabilities ...ManagementCapabilities) (*MachineOperation, *realityscan.Task, error) {
-	payload := map[string]interface{}{"version": version, "boot_id": bootID, "manageable": manageable, "tcp_congestion": monitor.TCPCongestion()}
-	if len(capabilities) > 0 {
-		payload["management"] = capabilities[0]
+	manageable := capabilities.Restart.Supported && capabilities.Upgrade.Supported
+	payload := map[string]interface{}{
+		"version":                version,
+		"boot_id":                bootID,
+		"manageable":             manageable,
+		"management":             capabilities,
+		"reality_scan_supported": true,
+		"tcp_congestion":         monitor.TCPCongestion(),
 	}
 	var nonce string
 	if c.machineID > 0 && c.nodeID == 0 && c.onBindingDeleted != nil {
@@ -78,9 +104,6 @@ func (c *Client) exchangeMachineControl(ctx context.Context, version, bootID str
 			sampledAt = sample.SampledAt
 		}
 	}
-	if supported {
-		payload["reality_scan_supported"] = true
-	}
 	if scan != nil {
 		payload["reality_scan"] = scan
 	}
@@ -90,21 +113,17 @@ func (c *Client) exchangeMachineControl(ctx context.Context, version, bootID str
 	type controlResult struct {
 		Deletion           *binding.Proof      `json:"binding_deletion"`
 		HostMetricsVersion int                 `json:"host_metrics_version"`
-		HostMonitoring     *bool               `json:"host_monitoring"`
 		Privacy            *privacy.Policy     `json:"privacy,omitempty"`
 		AgentLog           *AgentLogCapability `json:"agent_log,omitempty"`
 		Command            *MachineOperation   `json:"command"`
 		RealityScan        *realityscan.Task   `json:"reality_scan"`
 	}
 	applyControlResult := func(result *controlResult) (*MachineOperation, *realityscan.Task, error) {
-		// Only machine/control negotiates this stream. Node telemetry receipts
-		// and legacy host monitoring switches belong to separate protocols.
 		c.hostMetricsEnabled.Store(result.HostMetricsVersion == 1)
 		if sampledAt != 0 && result.HostMetricsVersion == 1 {
 			c.lastHostSample.Store(sampledAt)
 		}
 		c.applyPrivacy(result.Privacy)
-		c.applyHostMonitoring(result.HostMonitoring)
 		if result.AgentLog != nil {
 			c.applyAgentLogPolicy(result.AgentLog)
 			c.notifyPolicyChanges()

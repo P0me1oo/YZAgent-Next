@@ -8,19 +8,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/sagernet/sing-box/adapter"
 	singM "github.com/sagernet/sing/common/metadata"
 )
 
-// 使用正式固定依赖启动两种核心，无前置 IP 名单时接收 v1/v2，普通连接仍可认证。
+// 使用正式固定依赖启动两种核心，配置可信前置 IP 名单时接收 v1/v2，普通连接仍可认证。
 func TestNodeProxyProtocolSwitchRuntime(t *testing.T) {
 	for _, kind := range []string{"singbox", "xray"} {
 		for _, protocol := range []string{"shadowsocks", "shadowsocks2022-128", "shadowsocks2022-256", "vless", "trojan"} {
 			t.Run(kind+"/"+protocol, func(t *testing.T) {
 				node := runtimeNode(t, protocol)
 				node.AcceptProxyProtocol = new(true)
+				node.AccessPolicyVersion = 1
+				node.TrustedProxyIPs = []string{"127.0.0.1/32"}
 				user := runtimeUser(t, 2501)
 				target := runtimeEcho(t)
 				echo := singM.ParseSocksaddr("198.51.100.10:80")
@@ -66,6 +69,8 @@ func TestNodeProxyProtocolSwitchLifecycleAndIsolation(t *testing.T) {
 			echo := singM.ParseSocksaddr("198.51.100.10:80")
 			node := runtimeNode(t, "vless")
 			node.AcceptProxyProtocol = new(true)
+			node.AccessPolicyVersion = 1
+			node.TrustedProxyIPs = []string{"127.0.0.1/32"}
 			core := relayStartCore(t, kind, node, []model.UserSpec{user}, kernel.TLSCert{}, target.String())
 			other := runtimeNode(t, "vless")
 			other.AcceptProxyProtocol = new(false)
@@ -110,7 +115,7 @@ func TestNodeProxyProtocolSwitchLifecycleAndIsolation(t *testing.T) {
 	}
 }
 
-func TestNodeProxyProtocolLegacySwitch(t *testing.T) {
+func TestNodeProxyProtocolLegacySwitchIgnoredAndUntrustedRejected(t *testing.T) {
 	for _, kind := range []string{"singbox", "xray"} {
 		t.Run(kind, func(t *testing.T) {
 			node := runtimeNode(t, "vless")
@@ -119,23 +124,27 @@ func TestNodeProxyProtocolLegacySwitch(t *testing.T) {
 			target := runtimeEcho(t)
 			echo := singM.ParseSocksaddr("198.51.100.10:80")
 			core := relayStartCore(t, kind, node, []model.UserSpec{user}, kernel.TLSCert{}, target.String())
-			forwarded := *node
-			forwarded.ServerPort = proxyProtocolForwarder(t, node.ServerPort, 2, "203.0.114.98")
-			client := runtimeClient(t, &forwarded, user)
-			runtimeExchange(t, runtimeDial(t, client, echo))
-			for _, setting := range []map[string]any{nil, {"acceptProxyProtocol": false}} {
-				changed := *node
-				changed.NetworkSettings = setting
-				if err := core.Reload(t.Context(), &changed, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
-					t.Fatal(err)
-				}
-				for _, version := range []byte{1, 2} {
-					disabled := changed
-					disabled.ServerPort = proxyProtocolForwarder(t, changed.ServerPort, version, "203.0.114.98")
-					runtimeReject(t, runtimeClient(t, &disabled, user), echo)
-				}
+			for _, version := range []byte{1, 2} {
+				forwarded := *node
+				forwarded.ServerPort = proxyProtocolForwarder(t, node.ServerPort, version, "203.0.114.98")
+				runtimeReject(t, runtimeClient(t, &forwarded, user), echo)
 			}
 			runtimeExchange(t, runtimeDial(t, runtimeClient(t, node, user), echo))
+
+			untrusted := *node
+			untrusted.NetworkSettings = nil
+			untrusted.AcceptProxyProtocol = new(true)
+			if err := model.ValidateNodeSpec(&untrusted, config.KernelConfig{Type: kind}); err == nil {
+				t.Fatal("开启 PROXY 接收但未配置可信前置 IP 时配置校验应报错")
+			}
+			if err := core.Reload(t.Context(), &untrusted, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
+				t.Fatal(err)
+			}
+			for _, version := range []byte{1, 2} {
+				forwarded := untrusted
+				forwarded.ServerPort = proxyProtocolForwarder(t, untrusted.ServerPort, version, "203.0.114.98")
+				runtimeReject(t, runtimeClient(t, &forwarded, user), echo)
+			}
 		})
 	}
 }

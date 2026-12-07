@@ -5,19 +5,17 @@ package machine
 import (
 	"context"
 	"fmt"
-	"github.com/P0me1oo/YZ-Agent/internal/agentcli"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/P0me1oo/YZ-Agent/internal/agentcli"
 	"github.com/P0me1oo/YZ-Agent/internal/binding"
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/controlplane"
 	"github.com/P0me1oo/YZ-Agent/internal/firewall"
 	"github.com/P0me1oo/YZ-Agent/internal/machinetraffic"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/monitor"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
 	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"github.com/P0me1oo/YZ-Agent/internal/realityscan"
@@ -36,10 +34,10 @@ type nodeHandle struct {
 }
 
 // Orchestrator manages all nodes bound to a panel machine. It:
-//   - discovers nodes via GET /machine/nodes
+//   - discovers nodes via POST /machine/nodes
 //   - starts / stops Service instances as nodes are added / removed
 //   - maintains a shared WS connection that demuxes events by node_id
-//   - reports machine-level load via POST /machine/status
+//   - coordinates machine-level handshake, control, forwarding, and traffic
 type Orchestrator struct {
 	failures     nlog.Failures
 	agentVersion string
@@ -48,12 +46,12 @@ type Orchestrator struct {
 	firewall     firewall.Controller
 	client       *panel.Client // machine-level client (no node_id)
 
-	mu                sync.Mutex
-	nodes             map[int]*nodeHandle // node_id → handle
-	trafficMeter      *machinetraffic.Meter
-	trafficBlocked    atomic.Bool
-	trafficEnabled    atomic.Bool
-	trafficDecisionMu sync.Mutex
+	mu                 sync.Mutex
+	nodes              map[int]*nodeHandle // node_id -> handle
+	trafficMeter       *machinetraffic.Meter
+	trafficBlocked     atomic.Bool
+	trafficEnabled     atomic.Bool
+	trafficDecisionMu  sync.Mutex
 	controlWake        chan struct{}
 	forwardingWake     chan struct{}
 	forwardingSyncWake chan struct{}
@@ -67,17 +65,18 @@ type Orchestrator struct {
 	statuses  map[int]chan<- controlplane.StatusChange
 
 	// Shared WS client (nil when WS is disabled).
-	ws                *panel.WSClient
-	wsCancel          context.CancelFunc
-	wsMu              sync.RWMutex
-	wsURL             string
-	wsDiscovering     atomic.Bool
-	stateActive       atomic.Bool
-	rediscoverActive  atomic.Bool
-	rediscoverPending atomic.Bool
-	discoverySocket   atomic.Pointer[panel.WSClient]
-	discoveryVersion  atomic.Uint64
-	lastDiscovery     atomic.Int64
+	ws                    *panel.WSClient
+	wsCancel              context.CancelFunc
+	wsMu                  sync.RWMutex
+	wsURL                 string
+	wsDiscovering         atomic.Bool
+	stateActive           atomic.Bool
+	rediscoverActive      atomic.Bool
+	rediscoverPending     atomic.Bool
+	discoverySocket       atomic.Pointer[panel.WSClient]
+	discoveryVersion      atomic.Uint64
+	lastDiscovery         atomic.Int64
+	initialDiscoveryFresh atomic.Bool
 
 	// runCtx is stored from Run() so that onWSEvent can trigger rediscover
 	// for sync.nodes events without blocking the main loop.
@@ -87,7 +86,6 @@ type Orchestrator struct {
 	jobsClosed bool
 
 	pullInterval time.Duration
-	pushInterval time.Duration
 
 	statusMu      sync.Mutex
 	nodeStatuses  map[int]service.RuntimeStatus
@@ -102,7 +100,7 @@ func New(cfg *config.Config) *Orchestrator {
 		Token:     cfg.Machine.Token,
 		MachineID: cfg.Machine.MachineID,
 	}
-	return &Orchestrator{
+	o := &Orchestrator{
 		cfg:                cfg,
 		forwardingWake:     make(chan struct{}, 1),
 		forwardingSyncWake: make(chan struct{}, 1),
@@ -114,6 +112,15 @@ func New(cfg *config.Config) *Orchestrator {
 		statuses:           make(map[int]chan<- controlplane.StatusChange),
 		nodeStatuses:       make(map[int]service.RuntimeStatus),
 	}
+	o.client.SetWebSocketProvider(o.currentWebSocket)
+	return o
+}
+
+func (o *Orchestrator) logger() *nlog.NodeLog {
+	if o.cfg == nil {
+		return nlog.Core()
+	}
+	return nlog.Scoped(o.cfg.LogScope(), 0, "agent")
 }
 
 // Client returns the shared machine-level panel client.
@@ -139,6 +146,17 @@ func (o *Orchestrator) SetAgentRuntime(version, bootID string) {
 const (
 	machineAddressInterval = 5 * time.Minute
 )
+
+func wsHandshakeDelay(attempt int) time.Duration {
+	switch attempt {
+	case 0:
+		return 10 * time.Second
+	case 1:
+		return 20 * time.Second
+	default:
+		return 60 * time.Second
+	}
+}
 
 // addressLoop 定期分别经 IPv4、IPv6 连接面板。控制请求只走系统默认的地址族，
 // 双栈服务器上面板只能看到其中一个公网地址，另一个靠这里补报。
@@ -241,6 +259,17 @@ func (o *Orchestrator) removeNodeStatus(nodeID int) {
 	o.notifyStatus(aggregate)
 }
 
+func (o *Orchestrator) hasFailedNodes() bool {
+	o.statusMu.Lock()
+	defer o.statusMu.Unlock()
+	for _, st := range o.nodeStatuses {
+		if st == service.RuntimeFailed {
+			return true
+		}
+	}
+	return false
+}
+
 func (o *Orchestrator) reconcileNodeStatuses(wanted map[int]panel.MachineNode) {
 	var ids []int
 	for id := range wanted {
@@ -286,6 +315,20 @@ func (o *Orchestrator) runJob(run func()) {
 	}
 }
 
+func (o *Orchestrator) ensureMailbox(nodeID int) *controlplane.NodeMailbox {
+	o.eventsMu.Lock()
+	defer o.eventsMu.Unlock()
+	if o.mailboxes == nil {
+		o.mailboxes = make(map[int]*controlplane.NodeMailbox)
+	}
+	if mb, ok := o.mailboxes[nodeID]; ok {
+		return mb
+	}
+	mb := controlplane.NewNodeMailbox()
+	o.mailboxes[nodeID] = mb
+	return mb
+}
+
 // Run is the main loop. It blocks until ctx is cancelled.
 func (o *Orchestrator) Run(ctx context.Context) error {
 	if o.cfg.PrivacyError != nil {
@@ -314,25 +357,34 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 		o.logger().Error("forwarding manager unavailable", "error", forwardingError)
 	}
 	nodesResp, err := o.client.GetMachineNodesContext(ctx)
+	initialNodesOK := err == nil
 	if err != nil {
 		if forwardingError != nil {
 			o.notifyStatus(service.RuntimeFailed)
 			return fmt.Errorf("initial node discovery: %w", err)
 		}
 		o.logger().Warn("panel unavailable; waiting for authenticated node and forwarding policies", "error", err)
-		nodesResp = &panel.MachineNodesResponse{BaseConfig: panel.MachineBaseConfig{PullInterval: 30, PushInterval: 5}}
+		nodesResp = &panel.MachineNodesResponse{BaseConfig: panel.Settings{PullInterval: 30, PushInterval: 5}}
 	}
 
 	if err := o.initTraffic(ctx, nodesResp.Traffic); err != nil {
 		o.logger().Error("machine traffic initialization failed; proxies remain protected", "error", err)
 	}
+	if nodesResp.TrafficBlocked && o.trafficBlocked.Load() {
+		o.setTrafficBlocked(true)
+	}
 	close(forwardingReady)
 	o.runJob(func() { o.trafficLoop(ctx) })
-	if o.trafficEnabled.Load() {
-		// 首次有效采样可能已经解除面板的等待计量状态，重新取得管理员启用的节点。
-		if refreshed, err := o.client.GetMachineNodesContext(ctx); err == nil {
+	if nodesResp.TrafficBlocked && o.trafficEnabled.Load() && !o.trafficBlocked.Load() {
+		// 仅当首次响应因等待计量采样而封锁节点且初始化后已解封时，才补拉一次节点列表。
+		if refreshed, refreshErr := o.client.GetMachineNodesContext(ctx); refreshErr == nil {
 			nodesResp = refreshed
+			initialNodesOK = true
 		}
+	}
+	if initialNodesOK {
+		o.lastDiscovery.Store(time.Now().UnixMilli())
+		o.initialDiscoveryFresh.Store(true)
 	}
 	o.applyIntervals(nodesResp.BaseConfig)
 	o.logger().Info(fmt.Sprintf("machine %d: discovered %d nodes",
@@ -344,20 +396,24 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 	}
 	o.reconcileNodeStatuses(wanted)
 
-	// Start machine-level WS as early as possible so sync.nodes can reach an
-	// empty machine before the first node is attached.
-	o.tryStartWS(ctx)
+	// 预先为启用节点注册 NodeMailbox，确保共享 WS 建立后立即推送的 sync.snapshot 不被丢弃。
+	if !o.trafficBlocked.Load() {
+		for _, node := range nodesResp.Nodes {
+			o.ensureMailbox(node.ID)
+		}
+	}
 
-	// Start initial nodes.
+	// 统一在机器级执行 /handshake 并尽早启动共享 WS，随后并行启动节点服务。
+	o.tryStartWS(ctx)
 	o.startNodes(ctx, nodesResp.Nodes)
+
 	discoveryTicker := time.NewTicker(min(o.pullInterval, 10*time.Second))
-	statusTicker := time.NewTicker(o.pushInterval)
 	stateTicker := time.NewTicker(time.Second)
-	wsDiscoveryTicker := time.NewTicker(10 * time.Second)
+	wsAttempt := 0
+	wsTimer := time.NewTimer(wsHandshakeDelay(wsAttempt))
 	defer discoveryTicker.Stop()
-	defer statusTicker.Stop()
 	defer stateTicker.Stop()
-	defer wsDiscoveryTicker.Stop()
+	defer wsTimer.Stop()
 
 	for {
 		select {
@@ -372,16 +428,17 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 				o.runJob(func() { o.rediscover(ctx) })
 			}
 
-		case <-statusTicker.C:
-			if !o.client.RealtimeEnabled() {
-				o.reportMachineStatusContext(ctx)
-			}
 		case <-stateTicker.C:
 			o.publishRuntimeState(ctx)
-		case <-wsDiscoveryTicker.C:
-			if ws := o.currentWebSocket(); ws == nil || !ws.IsConnected() {
+
+		case <-wsTimer.C:
+			if ws := o.currentWebSocket(); ws != nil && ws.IsConnected() {
+				wsAttempt = 0
+			} else {
 				o.runJob(func() { o.tryStartWS(ctx) })
+				wsAttempt++
 			}
+			wsTimer.Reset(wsHandshakeDelay(wsAttempt))
 		}
 	}
 }
@@ -440,7 +497,7 @@ func (o *Orchestrator) startNode(ctx context.Context, mn panel.MachineNode) {
 	nodeCtx, cancelCause := context.WithCancelCause(ctx)
 	cancel := func() { cancelCause(context.Canceled) }
 	done := make(chan struct{})
-	mb := controlplane.NewNodeMailbox()
+	mb := o.ensureMailbox(mn.ID)
 	o.nodes[mn.ID] = &nodeHandle{
 		cancel: cancel, done: done, mailbox: mb,
 		protect: func() { cancelCause(service.ErrTrafficProtection) },
@@ -448,49 +505,19 @@ func (o *Orchestrator) startNode(ctx context.Context, mn panel.MachineNode) {
 	}
 	o.mu.Unlock()
 
-	o.eventsMu.Lock()
-	o.mailboxes[mn.ID] = mb
-	o.eventsMu.Unlock()
 	o.setNodeStatus(mn.ID, service.RuntimeStarting)
 
 	nodeCfg := o.cfg.ExpandMachineNode(mn.ID, mn.Type)
 	nodeCfg.Kernel.Type = wantedKernel
 
 	perNodeClient := o.client.ForNode(mn.ID)
-
-	// Pre-fetch node config to detect transport-based kernel requirements.
-	// If the transport (e.g. xhttp) is incompatible with the configured kernel
-	// (e.g. singbox), auto-switch to the required kernel for this node.
-	cfgSnapshot, prefetchErr := perNodeClient.GetConfigContext(nodeCtx)
-	if prefetchErr == nil && cfgSnapshot != nil {
-		if snapshotKernel := strings.TrimSpace(cfgSnapshot.KernelType); snapshotKernel != "" {
-			if normalized, normalizeErr := model.NormalizeKernelType(snapshotKernel); normalizeErr == nil {
-				nodeCfg.Kernel.Type = normalized
-			}
-		}
-		if resolved := model.ResolveKernelForTransport(cfgSnapshot.Network, nodeCfg.Kernel.Type); resolved != nodeCfg.Kernel.Type {
-			o.logger().Info(fmt.Sprintf("machine: auto-switching kernel for node %d (%s→%s, transport=%s)",
-				mn.ID, nodeCfg.Kernel.Type, resolved, cfgSnapshot.Network))
-			nodeCfg.Kernel.Type = resolved
-		}
-	}
-	o.mu.Lock()
-	if handle, ok := o.nodes[mn.ID]; ok {
-		handle.kernel = nodeCfg.Kernel.Type
-	}
-	o.mu.Unlock()
-
-	push := &machineNodePush{provider: o.currentWebSocket}
-
-	// The registerFn is called by MachinePanelControlPlane.Initial() to expose
-	// the node mailbox + status channel to the Service.
 	nodeID := mn.ID
 	registerFn := func(st chan<- controlplane.StatusChange) *controlplane.NodeMailbox {
 		o.registerNode(nodeID, st)
 		return mb
 	}
 
-	cp := controlplane.NewMachinePanelControlPlane(perNodeClient, push, registerFn)
+	cp := controlplane.NewMachinePanelControlPlane(perNodeClient, registerFn)
 	svc := service.NewWithControlPlane(nodeCfg, cp)
 	o.mu.Lock()
 	o.nodes[mn.ID].proxyWarning = svc.ProxyMeterWarning
@@ -660,32 +687,16 @@ func (o *Orchestrator) rediscoverOnce(ctx context.Context) {
 	}
 	o.reconcileNodeStatuses(wanted)
 
+	if !o.trafficBlocked.Load() {
+		for _, node := range nodesResp.Nodes {
+			o.ensureMailbox(node.ID)
+		}
+	}
 	o.startNodes(ctx, nodesResp.Nodes)
+	o.lastDiscovery.Store(time.Now().UnixMilli())
 	if ws != nil && ws == o.currentWebSocket() && ws.IsConnected() && generation == ws.Generation() {
 		o.discoveryVersion.Store(generation)
 		o.discoverySocket.Store(ws)
-		o.lastDiscovery.Store(time.Now().UnixMilli())
-	}
-}
-
-// ─── Machine status reporting ────────────────────────────────────────────
-
-func (o *Orchestrator) reportMachineStatus() { o.reportMachineStatusContext(context.Background()) }
-
-func (o *Orchestrator) reportMachineStatusContext(ctx context.Context) {
-	if !o.client.HostMonitoringEnabled() {
-		return
-	}
-	s := monitor.Collect()
-	if err := o.client.ReportMachineStatusContext(
-		ctx,
-		s.CPU,
-		[2]uint64{s.MemTotal, s.MemUsed},
-		[2]uint64{s.SwapTotal, s.SwapUsed},
-		[2]uint64{s.DiskTotal, s.DiskUsed},
-		s.NetInSpeed, s.NetOutSpeed,
-	); err != nil {
-		o.logger().Warn("machine status report failed", "error", err)
 	}
 }
 
@@ -696,6 +707,7 @@ func (o *Orchestrator) tryStartWS(ctx context.Context) {
 		return
 	}
 	defer o.wsDiscovering.Store(false)
+	wasReady := o.client.HandshakeReady()
 	hs, err := o.client.HandshakeContext(ctx)
 	if err != nil {
 		o.logger().Warn("machine ws discovery failed", "error", err)
@@ -705,6 +717,9 @@ func (o *Orchestrator) tryStartWS(ctx context.Context) {
 		return
 	}
 	o.client.SetWebSocketProvider(o.currentWebSocket)
+	if !wasReady && o.hasFailedNodes() {
+		o.runJob(func() { o.rediscover(ctx) })
+	}
 	o.wsMu.Lock()
 	oldCancel := o.wsCancel
 	if !hs.WebSocket.Enabled || hs.WebSocket.WSURL == "" {
@@ -753,7 +768,7 @@ func (o *Orchestrator) currentWebSocket() *panel.WSClient {
 	return o.ws
 }
 
-// onWSEvent routes a WS event to the correct node's channel.
+// onWSEvent routes a WS event to the correct node's mailbox.
 // sync.nodes is a machine-level event that triggers immediate rediscovery.
 func (o *Orchestrator) onWSEvent(event panel.WSEvent) {
 	if event.Type == panel.WSEventMachineDeleted || event.Type == panel.WSEventSyncControl {
@@ -781,7 +796,6 @@ func (o *Orchestrator) onWSEvent(event panel.WSEvent) {
 		}
 		return
 	}
-	// sync.nodes is a machine-level event, not per-node
 	if event.Type == panel.WSEventSyncNodes {
 		select {
 		case o.controlWake <- struct{}{}:
@@ -813,12 +827,19 @@ func (o *Orchestrator) onWSEvent(event panel.WSEvent) {
 
 // onWSStatus broadcasts WS connectivity changes to all registered nodes.
 func (o *Orchestrator) onWSStatus(status panel.WSStatusChange) {
-	// 连接变化立即重新取得节点列表；完整同步完成后再停止十秒兜底。
-	o.discoverySocket.Store(nil)
-	if o.runCtx != nil {
-		o.runJob(func() { o.rediscover(o.runCtx) })
-	}
 	if status.Connected {
+		ws := o.currentWebSocket()
+		if ws != nil && ws.IsConnected() && o.initialDiscoveryFresh.Swap(false) &&
+			time.Since(time.UnixMilli(o.lastDiscovery.Load())) < 10*time.Second {
+			// 冷启动刚拉取过 /machine/nodes，紧邻启动的首次 sync.ready 直接确认当前连接代次，不重复拉取。
+			o.discoveryVersion.Store(ws.Generation())
+			o.discoverySocket.Store(ws)
+		} else {
+			o.discoverySocket.Store(nil)
+			if o.runCtx != nil {
+				o.runJob(func() { o.rediscover(o.runCtx) })
+			}
+		}
 		for _, ch := range []chan struct{}{o.controlWake, o.forwardingSyncWake, o.trafficSyncWake} {
 			if ch != nil {
 				select {
@@ -826,6 +847,12 @@ func (o *Orchestrator) onWSStatus(status panel.WSStatusChange) {
 				default:
 				}
 			}
+		}
+	} else {
+		o.initialDiscoveryFresh.Store(false)
+		o.discoverySocket.Store(nil)
+		if o.runCtx != nil {
+			o.runJob(func() { o.rediscover(o.runCtx) })
 		}
 	}
 	change := controlplane.StatusChange{Connected: status.Connected, ReadCurrent: true}
@@ -852,41 +879,9 @@ func (o *Orchestrator) unregisterNode(nodeID int) {
 	o.eventsMu.Unlock()
 }
 
-func (o *Orchestrator) applyIntervals(bc panel.MachineBaseConfig) {
+func (o *Orchestrator) applyIntervals(bc panel.Settings) {
 	o.pullInterval = time.Duration(bc.PullInterval) * time.Second
 	if o.pullInterval < 30*time.Second {
 		o.pullInterval = 60 * time.Second
 	}
-	o.pushInterval = time.Duration(bc.PushInterval) * time.Second
-	if o.pushInterval < 10*time.Second {
-		o.pushInterval = 60 * time.Second
-	}
-}
-
-// ─── Virtual PushClient ─────────────────────────────────────────────────
-
-// machineNodePush implements controlplane.PushClient for a single node
-// backed by the shared machine WS connection. Events are routed by the
-// WS mux directly to the Service's channels; this adapter only provides
-// connectivity status and send capabilities.
-type machineNodePush struct {
-	ws       *panel.WSClient
-	provider func() *panel.WSClient
-}
-
-func (p *machineNodePush) WebSocket() *panel.WSClient {
-	if p.provider != nil {
-		return p.provider()
-	}
-	return p.ws
-}
-
-func (p *machineNodePush) Run(ctx context.Context) {
-	// The shared WS mux pushes events into our channels; we just wait.
-	<-ctx.Done()
-}
-
-func (p *machineNodePush) IsConnected() bool {
-	ws := p.WebSocket()
-	return ws != nil && ws.IsConnected()
 }

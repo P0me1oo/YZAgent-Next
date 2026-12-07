@@ -4,12 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"testing"
 
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 )
 
 type roleMeterKernel struct {
@@ -36,6 +34,12 @@ func (k *roleMeterKernel) GetRelayUserTraffic(context.Context) (map[int]map[int]
 	return map[int]map[int][2]int64{1: {8: {k.relayed, 0}}}, nil
 }
 
+func (k *roleMeterKernel) GetRelayUserAlive(context.Context) (map[int]map[int]map[string]bool, error) {
+	return nil, nil
+}
+
+var _ kernel.RelayTelemetry = (*roleMeterKernel)(nil)
+
 func (k *roleMeterKernel) ReadUserUsage(ctx context.Context, ids []int) kernel.UsageSample {
 	s := kernel.NewUsageSample(ids)
 	s.Traffic.Users, _, _, _ = k.GetUserTraffic(ctx)
@@ -47,7 +51,7 @@ func (k *roleMeterKernel) ReadUserUsage(ctx context.Context, ids []int) kernel.U
 func meterConfigs() (*model.NodeSpec, *model.NodeSpec) {
 	direct := &model.NodeSpec{Protocol: "vless", ServerPort: 8443}
 	entry := *direct
-	entry.Relay = &model.RelayConfig{Mode: panel.RelayModeEntry, Accounting: "routes", RouteID: 3}
+	entry.Relay = &model.RelayConfig{Mode: model.RelayModeEntry, Accounting: "routes", RouteID: 3}
 	return direct, &entry
 }
 
@@ -56,16 +60,16 @@ func TestScopedTrafficSamplesRunningRoleAndFinalCounters(t *testing.T) {
 		t.Run(map[bool]string{true: "compact", false: "ordinary"}[compact], func(t *testing.T) {
 			s, cp := newShutdownReportService()
 			core := &roleMeterKernel{fakeKernel: &fakeKernel{}}
-			s.kernel = core
+			s.runtime.kernel = core
 			if compact {
-				s.sink = &usageTestPlane{speedTestPublisher: &speedTestPublisher{shutdownReportPlane: cp}}
+				s.cp = &usageTestPlane{stateTestPublisher: &stateTestPublisher{shutdownReportPlane: cp}}
 			}
-			s.lastUsers = []model.UserSpec{{ID: 1, UUID: "11111111-1111-1111-1111-111111111111"}}
+			s.runtime.lastUsers = []model.UserSpec{{ID: 1, UUID: "11111111-1111-1111-1111-111111111111"}}
 			direct, entry := meterConfigs()
 			apply := func(c *model.NodeSpec) {
 				t.Helper()
 				if !s.applyConfigUpdate(t.Context(), c, computeConfigHash(c)) {
-					t.Fatalf("could not apply runtime: %v", s.runtimeError)
+					t.Fatalf("could not apply runtime: %v", s.runtime.err)
 				}
 			}
 			sample := func() {
@@ -86,7 +90,7 @@ func TestScopedTrafficSamplesRunningRoleAndFinalCounters(t *testing.T) {
 			core.raw += 7
 			sample()
 			b := s.takeReportBatch().payload
-			if !b.ScopedTraffic || b.DirectTraffic[1][0] != 22 || b.EntryTraffic[1][0] != 23 || b.Traffic[1][0] != 45 ||
+			if b.DirectTraffic[1][0] != 22 || b.EntryTraffic[1][0] != 23 ||
 				b.RelayTraffic[-17][0] != 11 || b.RelayUserTraffic[1][8][0] != 11 {
 				t.Fatalf("wrong direct, entry or relay counters: %+v", b)
 			}
@@ -99,23 +103,23 @@ func TestScopedTrafficFailedRoleBoundaryRetainsOldRole(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			s, _ := newPersistentReportService(t, t.TempDir())
 			core := &roleMeterKernel{fakeKernel: &fakeKernel{}, raw: 21, tail: 4}
-			s.kernel = core
-			s.lastUsers = []model.UserSpec{{ID: 1, UUID: "11111111-1111-1111-1111-111111111111"}}
+			s.runtime.kernel = core
+			s.runtime.lastUsers = []model.UserSpec{{ID: 1, UUID: "11111111-1111-1111-1111-111111111111"}}
 			direct, entry := meterConfigs()
 			if !s.applyConfigUpdate(t.Context(), direct, computeConfigHash(direct)) {
-				t.Fatal(s.runtimeError)
+				t.Fatal(s.runtime.err)
 			}
 			if failure == "read" {
 				core.readErr = errors.New("read failure")
 			} else {
-				s.pendingStore.loadErr = errors.New("storage unavailable")
+				s.report.pendingStore.loadErr = errors.New("storage unavailable")
 			}
-			if s.applyConfigUpdate(t.Context(), entry, computeConfigHash(entry)) || core.IsRunning() || !s.meterSwitchPending {
+			if s.applyConfigUpdate(t.Context(), entry, computeConfigHash(entry)) || core.IsRunning() || !s.report.meterSwitchPending {
 				t.Fatal("started a new role before the old counters were durable")
 			}
-			core.readErr, s.pendingStore.loadErr = nil, nil
+			core.readErr, s.report.pendingStore.loadErr = nil, nil
 			s.trackAndEnforce(t.Context())
-			if !core.IsRunning() || s.meterSwitchPending {
+			if !core.IsRunning() || s.report.meterSwitchPending {
 				t.Fatal("did not recover the same desired role")
 			}
 			core.raw += 30
@@ -130,74 +134,46 @@ func TestScopedTrafficFailedRoleBoundaryRetainsOldRole(t *testing.T) {
 	}
 }
 
-func TestScopedTrafficRestartKeepsLegacyAndMixedBatchesSeparate(t *testing.T) {
+func TestScopedTrafficRestartKeepsInFlightAndPendingSeparate(t *testing.T) {
 	dir := t.TempDir()
 	first, _ := newPersistentReportService(t, dir)
-	old := pendingReportFile{Version: 1, Identity: first.pendingStore.identity,
-		Batch:   &pendingBatch{ID: "already-sent", pendingTraffic: pendingTraffic{Traffic: map[int][2]int64{1: {4, 5}}}},
-		Pending: pendingTraffic{Traffic: map[int][2]int64{1: {6, 7}}}}
-	raw, _ := json.Marshal(old)
-	if err := first.pendingStore.writeProtected(first.pendingStore.path, raw); err != nil {
+	saved := pendingReportFile{
+		Version:  pendingReportVersion,
+		Identity: first.report.pendingStore.identity,
+		Batch:    &pendingBatch{ID: "already-sent", pendingTraffic: pendingTraffic{Direct: map[int][2]int64{1: {4, 5}}}},
+		Pending:  pendingTraffic{Direct: map[int][2]int64{1: {3, 4}}},
+	}
+	raw, _ := json.Marshal(saved)
+	if err := first.report.pendingStore.writeProtected(first.report.pendingStore.path, raw); err != nil {
 		t.Fatal(err)
 	}
 	first.restorePendingReports()
-	first.tracker.ProcessSummary(map[int][2]int64{1: {9, 12}}, 0, 0)
+	first.report.tracker.ProcessSummary(map[int][2]int64{1: {6, 8}}, 0, 0)
 	if err := first.persistPending(); err != nil {
 		t.Fatal(err)
 	}
-	first.tracker.SetEntryRuntime(true)
-	first.tracker.ProcessSummary(map[int][2]int64{1: {15, 20}}, 0, 0)
+	first.report.tracker.SetEntryRuntime(true)
+	first.report.tracker.ProcessSummary(map[int][2]int64{1: {12, 16}}, 0, 0)
 	if err := first.persistPending(); err != nil {
 		t.Fatal(err)
 	}
+
 	second, _ := newPersistentReportService(t, dir)
 	second.restorePendingReports()
 	batch := second.takeReportBatch()
-	if batch.id != old.Batch.ID || batch.payload.ScopedTraffic || batch.payload.Traffic[1] != [2]int64{4, 5} {
-		t.Fatal("old sent batch changed", batch)
+	if batch.id != saved.Batch.ID || batch.payload.DirectTraffic[1] != [2]int64{4, 5} {
+		t.Fatalf("old sent batch changed: %+v", batch)
 	}
 	second.forgetCompletedReport(batch)
-	batch = second.takeReportBatch()
-	if batch.id == old.Batch.ID || batch.payload.ScopedTraffic || batch.payload.Traffic[1] != [2]int64{6, 7} {
-		t.Fatal("unclassified bytes mixed with new samples", batch)
+	mixed := second.takeReportBatch().payload
+	if mixed.DirectTraffic[1] != [2]int64{9, 12} || mixed.EntryTraffic[1] != [2]int64{6, 8} {
+		t.Fatalf("pending journal lost the sample roles: %+v", mixed)
 	}
+
 	third, _ := newPersistentReportService(t, dir)
 	third.restorePendingReports()
-	resent := third.takeReportBatch()
-	if resent.id != batch.id || resent.payload.ScopedTraffic || resent.payload.Traffic[1] != [2]int64{6, 7} {
-		t.Fatal("legacy retry did not retain its immutable identity")
-	}
-	third.forgetCompletedReport(resent)
-	mixed := third.takeReportBatch().payload
-	if !mixed.ScopedTraffic || mixed.DirectTraffic[1] != [2]int64{9, 12} || mixed.EntryTraffic[1] != [2]int64{6, 8} || mixed.Traffic[1] != [2]int64{15, 20} {
-		t.Fatal("pending journal lost the sample roles", mixed)
-	}
-	fourth, _ := newPersistentReportService(t, dir)
-	fourth.restorePendingReports()
-	retry := fourth.takeReportBatch().payload
-	if retry.ReportID != mixed.ReportID || !retry.ScopedTraffic || retry.DirectTraffic[1] != mixed.DirectTraffic[1] || retry.EntryTraffic[1] != mixed.EntryTraffic[1] {
-		t.Fatal("scoped retry changed after restart", retry)
-	}
-}
-
-func TestScopedTrafficUnreadableRoleEvidencePreservesCheckpoint(t *testing.T) {
-	s, _ := newPersistentReportService(t, t.TempDir())
-	invalid := pendingReportFile{Version: 2, Identity: s.pendingStore.identity,
-		Pending: pendingTraffic{Scoped: true, Direct: map[int][2]int64{1: {1, 0}}, Traffic: map[int][2]int64{1: {4, 0}}}}
-	raw, _ := json.Marshal(invalid)
-	if err := s.pendingStore.writeProtected(s.pendingStore.path, raw); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(s.pendingStore.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.restorePendingReports()
-	if err := s.persistPending(); err == nil {
-		t.Fatal("inconsistent classified counters were overwritten")
-	}
-	after, err := os.ReadFile(s.pendingStore.path)
-	if err != nil || string(before) != string(after) {
-		t.Fatal("failed recovery changed the original checkpoint", err)
+	retry := third.takeReportBatch().payload
+	if retry.ReportID != mixed.ReportID || retry.DirectTraffic[1] != mixed.DirectTraffic[1] || retry.EntryTraffic[1] != mixed.EntryTraffic[1] {
+		t.Fatalf("scoped retry changed after restart: %+v", retry)
 	}
 }

@@ -8,12 +8,11 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 	"github.com/xtls/xray-core/infra/conf/serial"
 )
 
 // guardNodeConfig 在标准 REALITY 节点基础上补上伪装回源端口，anti 控制是否打开防盗用模式。
-func guardNodeConfig(anti any) *panel.NodeConfig {
+func guardNodeConfig(anti any) *model.NodeSpec {
 	nc := realityNodeConfig()
 	nc.Network = "tcp"
 	nc.TLSSettings["dest"] = "www.example.com:8443"
@@ -146,19 +145,19 @@ func TestApplyRealityGuard_RewritesDestAndAddsInbound(t *testing.T) {
 func TestApplyRealityGuard_SkipCases(t *testing.T) {
 	cases := []struct {
 		name string
-		nc   func() *panel.NodeConfig
+		nc   func() *model.NodeSpec
 	}{
 		{
 			name: "开关未下发",
-			nc:   func() *panel.NodeConfig { return guardNodeConfig(nil) },
+			nc:   func() *model.NodeSpec { return guardNodeConfig(nil) },
 		},
 		{
 			name: "开关关闭",
-			nc:   func() *panel.NodeConfig { return guardNodeConfig(false) },
+			nc:   func() *model.NodeSpec { return guardNodeConfig(false) },
 		},
 		{
 			name: "没有伪装域名",
-			nc: func() *panel.NodeConfig {
+			nc: func() *model.NodeSpec {
 				nc := guardNodeConfig(true)
 				delete(nc.TLSSettings, "server_name")
 				return nc
@@ -166,7 +165,7 @@ func TestApplyRealityGuard_SkipCases(t *testing.T) {
 		},
 		{
 			name: "不是REALITY",
-			nc: func() *panel.NodeConfig {
+			nc: func() *model.NodeSpec {
 				nc := guardNodeConfig(true)
 				nc.TLS = 1
 				nc.ServerName = "example.com"

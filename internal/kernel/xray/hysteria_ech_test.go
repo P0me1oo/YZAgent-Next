@@ -18,7 +18,7 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
-	"github.com/sagernet/quic-go"
+	"github.com/apernet/quic-go"
 	boxTLS "github.com/sagernet/sing-box/common/tls"
 )
 

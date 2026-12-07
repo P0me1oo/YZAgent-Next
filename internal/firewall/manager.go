@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
-	"github.com/P0me1oo/YZ-Agent/internal/installroot"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
 )
@@ -19,7 +18,9 @@ import (
 // Controller 由所有节点共享；实现只保留计算后的端口计划，不持有节点凭据。
 type Controller interface {
 	Apply(context.Context, string, *model.NodeSpec, string) error
+	Prepare(context.Context, string, *model.NodeSpec, string) error
 	Release(context.Context, string) error
+	LastError() error
 }
 
 type reconciler interface {
@@ -67,7 +68,7 @@ func New(cfg config.FirewallConfig, configPath string) (*Manager, error) {
 	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
 		abs = resolved
 	}
-	scope := fmt.Sprintf("%x", sha256.Sum256([]byte(installroot.CanonicalConfig(abs))))[:12]
+	scope := fmt.Sprintf("%x", sha256.Sum256([]byte(config.CanonicalConfigPath(abs))))[:12]
 	backend, err := newSystemBackend(cfg, scope, systemCommands{})
 	if err != nil {
 		return nil, err

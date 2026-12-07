@@ -46,7 +46,7 @@ func (d *LimitDispatcher) SetRelayAccess(node *model.NodeSpec, users []model.Use
 				if user.AllowsRelayRoute(route) {
 					allowed[userEmail(user.ID)+":"+strconv.Itoa(route)] = true
 					if relayAliasEntry(node) {
-						name := relayAliasEmail(user, route)
+						name := model.RelayUserName(user, route)
 						if node.Protocol == "socks" || node.Protocol == "http" {
 							name = model.RelayCredential(user, route)
 						}

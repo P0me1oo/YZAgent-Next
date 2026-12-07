@@ -39,13 +39,13 @@ func TestSourcePolicyInitialFailureRecoveryRefreshAndDisable(t *testing.T) {
 	ctx := context.Background()
 	k := &sourceKernelRecorder{fakeKernel: &fakeKernel{}}
 	s := newTestService(k.fakeKernel)
-	s.kernel = k
+	s.runtime.kernel = k
 	s.SetFirewallController(&lifecycleFirewall{kernel: k.fakeKernel})
 	store := &sourceStoreStub{err: errors.New("测试下载失败")}
-	s.sourcePolicyStore = store
-	s.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 12345, SourcePolicy: &sourcepolicy.Policy{BlockCN: true}}
+	s.firewall.sourcePolicy.store = store
+	s.runtime.lastConfig = &model.NodeSpec{Protocol: "vless", ServerPort: 12345, SourcePolicy: &sourcepolicy.Policy{BlockCN: true}}
 	s.updateUserState([]model.UserSpec{{ID: 1}})
-	if s.startKernel(ctx, s.lastConfig, s.lastUsers) || k.startCalls != 0 {
+	if s.startKernel(ctx, s.runtime.lastConfig, s.runtime.lastUsers) || k.startCalls != 0 {
 		t.Fatal("缺少数据时启动了无拦截内核")
 	}
 	first, err := sourcepolicy.Parse([]byte("198.51.100.0/24\n2001:db8::/32\n"))
@@ -53,10 +53,10 @@ func TestSourcePolicyInitialFailureRecoveryRefreshAndDisable(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.applySourcePolicyRefresh(ctx, sourcePolicyResult{snapshot: first})
-	if k.startCalls != 1 || !k.running || s.runtimeError != nil || !k.prepared.SourcePolicyReady {
+	if k.startCalls != 1 || !k.running || s.runtime.err != nil || !k.prepared.SourcePolicyReady {
 		t.Fatal("网段库恢复后没有启动受保护的内核")
 	}
-	if s.lastConfig.SourcePolicyReady || len(s.lastConfig.SourceBlockCIDRs) != 0 {
+	if s.runtime.lastConfig.SourcePolicyReady || len(s.runtime.lastConfig.SourceBlockCIDRs) != 0 {
 		t.Fatal("运行网段污染了面板快照")
 	}
 	s.applySourcePolicyRefresh(ctx, sourcePolicyResult{snapshot: first})
@@ -75,7 +75,7 @@ func TestSourcePolicyInitialFailureRecoveryRefreshAndDisable(t *testing.T) {
 	if k.startCalls != 2 || k.reloadCalls != 0 || k.prepared.SourceBlockCIDRs[0] != "203.0.113.0/24" {
 		t.Fatal("新网段未应用到运行内核")
 	}
-	disabled := *s.lastConfig
+	disabled := *s.runtime.lastConfig
 	disabled.SourcePolicy = nil
 	if !s.applyConfigUpdate(ctx, &disabled, computeConfigHash(&disabled)) {
 		t.Fatal("关闭来源拦截失败")
@@ -96,7 +96,7 @@ func TestSourcePolicyHashAndExceptionsRemainIndependent(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := newTestService(&fakeKernel{})
-	s.sourcePolicySnapshot = snapshot
+	s.firewall.sourcePolicy.snapshot = snapshot
 	n := &model.NodeSpec{Protocol: "vless", SourcePolicy: &sourcepolicy.Policy{BlockCN: true, AllowIPs: []string{"198.51.100.7"}}}
 	before := computeConfigHash(n)
 	prepared, err := s.prepareSourcePolicy(context.Background(), n)
@@ -120,15 +120,15 @@ func TestSourcePolicyManualListsDoNotDownloadAndReload(t *testing.T) {
 	ctx := context.Background()
 	k := &sourceKernelRecorder{fakeKernel: &fakeKernel{}}
 	s := newTestService(k.fakeKernel)
-	s.kernel = k
+	s.runtime.kernel = k
 	s.SetFirewallController(&lifecycleFirewall{kernel: k.fakeKernel})
 	store := &sourceStoreStub{err: errors.New("不应访问网段库")}
-	s.sourcePolicyStore = store
+	s.firewall.sourcePolicy.store = store
 	n := &model.NodeSpec{Protocol: "vless", ServerPort: 12345,
 		SourcePolicy: &sourcepolicy.Policy{Mode: "blacklist", BlockIPs: []string{"198.51.100.7"}}}
-	s.lastConfig = n
+	s.runtime.lastConfig = n
 	s.updateUserState([]model.UserSpec{{ID: 1}})
-	if !s.startKernel(ctx, n, s.lastUsers) {
+	if !s.startKernel(ctx, n, s.runtime.lastUsers) {
 		t.Fatal("手动名单不应依赖大陆库")
 	}
 	if !k.prepared.SourcePolicyReady || len(k.prepared.SourceBlockCIDRs) != 1 {
@@ -147,7 +147,7 @@ func TestSourcePolicyManualListsDoNotDownloadAndReload(t *testing.T) {
 		s.refreshSourcePolicyAsync(ctx)
 	}
 	s.applySourcePolicyRefresh(ctx, sourcePolicyResult{err: store.err})
-	if store.calls != 0 || s.sourcePolicyActive || k.startCalls != 2 || k.reloadCalls != 0 {
+	if store.calls != 0 || s.firewall.sourcePolicy.active || k.startCalls != 2 || k.reloadCalls != 0 {
 		t.Fatal("手动名单受到地区库刷新影响")
 	}
 	prepared, err := s.prepareSourcePolicy(ctx, &changed)
