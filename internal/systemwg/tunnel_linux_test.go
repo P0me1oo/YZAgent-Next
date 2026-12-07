@@ -234,7 +234,14 @@ func TestStartFailureClosesNamespaceAndCanRecover(t *testing.T) {
 	r := &Runtime{tunnels: []*tunnel{failed}}
 	defer r.Close()
 	if err := r.Start(); err == nil {
-		t.Fatal("端口被占用时未拒绝启动")
+		state, stateErr := failed.wg.IpcGet()
+		bound := "unknown"
+		for _, line := range strings.Split(state, "\n") {
+			if strings.HasPrefix(line, "listen_port=") {
+				bound = strings.TrimPrefix(line, "listen_port=")
+			}
+		}
+		t.Fatalf("端口被占用时未拒绝启动: expected=%d bound=%s state_error=%v", port, bound, stateErr)
 	}
 	if failed.ns.IsOpen() {
 		t.Fatal("启动失败后未关闭网络空间描述符")

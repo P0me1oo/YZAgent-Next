@@ -42,13 +42,6 @@ type tunnel struct {
 
 func (t *tunnel) path() string { return fmt.Sprintf("/proc/self/fd/%d", t.ns) }
 func (t *tunnel) start() error {
-	// 等旧核心释放监听后才绑定固定端口，构造阶段不能抢占正在使用的落地端口。
-	// 入口使用已分配的随机端口；重复写入 0 会换端口，令提前发出的握手应答丢失。
-	if t.listenPort != 0 {
-		if err := t.wg.IpcSet(fmt.Sprintf("listen_port=%d\n", t.listenPort)); err != nil {
-			return errors.New("绑定系统 WG 监听端口失败")
-		}
-	}
 	h, err := netlink.NewHandleAt(t.ns)
 	if err != nil {
 		return err
@@ -60,6 +53,14 @@ func (t *tunnel) start() error {
 	}
 	if err := t.wg.Up(); err != nil {
 		return err
+	}
+	// 先启用设备，再同步绑定固定端口。否则并发的 TUN 启用事件可能吞掉
+	// 端口占用错误并将端口清零，让本次 Up 改用随机端口后误报成功。
+	// 入口已有随机端口，不能重复写入 0；构造阶段仍不抢占落地固定端口。
+	if t.listenPort != 0 {
+		if err := t.wg.IpcSet(fmt.Sprintf("listen_port=%d\n", t.listenPort)); err != nil {
+			return errors.New("绑定系统 WG 监听端口失败")
+		}
 	}
 	if err := h.LinkSetUp(link); err != nil {
 		return err
