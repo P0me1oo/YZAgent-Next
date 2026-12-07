@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	hostInterval = 10 * time.Second
-	hostMaxGap   = 3 * hostInterval
+	hostInterval  = 3 * time.Second
+	hostMaxGap    = 30 * time.Second
+	diskCacheSpan = 15 * time.Second
 )
 
 // HostSample describes the host visible to the agent. A nil measurement is
@@ -42,22 +43,44 @@ type hostCounters struct {
 }
 
 type hostSampler struct {
-	mu       sync.Mutex
-	at       time.Time
-	previous hostCounters
-	latest   HostSample
+	mu        sync.Mutex
+	at        time.Time
+	diskAt    time.Time
+	diskTotal *uint64
+	diskUsed  *uint64
+	previous  hostCounters
+	latest    HostSample
 }
 
 var sharedHost hostSampler
 
-// CollectHostSample shares one measurement between the machine and its nodes.
+func clampSampleInterval(d time.Duration) time.Duration {
+	if d <= 0 {
+		return hostInterval
+	}
+	if d < time.Second {
+		return time.Second
+	}
+	if d > 60*time.Second {
+		return 60 * time.Second
+	}
+	return d
+}
+
+// CollectHostSample shares one measurement using the default 3s cruise cadence.
 func CollectHostSample() HostSample {
+	return CollectHostSampleFor(hostInterval)
+}
+
+// CollectHostSampleFor shares one measurement across callers while respecting each caller's requested cadence.
+func CollectHostSampleFor(interval time.Duration) HostSample {
+	interval = clampSampleInterval(interval)
 	sharedHost.mu.Lock()
 	defer sharedHost.mu.Unlock()
 	now := time.Now()
-	// A few milliseconds of jitter on the 5s control ticker must not delay a
-	// due sample until the following heartbeat. Rates always use actual elapsed time.
-	if !sharedHost.at.IsZero() && now.Sub(sharedHost.at) < hostInterval-100*time.Millisecond {
+	// A few milliseconds of jitter on the report ticker must not delay a
+	// due sample until the following cycle. Rates always use actual elapsed time.
+	if !sharedHost.at.IsZero() && now.Sub(sharedHost.at) < interval-100*time.Millisecond {
 		return sharedHost.latest
 	}
 	return sharedHost.collect(now)
@@ -68,9 +91,16 @@ func (s *hostSampler) collect(now time.Time) HostSample {
 	if total, used, ok := readMemory(); ok {
 		result.MemoryTotalBytes, result.MemoryUsedBytes = &total, &used
 	}
-	if usage, err := disk.Usage("/"); err == nil && usage.Total > 0 && usage.Used <= usage.Total {
-		result.DiskTotalBytes, result.DiskUsedBytes = &usage.Total, &usage.Used
+	if s.diskAt.IsZero() || now.Sub(s.diskAt) >= diskCacheSpan {
+		s.diskAt = now
+		if usage, err := disk.Usage("/"); err == nil && usage.Total > 0 && usage.Used <= usage.Total {
+			total, used := usage.Total, usage.Used
+			s.diskTotal, s.diskUsed = &total, &used
+		} else {
+			s.diskTotal, s.diskUsed = nil, nil
+		}
 	}
+	result.DiskTotalBytes, result.DiskUsedBytes = s.diskTotal, s.diskUsed
 	next := hostCounters{cpu: readCPU(), links: readLinks()}
 	s.applyDeltas(now, next, &result)
 	s.latest = result
