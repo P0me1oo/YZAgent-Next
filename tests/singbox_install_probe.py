@@ -214,7 +214,7 @@ def main():
     baseline_pid = command("systemctl", "show", args.preserve_service, "-p", "MainPID", "--value").stdout.strip()
     if baseline_pid in ("", "0"):
         raise RuntimeError("需要保留的原服务未运行，停止安装验收")
-    preserved = {path: file_identity(path) for path in ("/usr/local/bin/yz-agent", "/usr/bin/yz-agent", "/usr/local/bin/xboard-node", "/usr/local/bin/xbctl", "/usr/bin/xbctl")}
+    preserved = {path: file_identity(path) for path in ("/usr/local/bin/yz-agent", "/usr/bin/yz-agent")}
     root = Path(tempfile.mkdtemp(prefix="yz-agent-singbox-test-", dir="/var/tmp"))
     (root / ".owned-test-instance").touch(mode=0o600)
     service = "yz-agent-singbox-test-" + secrets.token_hex(6)

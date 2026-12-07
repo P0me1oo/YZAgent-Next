@@ -141,14 +141,14 @@ def prepare(root, temporary, source, version, signing_key=None):
                     assert marker in info, marker
             shutil.copy2(directory / name, output / name)
         else:
-            expected = {f'{name}-linux-{arch}' for name in ['yz-agent', 'xboard-node', 'xbctl']}
-            expected |= {f'{name}-linux-{arch}.buildinfo.txt' for name in ['yz-agent', 'xbctl']}
+            expected = {
+                f'yz-agent-linux-{arch}',
+                f'yz-agent-linux-{arch}.buildinfo.txt',
+            }
             assert set(files) == expected, 'unexpected Agent artifact'
-            for name in ['yz-agent', 'xbctl']:
-                info = (directory / f'{name}-linux-{arch}.buildinfo.txt').read_text()
-                for marker in [f'vcs.revision={source}', 'vcs.modified=false', f'GOARCH={arch}', 'GOOS=linux', 'CGO_ENABLED=0']:
-                    assert marker in info, marker
-            assert files[f'yz-agent-linux-{arch}'] == files[f'xboard-node-linux-{arch}']
+            info = (directory / f'yz-agent-linux-{arch}.buildinfo.txt').read_text()
+            for marker in [f'vcs.revision={source}', 'vcs.modified=false', f'GOARCH={arch}', 'GOOS=linux', 'CGO_ENABLED=0']:
+                assert marker in info, marker
             for name in expected:
                 shutil.copy2(directory / name, output / name)
         receipts.append(receipt)

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-source <(sed '/^main "$@"$/d' "$REPO_ROOT/install.sh")
-trap - EXIT ERR INT TERM
+# shellcheck source=../install.sh
+source "$REPO_ROOT/install.sh"
 TEST_ROOT=$(mktemp -d /tmp/yz-agent-download-proxy.XXXXXX)
 trap 'rm -rf "$TEST_ROOT"' EXIT
 

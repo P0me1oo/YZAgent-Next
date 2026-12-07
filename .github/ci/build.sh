@@ -7,20 +7,17 @@ mkdir -p "$output"
 export VERSION="$BUILD_VERSION"
 export RELEASE_PUBLIC_KEY="${RELEASE_PUBLIC_KEY:-}"
 if [[ "$TARGET_ARCH" == amd64 ]]; then make build-linux; else make build-linux-arm64; fi
-cmp "yz-agent-linux-$TARGET_ARCH" "xboard-node-linux-$TARGET_ARCH"
+binary="yz-agent-linux-${TARGET_ARCH}"
 if [[ -n "$RELEASE_PUBLIC_KEY" ]]; then
-  python3 -c 'import os, pathlib, sys; assert os.environ["RELEASE_PUBLIC_KEY"].encode("ascii") in pathlib.Path(sys.argv[1]).read_bytes(), "missing embedded release public key"' "yz-agent-linux-$TARGET_ARCH"
+  python3 -c 'import os, pathlib, sys; assert os.environ["RELEASE_PUBLIC_KEY"].encode("ascii") in pathlib.Path(sys.argv[1]).read_bytes(), "missing embedded release public key"' "$binary"
 fi
-for name in yz-agent xbctl; do
-  binary="${name}-linux-${TARGET_ARCH}"
-  go version -m "$binary" > "$output/${binary}.buildinfo.txt"
-  for marker in "vcs.revision=$SOURCE_SHA" 'vcs.modified=false' 'GOOS=linux' "GOARCH=$TARGET_ARCH" 'CGO_ENABLED=0'; do
-    grep -Fq "$marker" "$output/${binary}.buildinfo.txt"
-  done
-  if [[ "$TARGET_ARCH" == amd64 ]]; then
-    version_output=$("./$binary" -v)
-    grep -Fq "${name} ${BUILD_VERSION} (built " <<< "$version_output"
-    grep -Fq "commit ${SOURCE_SHA})" <<< "$version_output"
-  fi
+go version -m "$binary" > "$output/${binary}.buildinfo.txt"
+for marker in "vcs.revision=$SOURCE_SHA" 'vcs.modified=false' 'GOOS=linux' "GOARCH=$TARGET_ARCH" 'CGO_ENABLED=0'; do
+  grep -Fq "$marker" "$output/${binary}.buildinfo.txt"
 done
-cp "yz-agent-linux-$TARGET_ARCH" "xboard-node-linux-$TARGET_ARCH" "xbctl-linux-$TARGET_ARCH" "$output/"
+if [[ "$TARGET_ARCH" == amd64 ]]; then
+  version_output=$("./$binary" -v)
+  grep -Fq "yz-agent ${BUILD_VERSION} (built " <<< "$version_output"
+  grep -Fq "commit ${SOURCE_SHA})" <<< "$version_output"
+fi
+cp "$binary" "$output/"

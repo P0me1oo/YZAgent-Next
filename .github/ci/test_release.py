@@ -52,10 +52,8 @@ class ReleaseTests(unittest.TestCase):
                         member.size = len(data)
                         archive.addfile(member, io.BytesIO(data))
             else:
-                for name in ['yz-agent', 'xboard-node', 'xbctl']:
-                    (folder / f'{name}-linux-{arch}').write_bytes(b'binary-' + pub_marker)
-                for name in ['yz-agent', 'xbctl']:
-                    (folder / f'{name}-linux-{arch}.buildinfo.txt').write_text(info)
+                (folder / f'yz-agent-linux-{arch}').write_bytes(b'binary-' + pub_marker)
+                (folder / f'yz-agent-linux-{arch}.buildinfo.txt').write_text(info)
             receipt = {'schema': 1, 'kind': 'build', 'id': arch, 'source_sha': SHA, 'version': VERSION,
                        'files': {p.name: release.digest(p.read_bytes()) for p in folder.iterdir()}}
             (folder / 'receipt.json').write_text(json.dumps(receipt))
@@ -93,7 +91,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue((self.root / 'release/SHA256SUMS.sig').is_file())
         raw_sig = base64.b64decode((self.root / 'release/SHA256SUMS.sig').read_text().strip())
         self.assertEqual(len(raw_sig), 64)
-        self.assertEqual(len(list((self.root / 'release').iterdir())), 14)
+        self.assertEqual(len(list((self.root / 'release').iterdir())), 8)
 
     def test_agent_release_rejects_missing_mismatched_key_or_uninjected_binary(self):
         self.fixtures('agent')

@@ -2,17 +2,27 @@
 set -Eeuo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-source <(sed '/^main "$@"$/d' "$REPO_ROOT/install.sh")
-# 测试只模拟查询和现有程序，不下载附件、不操作系统服务。
-trap - EXIT ERR
+TEST_ROOT=$(mktemp -d /tmp/yz-agent-upgrade-version.XXXXXX)
+trap 'rm -rf "$TEST_ROOT"' EXIT
+# shellcheck source=../install.sh
+source "$REPO_ROOT/install.sh"
+
 log_info() { printf '%s\n' "$*"; }
 log_error() { printf '%s\n' "$*" >&2; }
-fake_node() { printf 'yz-agent %s\n' "$CURRENT_TEST_VERSION"; }
+cat >"$TEST_ROOT/fake-node" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${MOCK_NODE_FAIL:-0}" = 1 ]; then exit 1; fi
+printf 'yz-agent %s\n' "$CURRENT_TEST_VERSION"
+MOCK
+chmod 755 "$TEST_ROOT/fake-node"
 curl() {
     [ "$QUERY_FAIL" = 0 ] || return 22
     printf 'https://example.test/releases/tag/%s' "$LATEST_TEST_VERSION"
 }
-PREVIOUS_BINARY_PATH=fake_node
+PREVIOUS_BINARY_PATH="$TEST_ROOT/fake-node"
+CONFIG_FILE="$TEST_ROOT/no-config.yml"
+export CURRENT_TEST_VERSION="" MOCK_NODE_FAIL=0
 
 check_case() {
     CURRENT_TEST_VERSION="$1" LATEST_TEST_VERSION="$2" QUERY_FAIL=0
@@ -61,25 +71,29 @@ check_latest_upgrade
 [ "$UPGRADE_SKIPPED" = 0 ]
 [ "$RELEASE_VERSION" = v1.13-yz.24 ]
 # 同版本重复执行不进入下载和服务操作。
-detect_current_state() { CURRENT_STATE=installed; }
 install_dependencies() { echo '无需升级时不应安装依赖' >&2; exit 1; }
-load_health_port_from_config() { echo '不应进入安装事务' >&2; exit 1; }
+stage_binary() { echo '无需升级时不应下载或校验二进制' >&2; exit 1; }
 CURRENT_TEST_VERSION=v1.16.1 LATEST_TEST_VERSION=v1.16.1 QUERY_FAIL=0
 RELEASE_VERSION=latest
 perform_upgrade
 perform_upgrade
 # 缺失安装及版本命令失败必须停止，不能转为首次安装。
-detect_current_state() { CURRENT_STATE=fresh; }
+PREVIOUS_BINARY_PATH="$TEST_ROOT/missing-node"
 if perform_upgrade; then exit 1; fi
-fake_node() { return 1; }
+PREVIOUS_BINARY_PATH="$TEST_ROOT/fake-node"
+MOCK_NODE_FAIL=1
 if check_latest_upgrade; then exit 1; fi
-# 替换前必须核对目标与实际版本，历史两段名称仍兼容。
+MOCK_NODE_FAIL=0
+
+# 仅接受 yz-agent 正式程序名，拒绝旧名称。
 RELEASE_VERSION=v2.29.0
 if validate_staged_version 'yz-agent v0.0.1'; then exit 1; fi
 if validate_staged_version 'invalid output'; then exit 1; fi
 if validate_staged_version 'yz-agent dev'; then exit 1; fi
 validate_staged_version 'yz-agent v2.29.0'
 RELEASE_VERSION=v1.13.0
-validate_staged_version 'xboard-node v1.13'
-validate_staged_version 'agent 1.13.0'
+validate_staged_version 'yz-agent v1.13'
+validate_staged_version 'yz-agent 1.13.0'
+if validate_staged_version 'xboard-node v1.13'; then exit 1; fi
+if validate_staged_version 'agent 1.13.0'; then exit 1; fi
 echo '升级版本检查测试通过'

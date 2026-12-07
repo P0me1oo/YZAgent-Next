@@ -20,12 +20,12 @@ case "$1" in
     sudo modprobe tcp_bbr
     go test -mod=readonly -v -race -count=1 -timeout=20m -exec 'sudo -E' -tags "$tags" "./internal/kernel/${1#go-}"
     ;;
-  compat)
-    go test -mod=readonly -v -race -count=1 -tags "$tags" github.com/anytls/sing-anytls/session github.com/sagernet/sing-vmess/vless github.com/sagernet/sing-shadowsocks/shadowaead_2022 github.com/xtls/xray-core/proxy/shadowsocks_2022 github.com/xtls/xray-core/transport/internet/hysteria github.com/sagernet/sing-box/common/listener github.com/sagernet/sing-box/transport/v2raygrpclite github.com/sagernet/sing-box/third_party/sing-shadowsocks/shadowaead_2022
+  core-deps)
+    go test -mod=readonly -v -race -count=1 -tags "$tags" github.com/xtls/xray-core/proxy/shadowsocks_2022 github.com/xtls/xray-core/transport/internet/hysteria github.com/sagernet/sing-box/common/listener github.com/sagernet/sing-box/transport/v2raygrpclite github.com/sagernet/sing-box/third_party/sing-shadowsocks/shadowaead_2022 github.com/sagernet/sing-box/third_party/sing-vmess/vless
     ;;
   installer)
     for script in install.sh tests/install_*_test.sh tests/download_proxy_test.sh tests/upgrade_version_test.sh tests/singbox_isolated_install.sh; do bash -n "$script"; done
-    for name in install_output install_dependencies upgrade_version download_proxy install_service_manager install_health install_kernel_defaults install_privacy install_paths install_name_migration; do bash "tests/${name}_test.sh"; done
+    for name in install_output install_dependencies upgrade_version download_proxy install_kernel_defaults install_privacy install_paths; do bash "tests/${name}_test.sh"; done
     python3 tests/install_http_confirmation_test.py
     python3 -c 'import ast, pathlib; [ast.parse(path.read_text(encoding="utf-8")) for path in pathlib.Path("tests").glob("*.py")]'
     ;;

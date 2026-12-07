@@ -2,20 +2,17 @@
 set -Eeuo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-source <(sed '/^main "$@"$/d' "$REPO_ROOT/install.sh")
-trap - EXIT ERR INT TERM
+# shellcheck source=../install.sh
+source "$REPO_ROOT/install.sh"
 
-# 模拟命令缺失和 BusyBox，不操作真实包管理器或系统文件。
+# 模拟命令缺失，不操作真实包管理器或系统文件。
 command() {
     if [ "${1:-}" = -v ] && [ "${2:-}" = "$missing_tool" ]; then return 1; fi
     builtin command "$@"
 }
 has_ca_certificates() { [ "$has_ca" = 1 ]; }
-mv() {
-    if [ "${1:-}" = --version ]; then [ "$has_gnu_mv" = 1 ]; return; fi
-    builtin command mv "$@"
-}
-missing_tool='' has_ca=1 has_gnu_mv=1
+
+missing_tool='' has_ca=1
 [ -z "$(missing_dependency_packages)" ]
 missing_tool=curl
 [ "$(missing_dependency_packages)" = curl ]
@@ -23,14 +20,14 @@ missing_tool=openssl
 [ "$(missing_dependency_packages)" = openssl ]
 missing_tool=wget
 [ -z "$(missing_dependency_packages)" ]
-missing_tool=realpath
+missing_tool=mktemp
+[ "$(missing_dependency_packages)" = coreutils ]
+missing_tool=sha256sum
 [ "$(missing_dependency_packages)" = coreutils ]
 missing_tool=base64
 [ "$(missing_dependency_packages)" = coreutils ]
-missing_tool='' has_gnu_mv=0
-[ "$(missing_dependency_packages)" = coreutils ]
-missing_tool=curl has_ca=0 has_gnu_mv=0
-[ "$(missing_dependency_packages)" = $'curl\nca-certificates\ncoreutils' ]
+missing_tool=curl has_ca=0
+[ "$(missing_dependency_packages)" = $'curl\nca-certificates' ]
 
 calls=0 install_fails=0 stays_missing=0
 run_with_retry() {
@@ -44,7 +41,7 @@ run_with_retry() {
     [ "$install_fails" = 0 ] || return 1
     [ "$stays_missing" = 1 ] || missing_tool=''
 }
-missing_tool='' has_ca=1 has_gnu_mv=1 OS=debian
+missing_tool='' has_ca=1 OS=debian
 install_dependencies
 [ "$calls" = 0 ]
 for OS in debian ubuntu fedora centos alpine; do

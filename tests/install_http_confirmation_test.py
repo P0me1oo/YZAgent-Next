@@ -15,12 +15,12 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 PROMPT = "确认继续使用 HTTP 面板？[y/N]：".encode()
 MARKER = b"INSTALL_CONTINUED"
-library = (ROOT / "install.sh").read_text().replace('\nmain "$@"\n', "\n")
 # 在第一次系统路径检查处停止；其前面不应有网络请求或系统修改。
-harness = library + """
-trap - EXIT ERR INT TERM
-check_root() { :; }
-select_install_root() { printf 'INSTALL_CONTINUED\\n'; exit 0; }
+harness = f"""#!/usr/bin/env bash
+set -Eeuo pipefail
+source {str(ROOT / "install.sh")!r}
+check_root() {{ :; }}
+load_install_paths() {{ printf 'INSTALL_CONTINUED\\n'; exit 0; }}
 main "$@"
 """
 

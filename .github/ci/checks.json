@@ -7,10 +7,8 @@
     "internal/",
     "go.mod",
     "go.sum",
-    "compat/",
     "Makefile",
-    "install.sh",
-    "installer.go"
+    "install.sh"
   ],
   "checks": [
     {
@@ -20,10 +18,8 @@
         "internal/",
         "go.mod",
         "go.sum",
-        "compat/",
         "tests/",
         "Makefile",
-        "installer.go",
         "install.sh"
       ],
       "go": true,
@@ -39,10 +35,8 @@
         "internal/",
         "go.mod",
         "go.sum",
-        "compat/",
         "tests/",
         "Makefile",
-        "installer.go",
         "install.sh"
       ],
       "go": true,
@@ -58,10 +52,8 @@
         "internal/",
         "go.mod",
         "go.sum",
-        "compat/",
         "tests/",
         "Makefile",
-        "installer.go",
         "install.sh"
       ],
       "go": true,
@@ -71,17 +63,11 @@
       "timeout": 15
     },
     {
-      "id": "compat",
+      "id": "core-deps",
       "inputs": [
-        "cmd/",
-        "internal/",
         "go.mod",
         "go.sum",
-        "compat/",
-        "tests/",
-        "Makefile",
-        "installer.go",
-        "install.sh"
+        "Makefile"
       ],
       "go": true,
       "node": false,
@@ -109,10 +95,8 @@
         "internal/",
         "go.mod",
         "go.sum",
-        "compat/",
         "tests/",
         "Makefile",
-        "installer.go",
         "install.sh"
       ],
       "go": true,
@@ -128,11 +112,9 @@
         "internal/",
         "go.mod",
         "go.sum",
-        "compat/",
         "tests/",
         "Makefile",
         "scripts/",
-        "installer.go",
         "install.sh"
       ],
       "go": true,
@@ -148,11 +130,9 @@
         "internal/",
         "go.mod",
         "go.sum",
-        "compat/",
         "tests/",
         "Makefile",
         "scripts/",
-        "installer.go",
         "install.sh"
       ],
       "go": true,
@@ -168,11 +148,9 @@
         "internal/",
         "go.mod",
         "go.sum",
-        "compat/",
         "tests/",
         "Makefile",
         "scripts/",
-        "installer.go",
         "install.sh"
       ],
       "go": true,
@@ -188,11 +166,9 @@
         "internal/",
         "go.mod",
         "go.sum",
-        "compat/",
         "tests/",
         "Makefile",
         "scripts/",
-        "installer.go",
         "install.sh"
       ],
       "go": true,
