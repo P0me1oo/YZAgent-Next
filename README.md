@@ -52,7 +52,7 @@ docker run -d --restart=always --network=host --stop-timeout=150 \
 ```bash
 # 机器模式
 curl -fsSL https://github.com/P0me1oo/YZAgent-Next/releases/latest/download/install.sh | \
-  sudo bash -s -- --mode machine --panel https://panel.example.com --token TOKEN --machine-id 1 --version latest
+  sudo bash -s -- --panel https://panel.example.com --token TOKEN --machine-id 1
 ```
 
 通过 `yz-agent bind add-machine` 添加机器。面板为每个节点选择内核，重复绑定时省略 `--kernel` 会保留已有机器的默认内核。
@@ -72,7 +72,7 @@ yz-agent service status
 
 安装、升级和失败恢复最多等待服务就绪 180 秒，单次本机健康检查最多 2 秒且不经过代理。所有节点就绪后才算成功；服务退出或到期仍未就绪时，报错并执行自动回滚恢复。Linux 下防火墙命令超时会终止本次命令及其子进程，避免遗留命令继续占用输出或修改规则。
 
-在 Next 面板新建服务器或生成安装命令时，可填写可选的 GitHub 代理。留空直连，填写后使用 `代理地址/原始 GitHub 链接` 下载。代理仅支持 HTTPS 地址及路径前缀，不接受 HTTP、账号密码、查询参数或片段，覆盖安装脚本、最新正式版本查询、发布校验清单、数字签名与程序附件；不内置公共代理，不测速或自动切换来源。它只用于本次安装或升级，不写入 Agent 运行配置：
+在 Next 面板「Agent 安装命令」窗口可勾选填写可选的 GitHub 代理与自定义程序目录。未勾选或留空时直连，填写后使用 `代理地址/原始 GitHub 链接` 下载。代理仅支持 HTTPS 地址及路径前缀，不接受 HTTP、账号密码、查询参数或片段，覆盖安装脚本、最新正式版本查询、发布校验清单、数字签名与程序附件；不内置公共代理，不测速或自动切换来源。它只用于本次安装或升级，不写入 Agent 运行配置：
 
 ```bash
 yz-agent upgrade --github-proxy https://proxy.example.com
