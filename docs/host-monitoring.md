@@ -1,7 +1,5 @@
 # 主机监控
 
-## Next 机器监控
+YZ-Agent 与 Next 通过每 5 秒的机器控制心跳（`machine.control`）协商主机监控。回执声明 `host_metrics_version: 1` 后，Agent 约每 10 秒采集一次主机负载、内存、磁盘、网卡流量与 TCP 拥塞控制算法（`CollectHostSample` + `TCPCongestion`）随控制心跳上报，每台机器共用一份采样；未启用时零采样开销。
 
-YZ-Agent v2.54.0 与 Next 0.33.0 通过每 5 秒的机器控制回执协商监控。回执声明 `host_metrics_version: 1` 后，Agent 约每 10 秒将最新主机样本随心跳发送，每台机器共用一份采样。首次或间断时缺少有效差分的指标返回空值。连续上报失败时只保留最新样本。没有代理节点的机器也能上报。指标与历史口径见 [Next 服务器监控](../../YZboard-Next/YZboard-Next/docs/server-monitor.md)。
-
-Next 将旧的通用监控开关保持关闭，节点继续报告运行状态。在面板声明的短租约内，节点可省略管理端未使用的设备明细；租约失效后恢复完整快照。
+机器运行心跳（`machine.state`）仅发送轻量空载荷维持会话在线；节点状态上报中的 `metrics` 仅在配置了中转故障转移调度探针时携带 `scheduling_probes`。在面板声明的遥测短租约内，节点按需省略管理端未使用的设备明细。

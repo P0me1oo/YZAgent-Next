@@ -1,6 +1,6 @@
 # Next WireGuard 中转适配
 
-Agent 2.52.0 与 Next 0.28.0 / Dash 0.27.0 配套，当前为本地源码，未发布或部署。完整操作、限制和数据路径见 [Next WG 中转](../../YZboard-Next/YZboard-Next/docs/wireguard-relay.md)。
+Agent 2.52.0 与 Next 0.28.0 / Dash 0.27.0 配套。完整操作、限制和数据路径见 [Next WG 中转](../../YZboard-Next/docs/wireguard-relay.md)。
 
 Linux 握手增加 `wireguard_relay: 1`；新 WG 配置携带 `transport: socks-v1`。该格式严格校验两端主机地址，不允许默认路由或额外 peers。非 Linux 明确拒绝，避免与旧核心直接 WG 格式混用；省略 transport 的旧面板继续兼容，普通 WG 不受影响。
 

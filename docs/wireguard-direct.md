@@ -26,4 +26,4 @@ WG 完成认证与重放检查后，通过固定 wireguard-go 依赖的 `PeerAwa
 
 测试使用运行时生成的临时密钥、本机回环回显和文档保留网段，覆盖两种核心的 TCP/UDP、用户撤销恢复、密钥轮换、限速、到期、来源拦截、同端口重载及失败恢复。IP 准入还覆盖跨协议快照、IPv6 /64、排除名单和并发额度。
 
-编译需保留 `with_wireguard`、`with_gvisor` 及现有完整功能标签。Linux 构建与 Windows 本地运行测试的结果分开记录在 [兼容矩阵](../YZ_COMPATIBILITY.md)；未进行真实服务器验证。
+编译需保留 `with_wireguard`、`with_gvisor` 及现有完整功能标签。

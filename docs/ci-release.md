@@ -6,7 +6,7 @@
 
 - 常规模块竞态测试，排除单独验证的两个内核包。
 - sing-box 与 Xray 分别运行竞态测试。
-- 固定兼容依赖、安装器脚本、Mihomo 客户端分别验证。
+- 核心依赖、安装器脚本、Mihomo 客户端分别验证。
 - UFW／firewalld 与 iptables／nftables 的四种原生防火墙组合分别验证。
 
 各项检查失败时不取消其他任务。用 GitHub 的 **Re-run failed jobs** 重跑失败项和其后续任务；安装器失败不会导致已成功的 sing-box 回归重跑。手动填写旧流程的 `reuse_run_id` 不再需要。
@@ -35,4 +35,6 @@ python3 -m unittest discover -s .github/ci -p 'test_*.py'
 actionlint .github/workflows/ci.yml
 ```
 
-本地完整产品验证仍使用 `make test`。CI 直接执行独立检查命令，保留同样的安装、竞态、兼容依赖、客户端和原生防火墙覆盖。
+本地完整产品验证仍使用 `make test`。CI 直接执行独立检查命令，保留同样的安装、竞态、核心依赖、客户端和原生防火墙覆盖。
+
+限速定时器的内存分配作为独立基准测量：使用与 `make test` 相同的构建标签，执行 `go test -run '^$' -bench '^BenchmarkWaitRatePooledTimer$' -benchmem ./internal/kernel/singbox`。性能测量不加 `-race`，竞态模式会主动丢弃对象池条目，不能据此要求每次分配数恒为零；限速行为继续由普通竞态测试验证。

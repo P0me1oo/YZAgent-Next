@@ -8,4 +8,4 @@ Next 路由引用专用出口标签，显式完整域名与后缀域名在两核
 
 本地自定义路由覆盖和 Next 路由同时存在时停止并报告，避免本地规则绕过面板禁令。可信代理只从系统来源集合豁免，核心仍按声明客户端执行原来源策略。原生 UDP 不接收 TCP PROXY 头。
 
-完整边界、撤销及恢复见[Next 说明](../../YZboard-Next/YZboard-Next/docs/server-policies.md)，测试见[验收](../../YZboard-Next/YZboard-Next/docs/server-policies-acceptance.md)。
+完整边界、撤销及恢复见[Next 说明](../../YZboard-Next/docs/server-policies.md)。
