@@ -1,15 +1,15 @@
-# YZAgent-Next v6.0.0
+# YZAgent-Next v7.0.0
 
-配套 `YZboard Next v0.71.0`，采用唯一单二进制 `yz-agent` 分发并统一双内核协议与运行服务架构。
+配套 `YZboard Next v0.72.0`，全面升级面板实时通信架构：引入按需变速机器级聚合上报、长连接控制载荷直推与增量用户同步。
 
-- **运行服务与双内核架构重构**：节点服务按配置同步、流量上报、日志、设备协调与内核生命周期拆分，共享双内核协议编译、直连防护与连接准入；移除本地 `compat/` 三方副本，改由 `sing-box` 协议注册层直接接入上游 `sagernet/sing-anytls` 与 `YZ-sing-box` 内置模块；合并冷启动重复握手与快照拉取，统一日志轮转与批次持久化。
-- **原生单二进制安装与运维**：新增 `yz-agent install` / `uninstall` / `upgrade` 等原生 Go 运维命令，大幅精简 `install.sh` 引导脚本，移除独立 `xbctl`、`xboard-node` 别名程序及 `/etc/xboard-node` 旧目录迁移兼容；移除手工 cgroup `GOMAXPROCS` 覆盖。
-- **稳定性修复与用量增强**：修复系统 WireGuard 在隧道启动时固定监听端口被占用可能回退随机端口的竞争问题；控制面配置拉取遇 `409` 版本冲突最多自动退避重试三次；实时用量上报新增单 IP 连接数（`ip_connections`）。
-- **接入协议瘦身与配置校验收紧**：移除握手旧能力协商字段、节点启动前旧配置预取（`/config`）、旧主机监控开关及旧机器状态上报接口（`/machine/status`）；`accept_proxy_protocol` 开启时强制要求非空合法 `trusted_proxy_ips`，移除 `custom_outbounds` 废弃驼峰别名与跨内核自动转换、移除 `xhttp` 的 `splithttp` 旧别名及 `cert.auto_tls`。
+- **按需变速机器级聚合上报**：将整机主机监控与当前机器全部托管节点的运行状态合并为单次 `machine.report` 上报（长连接断开时回退 `POST /api/v2/server/machine/report`），平时保持 3 秒巡航并在管理员打开后台时自动切换 1 秒实时高频，根目录磁盘容量按 15 秒缓存复用；零分配运维状态摘要比对跳过非紧急周期冗余拼装，同时完整保留待上报的用户实时用量与调度探针；移除旧 1 秒空载保活心跳、单节点独立状态上报、控制心跳捎带主机样本及单节点 10 秒隔离逻辑。
+- **长连接控制载荷直推**：直接消费面板推送的 `sync.nodes`、`sync.control`、`sync.forwarding`、`sync.traffic` 完整载荷，健康长连接在线期间停用 5 分钟周期全量对账与 60 秒流量额度轮询；`sync.nodes` 单飞去重防乱序覆盖，端口转发在冷启动或规则更新应用后即时评估并回报状态，远程维护与 Reality 检测完成立即唤醒上报。
+- **增量用户同步与亚秒级用量唤醒**：支持消费 `sync.users.delta` 原地合并用户增删改并在快照在途时暂存追平，热更新失败自动回滚并触发完整快照重同步；收到 `sync.telemetry` 用户观看名单时立即采样并唤醒上报，实现亚秒级首包响应；健康检查（`health.report`）、运行日志（`report.agent_log`）与路由拦截记录（`report.block_log`）优先复用同一机器长连接发送。
+- **协议精简与清理**：移除旧 `runtime.state`、`machine.state`、`/api/v2/server/realtime/*`、`/api/v2/server/machine/realtime/*`、握手 `machine_report` 能力协商字段及空载荷推送回退探测。
 
 ## 更新要求
 
-1. **同步升级**：本次包含与面板的双向不兼容协议变更，**必须与 `YZboard Next v0.71.0` 在同一维护窗口同步升级**，不可与 `<= v0.69.0` 旧版面板混用。
-2. **分发产物变化**：正式发布附件精简为 `yz-agent-linux-amd64`、`yz-agent-linux-arm64` 及配套构建来源核验清单、安装脚本、SHA-256 校验清单与 Ed25519 签名文件，不再附带 `xbctl` 与 `xboard-node`。
+> [!WARNING]
+> 本次包含与面板的双向不兼容协议变更，**必须与 `YZboard Next v0.72.0` 在同一维护窗口同步升级**，不可与 `<= v0.71.x` 旧版面板混用。
 
 提供 Linux amd64、arm64 程序、安装脚本、构建来源核验清单、SHA-256 校验清单及 Ed25519 签名文件。
