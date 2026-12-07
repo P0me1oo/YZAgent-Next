@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/P0me1oo/YZ-Agent/internal/nlog"
 	"io"
 	"net/http"
+	"time"
+
+	"github.com/P0me1oo/YZ-Agent/internal/nlog"
 )
 
 type AgentLogBatch struct {
@@ -71,6 +73,28 @@ func (c *Client) ReportAgentLog(ctx context.Context, batch *AgentLogBatch) error
 		}
 	}
 	payload := map[string]any{"batch_id": batch.ID, "records": records}
+	if ws := c.realtimeSocket(); ws != nil {
+		ackCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		receipt, wsErr := ws.Request(ackCtx, "report.agent_log", c.nodeID, payload)
+		cancel()
+		if wsErr == nil && len(receipt.Raw) > 0 {
+			var ack struct {
+				Accepted bool   `json:"accepted"`
+				BatchID  string `json:"batch_id"`
+			}
+			if json.Unmarshal(receipt.Raw, &ack) == nil && ack.Accepted && ack.BatchID == batch.ID {
+				return nil
+			}
+			return errors.New("Agent 日志确认不匹配")
+		}
+		var remote *RemoteError
+		if errors.As(wsErr, &remote) {
+			return fmt.Errorf("Agent 日志上报失败：HTTP %d", remote.Code)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err

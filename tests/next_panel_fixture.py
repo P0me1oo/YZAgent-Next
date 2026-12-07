@@ -27,10 +27,16 @@ def control_response(path, payload, nodes):
     if path == "/api/v2/server/machine/nodes":
         return {"nodes": nodes, "host_monitoring": False,
                 "base_config": {"pull_interval": 30, "push_interval": 10}}
-    if path.endswith("/realtime/begin"):
-        return {"data": {"epoch": "probe", "sequence": 0}}
-    if path.endswith("/realtime/state"):
-        return {"data": {"epoch": payload["epoch"], "sequence": payload["sequence"]}}
+    if path == "/api/v2/server/machine/report":
+        acks = {}
+        for item in (payload or {}).get("nodes") or []:
+            nid = str(item.get("node_id"))
+            acks[nid] = {
+                "accepted": True,
+                "epoch": item.get("epoch") or "probe",
+                "sequence": item.get("sequence", 1),
+            }
+        return {"accepted": True, "host_metrics_version": 1, "nodes": acks}
 
 
 def snapshot(node_id, sequence, config, users):

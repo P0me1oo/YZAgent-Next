@@ -135,6 +135,26 @@ func (o *Orchestrator) trafficLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case pushed := <-o.trafficPushCh:
+			if pushed == nil {
+				continue
+			}
+			if !o.trafficEnabled.Load() {
+				if err := o.activateTraffic(ctx, pushed, false); err != nil {
+					o.logger().Error("machine traffic activation failed", "error", err)
+				}
+				continue
+			}
+			o.trafficDecisionMu.Lock()
+			err := o.trafficMeter.Apply(*pushed)
+			o.failures.Report(o.logger(), "machine traffic policy update failed", err)
+			sample, blocked := o.trafficMeter.Tick(time.Now())
+			changed := o.trafficBlocked.Load() != (blocked || (err != nil && pushed.Limit != 0))
+			o.setTrafficBlocked(blocked || (err != nil && pushed.Limit != 0))
+			o.trafficDecisionMu.Unlock()
+			if changed && !enqueue(sample) {
+				return
+			}
 		case <-o.trafficSyncWake:
 			if !o.trafficEnabled.Load() {
 				continue
@@ -185,7 +205,7 @@ func (o *Orchestrator) trafficLoop(ctx context.Context) {
 			if ws := o.currentWebSocket(); ws != nil && ws.IsConnected() {
 				wsConnected = true
 			}
-			if sampleChanged || (!wsConnected && count%15 == 0) || count%60 == 0 {
+			if sampleChanged || (!wsConnected && count%15 == 0) {
 				if !enqueue(sample) {
 					return
 				}

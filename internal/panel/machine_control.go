@@ -59,6 +59,26 @@ func (c *Client) SetBindingDeletionHandler(handle func(binding.Confirmation)) {
 	c.onBindingDeleted = handle
 }
 
+// RequestBindingDeletionCheck forces the next machine control exchange to verify deletion over direct HTTP.
+func (c *Client) RequestBindingDeletionCheck() {
+	c.deletionCheckPending.Store(true)
+}
+
+// ApplyControlPush applies privacy, agent-log, and host-metrics capabilities from a direct sync.control push.
+func (c *Client) ApplyControlPush(push *ControlPushPayload) {
+	if push == nil {
+		return
+	}
+	if push.HostMetricsVersion == 1 {
+		c.hostMetricsEnabled.Store(true)
+	}
+	c.applyPrivacy(push.Privacy)
+	if push.AgentLog != nil {
+		c.applyAgentLogPolicy(push.AgentLog)
+		c.notifyPolicyChanges()
+	}
+}
+
 type MachineOperation struct {
 	ID        string `json:"id"`
 	Action    string `json:"action,omitempty"`
@@ -96,14 +116,6 @@ func (c *Client) ExchangeMachineControlCapabilities(ctx context.Context, version
 			payload["nonce"] = nonce
 		}
 	}
-	var sampledAt int64
-	if c.hostMetricsEnabled.Load() && c.nodeID == 0 && c.machineID > 0 {
-		sample := monitor.CollectHostSample()
-		if sample.SampledAt != c.lastHostSample.Load() {
-			payload["host_metrics"] = sample
-			sampledAt = sample.SampledAt
-		}
-	}
 	if scan != nil {
 		payload["reality_scan"] = scan
 	}
@@ -119,10 +131,8 @@ func (c *Client) ExchangeMachineControlCapabilities(ctx context.Context, version
 		RealityScan        *realityscan.Task   `json:"reality_scan"`
 	}
 	applyControlResult := func(result *controlResult) (*MachineOperation, *realityscan.Task, error) {
+		c.controlRegistered.Store(true)
 		c.hostMetricsEnabled.Store(result.HostMetricsVersion == 1)
-		if sampledAt != 0 && result.HostMetricsVersion == 1 {
-			c.lastHostSample.Store(sampledAt)
-		}
 		c.applyPrivacy(result.Privacy)
 		if result.AgentLog != nil {
 			c.applyAgentLogPolicy(result.AgentLog)
@@ -130,23 +140,25 @@ func (c *Client) ExchangeMachineControlCapabilities(ctx context.Context, version
 		}
 		return result.Command, result.RealityScan, nil
 	}
-	if ws := c.realtimeSocket(); ws != nil && c.nodeID == 0 {
-		ackCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		receipt, wsErr := ws.Request(ackCtx, "machine.control", 0, payload)
-		cancel()
-		if wsErr == nil && len(receipt.Raw) > 0 {
-			var result controlResult
-			if json.Unmarshal(receipt.Raw, &result) == nil && result.Deletion == nil {
-				return applyControlResult(&result)
-			}
-		} else if wsErr != nil {
-			var remote *RemoteError
-			if errors.As(wsErr, &remote) && remote.Code >= 400 && remote.Code < 500 &&
-				remote.Code != http.StatusForbidden && remote.Code != http.StatusNotFound {
-				return nil, nil, fmt.Errorf("machine control status %d", remote.Code)
+	forceHTTP := nonce != "" && (!c.controlRegistered.Load() || c.deletionCheckPending.Swap(false))
+	if !forceHTTP {
+		if ws := c.realtimeSocket(); ws != nil && c.nodeID == 0 {
+			ackCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			receipt, wsErr := ws.Request(ackCtx, "machine.control", 0, payload)
+			cancel()
+			if wsErr == nil && len(receipt.Raw) > 0 {
+				var result controlResult
+				if json.Unmarshal(receipt.Raw, &result) == nil && result.Deletion == nil {
+					return applyControlResult(&result)
+				}
+			} else if wsErr != nil {
+				var remote *RemoteError
+				if errors.As(wsErr, &remote) && remote.Code >= 400 && remote.Code < 500 &&
+					remote.Code != http.StatusForbidden && remote.Code != http.StatusNotFound {
+					return nil, nil, fmt.Errorf("machine control status %d", remote.Code)
+				}
 			}
 		}
-		c.quarantineSocket(ws)
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

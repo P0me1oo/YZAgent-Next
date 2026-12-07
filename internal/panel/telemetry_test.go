@@ -64,36 +64,56 @@ func TestDeviceDetailLeaseExpiresAndLegacyReceiptRestoresSnapshots(t *testing.T)
 func TestTelemetryHTTPAcknowledgementControlsNextSample(t *testing.T) {
 	var watching atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/begin") {
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": StateVersion{Epoch: strings.Repeat("a", 32)}})
+		if r.URL.Path != "/api/v2/server/machine/report" {
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		var body struct {
-			StateVersion
-			TelemetryMode int `json:"telemetry_mode"`
+			Nodes []machineNodeReportItem `json:"nodes"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.TelemetryMode != 1 {
-			t.Error("没有声明按需采样能力")
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Nodes) != 1 {
+			t.Errorf("unexpected machine report body: %v %+v", err, body)
 		}
 		interval := 60
 		if watching.Load() {
 			interval = 1
 		}
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": RPCReceipt{StateVersion: body.StateVersion, Accepted: true,
-			Telemetry: &TelemetryDemand{DetailInterval: interval, LeaseSeconds: 30}}})
+		n := body.Nodes[0]
+		ep := n.Epoch
+		if ep == "" {
+			ep = strings.Repeat("a", 32)
+		}
+		_ = json.NewEncoder(w).Encode(machineReportReceipt{
+			Accepted:           true,
+			HostMetricsVersion: 1,
+			Nodes: map[string]RPCReceipt{
+				"1": {
+					StateVersion: StateVersion{Epoch: ep, Sequence: n.Sequence},
+					Accepted:     true,
+					Telemetry:    &TelemetryDemand{DetailInterval: interval, LeaseSeconds: 30},
+				},
+			},
+		})
 	}))
 	defer server.Close()
-	c := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1})
-	c.policy().realtimeEnabled.Store(true)
+	mc := NewClient(config.PanelConfig{URL: server.URL, MachineID: 1})
+	mc.policy().realtimeEnabled.Store(true)
+	c := mc.ForNode(1)
 	if err := c.PublishState(context.Background(), StatePayload{Metrics: map[string]interface{}{"scheduling_probes": []interface{}{}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mc.FlushMachineReport(context.Background(), "v6.0.0", "boot-1"); err != nil {
 		t.Fatal(err)
 	}
 	if c.TelemetryNeeds() {
 		t.Fatal("空闲确认未停止高频展示")
 	}
 	watching.Store(true)
-	c.realtime.lastFallback = time.Now().Add(-11 * time.Second)
+	mc.aggregator.lastFallback = time.Now().Add(-11 * time.Second)
 	if err := c.PublishState(context.Background(), StatePayload{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mc.FlushMachineReport(context.Background(), "v6.0.0", "boot-1"); err != nil {
 		t.Fatal(err)
 	}
 	if !c.TelemetryNeeds() {
@@ -106,12 +126,16 @@ func TestRejectedHeartbeatImmediatelyRestoresFullTelemetry(t *testing.T) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 	}))
 	defer server.Close()
-	c := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1})
-	c.policy().realtimeEnabled.Store(true)
+	mc := NewClient(config.PanelConfig{URL: server.URL, MachineID: 1})
+	mc.policy().realtimeEnabled.Store(true)
+	c := mc.ForNode(1)
 	c.realtime.version = StateVersion{Epoch: strings.Repeat("a", 32)}
 	c.acceptTelemetry(&TelemetryDemand{DetailInterval: 60, LeaseSeconds: 30}, StatePayload{Metrics: map[string]interface{}{}})
 	before := c.realtime.lastDetail.Load()
-	if err := c.PublishState(context.Background(), StatePayload{}); err == nil {
+	if err := c.PublishState(context.Background(), StatePayload{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mc.FlushMachineReport(context.Background(), "v6.0.0", "boot-1"); err == nil {
 		t.Fatal("错误确认被接受")
 	}
 	if !c.TelemetryNeeds() {
@@ -126,53 +150,67 @@ func TestTelemetryReceiptsAreIsolatedOnSharedMachineSocket(t *testing.T) {
 	ws := NewWSClient("", "", WSClientConfig{MachineID: 1}, nil, nil)
 	ws.writeCh = make(chan wsMessage, 2)
 	ws.connected.Store(true)
-	clients := []*Client{NewClient(config.PanelConfig{NodeID: 1}), NewClient(config.PanelConfig{})}
-	clients[1].machineID = 7
-	for _, c := range clients {
-		c.policy().realtimeEnabled.Store(true)
+	mc := NewClient(config.PanelConfig{MachineID: 1})
+	mc.policy().realtimeEnabled.Store(true)
+	mc.SetWebSocketProvider(func() *WSClient { return ws })
+	node1 := mc.ForNode(1)
+	node2 := mc.ForNode(2)
+	for _, c := range []*Client{node1, node2} {
 		c.realtime.version = StateVersion{Epoch: strings.Repeat("a", 32)}
-		c.SetWebSocketProvider(func() *WSClient { return ws })
+		if err := c.PublishState(t.Context(), StatePayload{Metrics: map[string]interface{}{"scheduling_probes": []interface{}{}}}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	done := make(chan error, 2)
-	for _, c := range clients {
-		go func(c *Client) {
-			done <- c.PublishState(ctx, StatePayload{Metrics: map[string]interface{}{"scheduling_probes": []interface{}{}}})
-		}(c)
+	done := make(chan error, 1)
+	go func() {
+		done <- mc.FlushMachineReport(ctx, "v6.0.0", "boot-1")
+	}()
+	var msg wsMessage
+	select {
+	case msg = <-ws.writeCh:
+	case <-ctx.Done():
+		t.Fatal("没有发送状态")
 	}
-	for range clients {
-		var msg wsMessage
-		select {
-		case msg = <-ws.writeCh:
-		case <-ctx.Done():
-			t.Fatal("没有发送状态")
-		}
-		var receipt RPCReceipt
-		if err := json.Unmarshal(msg.Data, &receipt); err != nil {
-			t.Fatal(err)
-		}
-		receipt.Accepted = true
-		receipt.Telemetry = &TelemetryDemand{DetailInterval: 60, LeaseSeconds: 30}
-		if receipt.NodeID == 0 {
-			receipt.Telemetry.DetailInterval = 1
-		}
-		body, err := json.Marshal(receipt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ws.receiveReceipt(wsMessage{Event: "state.ack", Data: body})
+	var req struct {
+		RequestID string                  `json:"request_id"`
+		Nodes     []machineNodeReportItem `json:"nodes"`
 	}
-	for range clients {
-		if err := <-done; err != nil {
-			t.Fatal(err)
+	if err := json.Unmarshal(msg.Data, &req); err != nil {
+		t.Fatal(err)
+	}
+	acks := make(map[string]RPCReceipt, len(req.Nodes))
+	for _, item := range req.Nodes {
+		detailInterval := 60
+		if item.NodeID == 2 {
+			detailInterval = 1
+		}
+		acks[jsonNumberKey(item.NodeID)] = RPCReceipt{
+			Accepted:     true,
+			StateVersion: StateVersion{Epoch: item.Epoch, Sequence: item.Sequence},
+			Telemetry:    &TelemetryDemand{DetailInterval: detailInterval, LeaseSeconds: 30},
 		}
 	}
-	if clients[0].TelemetryNeeds() {
-		t.Fatal("机器订阅错误开启了节点的详细采样")
+	body, err := json.Marshal(map[string]any{
+		"request_id":           req.RequestID,
+		"node_id":              0,
+		"accepted":             true,
+		"host_metrics_version": 1,
+		"nodes":                acks,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !clients[1].TelemetryNeeds() {
-		t.Fatal("机器订阅确认没有生效")
+	ws.receiveReceipt(wsMessage{Event: "machine.report.ack", Data: body})
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if node1.TelemetryNeeds() {
+		t.Fatal("节点 2 的高频订阅错误开启了节点 1 的详细采样")
+	}
+	if !node2.TelemetryNeeds() {
+		t.Fatal("节点 2 的详细采样确认没有生效")
 	}
 }
 

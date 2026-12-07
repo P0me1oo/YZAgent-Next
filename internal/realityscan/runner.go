@@ -28,6 +28,7 @@ type Runner struct {
 	report *Report
 	lastID string
 	cancel context.CancelFunc
+	onDone func()
 	scan   func(context.Context, []string, string, bool) ([]Result, error)
 }
 
@@ -35,6 +36,12 @@ func NewRunner() *Runner {
 	return &Runner{scan: func(ctx context.Context, targets []string, sni string, diagnostics bool) ([]Result, error) {
 		return (Scanner{Diagnostics: diagnostics}).Scan(ctx, targets, sni)
 	}}
+}
+
+func (r *Runner) SetDoneHandler(fn func()) {
+	r.mu.Lock()
+	r.onDone = fn
+	r.mu.Unlock()
 }
 
 func (r *Runner) Snapshot() *Report {
@@ -53,6 +60,7 @@ func (r *Runner) Accept(ctx context.Context, task *Task) {
 	if task == nil {
 		if r.cancel != nil {
 			r.cancel()
+			r.cancel = nil
 		}
 		r.report = nil
 		return
@@ -86,9 +94,14 @@ func (r *Runner) Accept(ctx context.Context, task *Task) {
 			report.Status, report.Error = "failed", err.Error()
 		}
 		r.mu.Lock()
-		defer r.mu.Unlock()
+		var notify func()
 		if r.report != nil && r.report.ID == task.ID {
 			r.report = report
+			notify = r.onDone
+		}
+		r.mu.Unlock()
+		if notify != nil {
+			notify()
 		}
 	}()
 }

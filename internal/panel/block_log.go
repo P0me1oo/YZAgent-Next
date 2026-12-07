@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/accesslog"
 )
@@ -18,6 +19,28 @@ func (c *Client) ReportBlockLog(ctx context.Context, batch *accesslog.Batch) err
 		return errors.New("面板未启用路由拦截记录")
 	}
 	payload := map[string]interface{}{"batch_id": batch.ID, "records": batch.Records}
+	if ws := c.realtimeSocket(); ws != nil {
+		ackCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		receipt, wsErr := ws.Request(ackCtx, "report.block_log", c.nodeID, payload)
+		cancel()
+		if wsErr == nil && len(receipt.Raw) > 0 {
+			var ack struct {
+				Accepted bool   `json:"accepted"`
+				BatchID  string `json:"batch_id"`
+			}
+			if json.Unmarshal(receipt.Raw, &ack) == nil && ack.Accepted && ack.BatchID == batch.ID {
+				return nil
+			}
+			return errors.New("路由拦截记录确认批次不一致")
+		}
+		var remote *RemoteError
+		if errors.As(wsErr, &remote) {
+			return fmt.Errorf("路由拦截记录上报失败：HTTP %d", remote.Code)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err

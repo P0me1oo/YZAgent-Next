@@ -40,7 +40,6 @@ func (c *Client) ExchangeForwarding(ctx context.Context, status []portforward.St
 				}
 			}
 		}
-		c.quarantineSocket(ws)
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

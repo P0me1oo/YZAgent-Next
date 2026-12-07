@@ -2,8 +2,6 @@ package panel
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,18 +59,14 @@ func (s StatePayload) mapValue() map[string]interface{} {
 }
 
 type realtimeClient struct {
-	telemetry    atomic.Pointer[telemetryLease]
-	lastDetail   atomic.Int64
-	stateMu      sync.Mutex
-	run          string
-	version      StateVersion
-	lastFallback time.Time
+	telemetry  atomic.Pointer[telemetryLease]
+	lastDetail atomic.Int64
+	stateMu    sync.Mutex
+	run        string
+	version    StateVersion
 
-	pushMu           sync.Mutex
-	push             func() *WSClient
-	failedSocket     *WSClient
-	failedGeneration uint64
-	retryAfter       time.Time
+	pushMu sync.Mutex
+	push   func() *WSClient
 }
 
 func (c *Client) RealtimeEnabled() bool { return c.policy().realtimeEnabled.Load() }
@@ -111,26 +105,10 @@ func (c *Client) realtimeSocket() *WSClient {
 	if ws == nil || !ws.IsConnected() {
 		return nil
 	}
-	c.realtime.pushMu.Lock()
-	defer c.realtime.pushMu.Unlock()
-	if c.realtime.failedSocket == ws && c.realtime.failedGeneration == ws.Generation() && time.Now().Before(c.realtime.retryAfter) {
-		return nil
-	}
 	return ws
 }
 
-func (c *Client) quarantineSocket(ws *WSClient) {
-	c.realtime.pushMu.Lock()
-	c.realtime.failedSocket = ws
-	c.realtime.failedGeneration = ws.Generation()
-	c.realtime.retryAfter = time.Now().Add(realtimeFallbackInterval)
-	c.realtime.pushMu.Unlock()
-}
-
 func (c *Client) runtimePath(action string) string {
-	if c.machineID > 0 && c.nodeID == 0 {
-		return "/api/v2/server/machine/realtime/" + action
-	}
 	return "/api/v2/server/realtime/" + action
 }
 
@@ -138,98 +116,21 @@ func (c *Client) runtimePath(action string) string {
 // quiet interval. A new socket or generation can send immediately. Never wait
 // for an in-flight request on the proxy's tracking or configuration loop.
 func (c *Client) StateDue() bool {
-	if !c.realtime.stateMu.TryLock() {
-		return false
+	if c.aggregator == nil {
+		return c.realtimeSocket() != nil
 	}
-	defer c.realtime.stateMu.Unlock()
-	return time.Since(c.realtime.lastFallback) >= realtimeFallbackInterval || c.realtimeSocket() != nil
+	return c.aggregator.stateDue(c)
 }
 
-// PublishState 由独立状态发送任务调用。HTTP 兜底期间合并采样，只发送最新状态。
-func (c *Client) PublishState(ctx context.Context, state StatePayload) error {
+// PublishState 将节点状态暂存进机器级聚合上报器，由机器编排循环统一合并上报。
+func (c *Client) PublishState(_ context.Context, state StatePayload) error {
 	if !c.RealtimeEnabled() {
 		return nil
 	}
-	c.realtime.stateMu.Lock()
-	defer c.realtime.stateMu.Unlock()
-	ws := c.realtimeSocket()
-	if ws == nil && time.Since(c.realtime.lastFallback) < realtimeFallbackInterval {
-		return nil
+	if c.aggregator == nil {
+		c.aggregator = newMachineReportAggregator(nil)
 	}
-	confirmed := false
-	defer func() {
-		if !confirmed {
-			// 面板回滚或拒绝空心跳时立即恢复完整采样，不等旧租约自然过期。
-			c.realtime.telemetry.Store(nil)
-		}
-	}()
-	if c.realtime.version.Epoch == "" {
-		if c.realtime.run == "" {
-			var value [16]byte
-			if _, err := rand.Read(value[:]); err != nil {
-				return err
-			}
-			c.realtime.run = hex.EncodeToString(value[:])
-		}
-		var response struct {
-			Data StateVersion `json:"data"`
-		}
-		if err := c.realtimeHTTP(ctx, http.MethodPost, c.runtimePath("begin"), map[string]interface{}{"run": c.realtime.run}, &response); err != nil {
-			return err
-		}
-		if response.Data.Epoch == "" {
-			return fmt.Errorf("panel returned an empty runtime session")
-		}
-		c.realtime.version = response.Data
-	}
-	c.realtime.version.Sequence++
-	version := c.realtime.version
-	payload := map[string]interface{}{"epoch": version.Epoch, "sequence": version.Sequence, "state": state.mapValue(), "telemetry_mode": 1}
-	if ws != nil {
-		event := "runtime.state"
-		if c.nodeID == 0 {
-			event = "machine.state"
-		}
-		ackCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		receipt, err := ws.Request(ackCtx, event, c.nodeID, payload)
-		cancel()
-		if err == nil && receipt.Epoch == version.Epoch && receipt.Sequence >= version.Sequence {
-			c.acceptTelemetry(receipt.Telemetry, state)
-			confirmed = true
-			c.realtime.lastFallback = time.Time{}
-			return nil
-		}
-		var remote *RemoteError
-		if errors.As(err, &remote) {
-			if remote.Code == http.StatusConflict {
-				c.realtime.version = StateVersion{}
-				c.realtime.lastFallback = time.Time{}
-			}
-			return err
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		c.quarantineSocket(ws)
-	}
-	c.realtime.lastFallback = time.Now()
-	var response struct {
-		Data RPCReceipt `json:"data"`
-	}
-	if err := c.realtimeHTTP(ctx, http.MethodPost, c.runtimePath("state"), payload, &response); err != nil {
-		var remote *RemoteError
-		if errors.As(err, &remote) && remote.Code == http.StatusConflict {
-			c.realtime.version = StateVersion{}
-			c.realtime.lastFallback = time.Time{}
-		}
-		return err
-	}
-	if response.Data.Epoch != version.Epoch || response.Data.Sequence < version.Sequence {
-		return fmt.Errorf("panel did not confirm the state version")
-	}
-	c.acceptTelemetry(response.Data.Telemetry, state)
-	confirmed = true
-	return nil
+	return c.aggregator.stageNodeState(c, state)
 }
 
 func (c *Client) reportRealtime(ctx context.Context, original map[string]interface{}) error {
@@ -258,7 +159,6 @@ func (c *Client) reportRealtime(ctx context.Context, original map[string]interfa
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		c.quarantineSocket(ws)
 	}
 	var response struct {
 		Receipt RPCReceipt `json:"receipt"`

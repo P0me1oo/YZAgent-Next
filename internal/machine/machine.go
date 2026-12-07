@@ -18,6 +18,7 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
 	"github.com/P0me1oo/YZ-Agent/internal/panel"
+	"github.com/P0me1oo/YZ-Agent/internal/portforward"
 	"github.com/P0me1oo/YZ-Agent/internal/realityscan"
 	"github.com/P0me1oo/YZ-Agent/internal/service"
 )
@@ -25,6 +26,7 @@ import (
 // nodeHandle tracks a running node service.
 type nodeHandle struct {
 	proxyWarning     func() string
+	triggerTelemetry func()
 	cancel           context.CancelFunc
 	protect          context.CancelFunc
 	done             chan struct{}
@@ -38,6 +40,12 @@ type nodeHandle struct {
 //   - starts / stops Service instances as nodes are added / removed
 //   - maintains a shared WS connection that demuxes events by node_id
 //   - coordinates machine-level handshake, control, forwarding, and traffic
+type nodesPushJob struct {
+	payload *panel.MachineNodesResponse
+	ws      *panel.WSClient
+	gen     uint64
+}
+
 type Orchestrator struct {
 	failures     nlog.Failures
 	agentVersion string
@@ -53,9 +61,14 @@ type Orchestrator struct {
 	trafficEnabled     atomic.Bool
 	trafficDecisionMu  sync.Mutex
 	controlWake        chan struct{}
+	controlPushCh      chan *panel.ControlPushPayload
+	reportWake         chan struct{}
+	reportIntervalCh   chan time.Duration
 	forwardingWake     chan struct{}
 	forwardingSyncWake chan struct{}
+	forwardingPushCh   chan portforward.Policy
 	trafficSyncWake    chan struct{}
+	trafficPushCh      chan *machinetraffic.Policy
 	trafficGeneration  atomic.Uint64
 
 	// Per-node mailbox keyed by node_id. Shared WS events are aggregated here
@@ -71,8 +84,12 @@ type Orchestrator struct {
 	wsURL                 string
 	wsDiscovering         atomic.Bool
 	stateActive           atomic.Bool
+	reportPending         atomic.Bool
+	rediscoverMu          sync.Mutex
 	rediscoverActive      atomic.Bool
 	rediscoverPending     atomic.Bool
+	pendingNodesPush      atomic.Pointer[nodesPushJob]
+	nodesPushRunning      atomic.Bool
 	discoverySocket       atomic.Pointer[panel.WSClient]
 	discoveryVersion      atomic.Uint64
 	lastDiscovery         atomic.Int64
@@ -104,8 +121,13 @@ func New(cfg *config.Config) *Orchestrator {
 		cfg:                cfg,
 		forwardingWake:     make(chan struct{}, 1),
 		forwardingSyncWake: make(chan struct{}, 1),
+		forwardingPushCh:   make(chan portforward.Policy, 1),
 		trafficSyncWake:    make(chan struct{}, 1),
+		trafficPushCh:      make(chan *machinetraffic.Policy, 1),
 		controlWake:        make(chan struct{}, 1),
+		controlPushCh:      make(chan *panel.ControlPushPayload, 1),
+		reportWake:         make(chan struct{}, 1),
+		reportIntervalCh:   make(chan time.Duration, 1),
 		client:             panel.NewClient(panelCfg),
 		nodes:              make(map[int]*nodeHandle),
 		mailboxes:          make(map[int]*controlplane.NodeMailbox),
@@ -113,6 +135,17 @@ func New(cfg *config.Config) *Orchestrator {
 		nodeStatuses:       make(map[int]service.RuntimeStatus),
 	}
 	o.client.SetWebSocketProvider(o.currentWebSocket)
+	o.client.EnableMachineReport(o.wakeMachineReport)
+	o.client.SetReportIntervalHandler(func(d time.Duration) {
+		select {
+		case <-o.reportIntervalCh:
+		default:
+		}
+		select {
+		case o.reportIntervalCh <- d:
+		default:
+		}
+	})
 	return o
 }
 
@@ -183,55 +216,146 @@ func (o *Orchestrator) addressLoop(ctx context.Context) {
 func (o *Orchestrator) controlLoop(ctx context.Context) {
 	key := agentcli.RemoteKey(o.cfg.Panel.URL, o.cfg.Machine.MachineID)
 	scanner := realityscan.NewRunner()
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	for {
+	scanner.SetDoneHandler(func() {
 		select {
-		case <-ctx.Done():
-			return
+		case o.controlWake <- struct{}{}:
 		default:
 		}
+	})
+	timer := time.NewTimer(time.Hour)
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	defer timer.Stop()
+	registered := false
+	var reportedOpKey string
+	var reportedScanKey string
+	opReportKey := func(op *panel.MachineOperation) string {
+		if op == nil {
+			return ""
+		}
+		return op.ID + ":" + op.Status + ":" + op.Error + ":" + op.Result
+	}
+	scanReportKey := func(rep *realityscan.Report) string {
+		if rep == nil {
+			return ""
+		}
+		return rep.ID + ":" + rep.Status + ":" + rep.Error
+	}
+	drainTimer := func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}
+	scheduleNext := func(active bool) {
+		drainTimer()
+		if active {
+			timer.Reset(2 * time.Second)
+			return
+		}
+		if !registered {
+			timer.Reset(5 * time.Second)
+			return
+		}
+		if ws := o.currentWebSocket(); ws != nil && ws.IsConnected() {
+			return
+		}
+		timer.Reset(5 * time.Second)
+	}
+	hasPendingWork := func(op *panel.MachineOperation, scan *realityscan.Report) (running bool, unreported bool) {
+		if op != nil {
+			if op.Status == "running" {
+				running = true
+			} else if opReportKey(op) != reportedOpKey {
+				unreported = true
+			}
+		}
+		if scan != nil {
+			if scan.Status == "running" {
+				running = true
+			} else if scanReportKey(scan) != reportedScanKey {
+				unreported = true
+			}
+		}
+		return running, unreported
+	}
+	doExchange := func() bool {
 		opReport := agentcli.RemoteResult(key)
 		scanReport := scanner.Snapshot()
 		command, scan, err := o.client.ExchangeMachineControlCapabilities(ctx, o.agentVersion, o.bootID, agentcli.RemoteCapabilities(), opReport, scanReport)
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		default:
 		}
 		o.failures.Report(o.logger(), "machine control exchange failed", err)
-		if err == nil && command != nil {
-			o.failures.Report(o.logger(), "machine operation could not start", agentcli.StartRemote(key, *command))
-		}
 		if err == nil {
-			scanner.Accept(ctx, scan)
-		}
-		next := 5 * time.Second
-		if err == nil {
-			activeOp := command != nil || (opReport != nil && opReport.Status == "running")
-			activeScan := scan != nil || (scanReport != nil && scanReport.Status == "running")
-			if activeOp || activeScan {
-				next = 2 * time.Second
-			} else if ws := o.currentWebSocket(); ws != nil && ws.IsConnected() {
-				if o.client.HostMetricsEnabled() {
-					// Keep 10s host metrics fresh within the 30s delta window and 35s monitor lease over WS.
-					next = 15 * time.Second
-				} else {
-					next = 60 * time.Second
-				}
+			registered = true
+			reportedOpKey = opReportKey(opReport)
+			reportedScanKey = scanReportKey(scanReport)
+			if command != nil {
+				o.failures.Report(o.logger(), "machine operation could not start", agentcli.StartRemote(key, *command))
 			}
+			scanner.Accept(ctx, scan)
+		} else {
+			drainTimer()
+			timer.Reset(5 * time.Second)
+			return true
 		}
-		timer.Reset(next)
+		afterOp := agentcli.RemoteResult(key)
+		afterScan := scanner.Snapshot()
+		running, unreported := hasPendingWork(afterOp, afterScan)
+		if unreported {
+			drainTimer()
+			timer.Reset(0)
+			return true
+		}
+		scheduleNext(command != nil || scan != nil || running)
+		return true
+	}
+	if !doExchange() {
+		return
+	}
+	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
-		case <-o.controlWake:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
+		case push := <-o.controlPushCh:
+			if push == nil {
+				continue
+			}
+			o.client.ApplyControlPush(push)
+			if push.Command != nil {
+				o.failures.Report(o.logger(), "machine operation could not start", agentcli.StartRemote(key, *push.Command))
+			}
+			prevScan := scanner.Snapshot()
+			hasUnreportedFinishedScan := prevScan != nil && prevScan.Status != "running" && scanReportKey(prevScan) != reportedScanKey
+			if push.RealityScan != nil || !hasUnreportedFinishedScan {
+				scanner.Accept(ctx, push.RealityScan)
+			}
+			opReport := agentcli.RemoteResult(key)
+			scanReport := scanner.Snapshot()
+			running, unreported := hasPendingWork(opReport, scanReport)
+			if unreported {
+				if !doExchange() {
+					return
 				}
+				continue
+			}
+			scheduleNext(push.Command != nil || push.RealityScan != nil || running)
+		case <-o.controlWake:
+			if !doExchange() {
+				return
+			}
+		case <-timer.C:
+			if !doExchange() {
+				return
 			}
 		}
 	}
@@ -406,9 +530,14 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 	// 统一在机器级执行 /handshake 并尽早启动共享 WS，随后并行启动节点服务。
 	o.tryStartWS(ctx)
 	o.startNodes(ctx, nodesResp.Nodes)
+	o.publishRuntimeState(ctx)
 
+	currentReportInterval := o.client.ReportInterval()
+	if currentReportInterval <= 0 {
+		currentReportInterval = machineReportInterval
+	}
 	discoveryTicker := time.NewTicker(min(o.pullInterval, 10*time.Second))
-	stateTicker := time.NewTicker(time.Second)
+	stateTicker := time.NewTicker(currentReportInterval)
 	wsAttempt := 0
 	wsTimer := time.NewTimer(wsHandshakeDelay(wsAttempt))
 	defer discoveryTicker.Stop()
@@ -424,11 +553,24 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 		case <-discoveryTicker.C:
 			ws := o.currentWebSocket()
 			synchronized := ws != nil && ws.IsConnected() && o.discoverySocket.Load() == ws && o.discoveryVersion.Load() == ws.Generation()
-			if !synchronized || time.Since(time.UnixMilli(o.lastDiscovery.Load())) >= 5*time.Minute {
+			if !synchronized {
 				o.runJob(func() { o.rediscover(ctx) })
 			}
 
+		case nextInterval := <-o.reportIntervalCh:
+			if nextInterval >= time.Second && nextInterval != currentReportInterval {
+				faster := nextInterval < currentReportInterval
+				currentReportInterval = nextInterval
+				stateTicker.Reset(currentReportInterval)
+				if faster {
+					o.publishRuntimeState(ctx)
+				}
+			}
+
 		case <-stateTicker.C:
+			o.publishRuntimeState(ctx)
+
+		case <-o.reportWake:
 			o.publishRuntimeState(ctx)
 
 		case <-wsTimer.C:
@@ -521,6 +663,7 @@ func (o *Orchestrator) startNode(ctx context.Context, mn panel.MachineNode) {
 	svc := service.NewWithControlPlane(nodeCfg, cp)
 	o.mu.Lock()
 	o.nodes[mn.ID].proxyWarning = svc.ProxyMeterWarning
+	o.nodes[mn.ID].triggerTelemetry = svc.TriggerTelemetrySample
 	o.mu.Unlock()
 	svc.SetFirewallController(o.firewall)
 	var kernelChanged atomic.Bool
@@ -646,6 +789,8 @@ func (o *Orchestrator) rediscover(ctx context.Context) {
 }
 
 func (o *Orchestrator) rediscoverOnce(ctx context.Context) {
+	o.rediscoverMu.Lock()
+	defer o.rediscoverMu.Unlock()
 	ws := o.currentWebSocket()
 	var generation uint64
 	if ws != nil {
@@ -656,6 +801,17 @@ func (o *Orchestrator) rediscoverOnce(ctx context.Context) {
 		o.logger().Warn("machine node discovery failed", "error", err)
 		return
 	}
+	if ctx.Err() != nil || o.rediscoverPending.Load() {
+		return
+	}
+	o.applyMachineNodes(ctx, nodesResp, ws, generation)
+}
+
+func (o *Orchestrator) applyMachineNodes(ctx context.Context, nodesResp *panel.MachineNodesResponse, ws *panel.WSClient, generation uint64) {
+	if nodesResp == nil || ctx.Err() != nil {
+		return
+	}
+	o.client.ApplyNodesPayload(nodesResp)
 	if nodesResp.Traffic != nil && !o.trafficEnabled.Load() {
 		if err := o.activateTraffic(ctx, nodesResp.Traffic, false); err != nil {
 			o.logger().Error("machine traffic activation failed", "error", err)
@@ -664,9 +820,7 @@ func (o *Orchestrator) rediscoverOnce(ctx context.Context) {
 	if nodesResp.TrafficBlocked {
 		o.setTrafficBlocked(true)
 	}
-	if ctx.Err() != nil || o.rediscoverPending.Load() {
-		return
-	}
+	o.applyIntervals(nodesResp.BaseConfig)
 
 	wanted := make(map[int]panel.MachineNode, len(nodesResp.Nodes))
 	for _, n := range nodesResp.Nodes {
@@ -768,41 +922,98 @@ func (o *Orchestrator) currentWebSocket() *panel.WSClient {
 	return o.ws
 }
 
-// onWSEvent routes a WS event to the correct node's mailbox.
-// sync.nodes is a machine-level event that triggers immediate rediscovery.
+// onWSEvent routes a WS event to the correct node's mailbox or applies direct machine-level payloads.
 func (o *Orchestrator) onWSEvent(event panel.WSEvent) {
-	if event.Type == panel.WSEventMachineDeleted || event.Type == panel.WSEventSyncControl {
+	switch event.Type {
+	case panel.WSEventMachineDeleted:
+		o.client.RequestBindingDeletionCheck()
 		select {
 		case o.controlWake <- struct{}{}:
 		default:
 		}
 		return
-	}
-	if event.Type == panel.WSEventSyncForwarding {
-		if o.forwardingSyncWake != nil {
+	case panel.WSEventSyncControl:
+		if event.ControlPayload != nil && o.controlPushCh != nil {
 			select {
-			case o.forwardingSyncWake <- struct{}{}:
+			case <-o.controlPushCh:
+			default:
+			}
+			select {
+			case o.controlPushCh <- event.ControlPayload:
 			default:
 			}
 		}
 		return
-	}
-	if event.Type == panel.WSEventSyncTraffic {
-		if o.trafficSyncWake != nil {
+	case panel.WSEventSyncForwarding:
+		if event.ForwardingPolicy != nil && o.forwardingPushCh != nil {
 			select {
-			case o.trafficSyncWake <- struct{}{}:
+			case <-o.forwardingPushCh:
+			default:
+			}
+			select {
+			case o.forwardingPushCh <- *event.ForwardingPolicy:
 			default:
 			}
 		}
 		return
-	}
-	if event.Type == panel.WSEventSyncNodes {
-		select {
-		case o.controlWake <- struct{}{}:
-		default:
+	case panel.WSEventSyncTraffic:
+		if event.TrafficPolicy != nil && o.trafficPushCh != nil {
+			select {
+			case <-o.trafficPushCh:
+			default:
+			}
+			select {
+			case o.trafficPushCh <- event.TrafficPolicy:
+			default:
+			}
 		}
-		o.logger().Info("machine received sync.nodes, triggering immediate rediscovery")
-		o.runJob(func() { o.rediscover(o.runCtx) })
+		return
+	case panel.WSEventSyncTelemetry:
+		if event.ReportIntervalSeconds > 0 {
+			o.client.ApplyReportIntervalSeconds(event.ReportIntervalSeconds)
+		}
+		wakeNodes := o.client.ApplyTelemetryPush(event.TelemetryNodes)
+		if len(wakeNodes) > 0 {
+			o.mu.Lock()
+			triggers := make([]func(), 0, len(wakeNodes))
+			for _, id := range wakeNodes {
+				if h, ok := o.nodes[id]; ok && h.triggerTelemetry != nil {
+					triggers = append(triggers, h.triggerTelemetry)
+				}
+			}
+			o.mu.Unlock()
+			for _, trigger := range triggers {
+				trigger()
+			}
+		}
+		return
+	case panel.WSEventSyncNodes:
+		if event.NodesPayload != nil && o.runCtx != nil {
+			ws := o.currentWebSocket()
+			var gen uint64
+			if ws != nil {
+				gen = ws.Generation()
+			}
+			o.logger().Info("machine received sync.nodes direct payload, applying node list")
+			o.pendingNodesPush.Store(&nodesPushJob{payload: event.NodesPayload, ws: ws, gen: gen})
+			if o.nodesPushRunning.CompareAndSwap(false, true) {
+				o.runJob(func() {
+					for {
+						job := o.pendingNodesPush.Swap(nil)
+						if job == nil {
+							o.nodesPushRunning.Store(false)
+							if o.pendingNodesPush.Load() == nil || !o.nodesPushRunning.CompareAndSwap(false, true) {
+								return
+							}
+							continue
+						}
+						o.rediscoverMu.Lock()
+						o.applyMachineNodes(o.runCtx, job.payload, job.ws, job.gen)
+						o.rediscoverMu.Unlock()
+					}
+				})
+			}
+		}
 		return
 	}
 
@@ -848,9 +1059,18 @@ func (o *Orchestrator) onWSStatus(status panel.WSStatusChange) {
 				}
 			}
 		}
+		o.wakeMachineReport()
 	} else {
 		o.initialDiscoveryFresh.Store(false)
 		o.discoverySocket.Store(nil)
+		for _, ch := range []chan struct{}{o.controlWake, o.forwardingSyncWake, o.trafficSyncWake} {
+			if ch != nil {
+				select {
+				case ch <- struct{}{}:
+				default:
+				}
+			}
+		}
 		if o.runCtx != nil {
 			o.runJob(func() { o.rediscover(o.runCtx) })
 		}
@@ -873,6 +1093,9 @@ func (o *Orchestrator) registerNode(nodeID int, st chan<- controlplane.StatusCha
 }
 
 func (o *Orchestrator) unregisterNode(nodeID int) {
+	if o.client != nil {
+		o.client.RemoveMachineReportNode(nodeID)
+	}
 	o.eventsMu.Lock()
 	delete(o.mailboxes, nodeID)
 	delete(o.statuses, nodeID)

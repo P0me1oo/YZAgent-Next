@@ -104,10 +104,10 @@ func (w *WSClient) receiveReceipt(msg wsMessage) {
 	if !ok || waiter.nodeID != receipt.NodeID {
 		return
 	}
-	valid := (waiter.event == "report.traffic" && (msg.Event == "traffic.ack" || msg.Event == "traffic.error")) ||
-		((waiter.event == "runtime.state" || waiter.event == "machine.state") && (msg.Event == "state.ack" || msg.Event == "state.error"))
+	valid := waiter.event == "report.traffic" && (msg.Event == "traffic.ack" || msg.Event == "traffic.error")
 	if waiter.event == "device.begin" || waiter.event == "device.admit" || waiter.event == "device.sync" ||
-		waiter.event == "machine.traffic" || waiter.event == "machine.control" || waiter.event == "machine.forwarding" {
+		waiter.event == "machine.report" || waiter.event == "machine.traffic" || waiter.event == "machine.control" || waiter.event == "machine.forwarding" ||
+		waiter.event == "health.report" || waiter.event == "report.agent_log" || waiter.event == "report.block_log" {
 		valid = msg.Event == waiter.event+".ack" || msg.Event == waiter.event+".error"
 	}
 	if !valid {

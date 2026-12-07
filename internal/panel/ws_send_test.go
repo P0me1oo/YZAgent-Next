@@ -12,11 +12,11 @@ func TestWSQueueBoundsBytesAndPreservesControlAndHeartbeat(t *testing.T) {
 	ws.writeCh = make(chan wsMessage, 64)
 	ws.controlCh = make(chan wsMessage, 16)
 	ws.connected.Store(true)
-	large := wsMessage{Event: "runtime.state", Data: json.RawMessage(`"` + strings.Repeat("a", wsQueueBytes-200) + `"`)}
+	large := wsMessage{Event: "machine.report", Data: json.RawMessage(`"` + strings.Repeat("a", wsQueueBytes-200) + `"`)}
 	if !ws.enqueue(large) {
 		t.Fatal("容量内消息被拒绝")
 	}
-	if ws.enqueue(wsMessage{Event: "runtime.state", Data: json.RawMessage(`"` + strings.Repeat("b", 4096) + `"`)}) {
+	if ws.enqueue(wsMessage{Event: "machine.report", Data: json.RawMessage(`"` + strings.Repeat("b", 4096) + `"`)}) {
 		t.Fatal("字节容量已满却仍接受普通消息")
 	}
 	if !ws.enqueue(wsMessage{Event: "device.begin", Data: json.RawMessage(`{}`)}) {
@@ -63,7 +63,7 @@ func TestWSRequestOverloadReturnsFailureWithoutLeakingWaiters(t *testing.T) {
 	ws := NewWSClient("", "", WSClientConfig{MachineID: 1}, nil, nil)
 	ws.writeCh = make(chan wsMessage, 1)
 	ws.connected.Store(true)
-	if !ws.enqueue(wsMessage{Event: "runtime.state"}) {
+	if !ws.enqueue(wsMessage{Event: "machine.report"}) {
 		t.Fatal("初始化队列失败")
 	}
 	if _, err := ws.Request(t.Context(), "report.traffic", 1, map[string]interface{}{}); err == nil || len(ws.pending) != 0 {

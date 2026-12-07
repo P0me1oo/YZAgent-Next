@@ -12,7 +12,28 @@ func (s *Service) realtimeEnabled() bool {
 	return s.cp != nil && s.cp.RealtimeEnabled()
 }
 
-// publishRuntimeState 不阻塞主循环。慢通道期间不堆积采样，下一次发送直接取最新快照。
+func (s *Service) shouldPublishRuntimeTick() bool {
+	if s.cp == nil || !s.cp.RealtimeEnabled() || !s.cp.StateDue() {
+		return false
+	}
+	if s.telemetry.usageBatch != nil {
+		return true
+	}
+	var digest panel.OperationsDigest
+	if snap := s.telemetry.operations.snapshot.Load(); snap != nil {
+		digest = snap.OperationsDigest()
+	}
+	if !s.telemetry.hasPublishedOps || digest != s.telemetry.lastOpsDigest {
+		return true
+	}
+	interval := s.cp.ReportInterval()
+	if interval <= time.Second {
+		return true
+	}
+	return s.telemetry.lastPublishAt.IsZero() || time.Since(s.telemetry.lastPublishAt) >= interval-150*time.Millisecond
+}
+
+// publishRuntimeState 直接将最新节点状态写入机器级聚合器，避免每秒创建独立协程。
 func (s *Service) publishRuntimeState(ctx context.Context) {
 	if s.cp == nil || !s.cp.RealtimeEnabled() || !s.cp.StateDue() {
 		return
@@ -20,6 +41,7 @@ func (s *Service) publishRuntimeState(ctx context.Context) {
 	if !s.telemetry.stateActive.CompareAndSwap(false, true) {
 		return
 	}
+	defer s.telemetry.stateActive.Store(false)
 	details := s.cp.TelemetryNeeds()
 	var state panel.StatePayload
 	if s.telemetry.usageMode {
@@ -36,6 +58,8 @@ func (s *Service) publishRuntimeState(ctx context.Context) {
 		state.RelayUserAlive = s.report.tracker.RelayUserAlive()
 	}
 	if value := s.telemetry.operations.snapshot.Load(); value != nil {
+		s.telemetry.lastOpsDigest = value.OperationsDigest()
+		s.telemetry.hasPublishedOps = true
 		if s.telemetry.usageMode && len(value.AutoSpeed) > 0 {
 			operation := *value
 			operation.AutoSpeed = nil
@@ -43,17 +67,15 @@ func (s *Service) publishRuntimeState(ctx context.Context) {
 		} else {
 			state.Operations = value
 		}
+	} else {
+		s.telemetry.lastOpsDigest = panel.OperationsDigest{}
+		s.telemetry.hasPublishedOps = true
 	}
 	if details {
 		state.Metrics = s.buildMetrics()
 	}
-	cp := s.cp
-	go func() {
-		defer s.telemetry.stateActive.Store(false)
-		reportCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		defer cancel()
-		if err := cp.PublishState(reportCtx, state); err != nil && ctx.Err() == nil {
-			nlog.Core().Warn("runtime state report failed", "error", err)
-		}
-	}()
+	s.telemetry.lastPublishAt = time.Now()
+	if err := s.cp.PublishState(ctx, state); err != nil && ctx.Err() == nil {
+		nlog.Core().Warn("runtime state report failed", "error", err)
+	}
 }

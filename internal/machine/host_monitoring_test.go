@@ -12,8 +12,8 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/panel"
 )
 
-func TestEmptyMachinePublishesEmptyRealtimeHeartbeat(t *testing.T) {
-	states := make(chan map[string]interface{}, 1)
+func TestEmptyMachinePublishesCoalescedMachineReport(t *testing.T) {
+	reports := make(chan map[string]interface{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v2/server/handshake":
@@ -21,14 +21,13 @@ func TestEmptyMachinePublishesEmptyRealtimeHeartbeat(t *testing.T) {
 				"traffic_accounting": "scoped-v2",
 				"realtime":           map[string]interface{}{"version": 1, "traffic_ack": true},
 			})
-		case "/api/v2/server/machine/realtime/begin":
-			_, _ = w.Write([]byte(`{"data":{"epoch":"machine-test"}}`))
-		case "/api/v2/server/machine/realtime/state":
+		case "/api/v2/server/machine/report":
 			var body map[string]interface{}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			states <- body["state"].(map[string]interface{})
+			reports <- body
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"data": map[string]interface{}{"epoch": body["epoch"], "sequence": body["sequence"]},
+				"accepted":             true,
+				"host_metrics_version": 1,
 			})
 		default:
 			t.Errorf("意外请求 %s", r.URL.Path)
@@ -39,21 +38,27 @@ func TestEmptyMachinePublishesEmptyRealtimeHeartbeat(t *testing.T) {
 	if _, err := c.HandshakeContext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	o := &Orchestrator{client: c}
+	o := &Orchestrator{client: c, agentVersion: "v2.60.0", bootID: "boot-7"}
 	o.publishRuntimeState(context.Background())
 	select {
-	case state := <-states:
-		if len(state) != 0 {
-			t.Fatalf("机器心跳载荷应为空对象，实际: %v", state)
+	case report := <-reports:
+		if report["boot_id"] != "boot-7" || report["version"] != "v2.60.0" {
+			t.Fatalf("整机上报缺少运行标识: %v", report)
+		}
+		if report["host_metrics"] == nil {
+			t.Fatalf("整机上报缺少主机负载采样: %v", report)
+		}
+		if _, hasNodes := report["nodes"]; hasNodes {
+			t.Fatalf("空机器不应包含节点数组: %v", report)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("空机器没有心跳")
+		t.Fatal("空机器没有发送整机上报")
 	}
 	deadline := time.Now().Add(time.Second)
 	for o.stateActive.Load() && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	if o.stateActive.Load() {
-		t.Fatal("心跳没有完成")
+		t.Fatal("整机上报没有完成")
 	}
 }

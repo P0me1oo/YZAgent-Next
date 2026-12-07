@@ -3,20 +3,41 @@ package machine
 import (
 	"context"
 	"time"
-
-	"github.com/P0me1oo/YZ-Agent/internal/panel"
 )
 
+const machineReportInterval = 3 * time.Second
+
+func (o *Orchestrator) wakeMachineReport() {
+	if o.stateActive.Load() {
+		o.reportPending.Store(true)
+	}
+	if o.reportWake != nil {
+		select {
+		case o.reportWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (o *Orchestrator) publishRuntimeState(ctx context.Context) {
-	if !o.client.RealtimeEnabled() || !o.client.StateDue() || !o.stateActive.CompareAndSwap(false, true) {
+	if o.client == nil || !o.client.MachineReportDue() || !o.stateActive.CompareAndSwap(false, true) {
 		return
 	}
+	o.reportPending.Store(false)
 	o.runJob(func() {
-		defer o.stateActive.Store(false)
+		defer func() {
+			o.stateActive.Store(false)
+			if o.reportPending.Swap(false) && o.reportWake != nil {
+				select {
+				case o.reportWake <- struct{}{}:
+				default:
+				}
+			}
+		}()
 		reportCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
-		if err := o.client.PublishState(reportCtx, panel.StatePayload{}); err != nil && ctx.Err() == nil {
-			o.logger().Warn("machine realtime state report failed", "error", err)
+		if err := o.client.FlushMachineReport(reportCtx, o.agentVersion, o.bootID); err != nil && ctx.Err() == nil {
+			o.logger().Warn("machine realtime report failed", "error", err)
 		}
 	})
 }

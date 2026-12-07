@@ -184,3 +184,51 @@ func TestTrafficProtectionRevokesForwardingDuringExchange(t *testing.T) {
 	o.setTrafficBlocked(false)
 	wait(1)
 }
+
+func TestForwardingColdStartImmediatelyReportsAppliedStatus(t *testing.T) {
+	m, p, _, _ := forwardingFixture(t)
+	// Start from a clean cold-start directory with no pre-running rules.
+	_ = m.Apply(t.Context(), portforward.Policy{Version: 1})
+
+	var calls atomic.Int32
+	reportedRunning := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Status []portforward.Status `json:"forwarding_status"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		step := calls.Add(1)
+		if step >= 2 && len(body.Status) == 1 && body.Status[0].ID == 1 && body.Status[0].State == "running" {
+			select {
+			case reportedRunning <- struct{}{}:
+			default:
+			}
+		}
+		_ = json.NewEncoder(w).Encode(p)
+	}))
+	defer server.Close()
+
+	o := &Orchestrator{
+		client:         panel.NewClient(config.PanelConfig{URL: server.URL, MachineID: 1, Token: "test"}),
+		forwardingWake: make(chan struct{}, 1),
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		o.forwardingLoop(ctx, m, nil)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	select {
+	case <-reportedRunning:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("cold-start forwarding loop did not immediately report applied rule status (calls=%d)", calls.Load())
+	}
+}

@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"context"
+	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/accesslog"
 	"github.com/P0me1oo/YZ-Agent/internal/healthcheck"
@@ -13,14 +14,17 @@ type EventType string
 
 const (
 	EventSyncSnapshot       EventType = panel.WSEventSyncSnapshot
+	EventSyncUsersDelta     EventType = panel.WSEventSyncUsersDelta
 	EventSyncSnapshotResync EventType = panel.WSEventSyncSnapshotResync
 )
 
 type Event struct {
-	Type    EventType
-	Version panel.StateVersion
-	Config  *model.NodeSpec
-	Users   []model.UserSpec
+	Type         EventType
+	Version      panel.StateVersion
+	BaseSequence uint64
+	Config       *model.NodeSpec
+	Users        []model.UserSpec
+	RemovedUsers []int
 }
 
 type StatusChange struct {
@@ -80,6 +84,7 @@ type ControlPlane interface {
 	WSConnected() bool
 
 	RealtimeEnabled() bool
+	ReportInterval() time.Duration
 	StateDue() bool
 	TelemetryNeeds() bool
 	OmitDeviceDetails() bool

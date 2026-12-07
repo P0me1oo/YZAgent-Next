@@ -15,8 +15,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/P0me1oo/YZ-Agent/internal/machinetraffic"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
+	"github.com/P0me1oo/YZ-Agent/internal/portforward"
+	"github.com/P0me1oo/YZ-Agent/internal/privacy"
+	"github.com/P0me1oo/YZ-Agent/internal/realityscan"
 	"github.com/gorilla/websocket"
 )
 
@@ -24,21 +28,41 @@ import (
 const (
 	WSEventMachineDeleted     = "machine.deleted"
 	WSEventSyncSnapshot       = "sync.snapshot"
+	WSEventSyncUsersDelta     = "sync.users.delta"
 	WSEventSyncSnapshotResync = "sync.snapshot.resync"
-	WSEventSyncNodes          = "sync.nodes"      // panel → machine: node list changed
-	WSEventSyncControl        = "sync.control"    // panel → machine: remote op / scan / log policy changed
-	WSEventSyncForwarding     = "sync.forwarding" // panel → machine: forwarding policy changed
-	WSEventSyncTraffic        = "sync.traffic"    // panel → machine: server traffic policy changed
+	WSEventSyncNodes          = "sync.nodes"      // panel → machine: node list changed (direct payload)
+	WSEventSyncControl        = "sync.control"    // panel → machine: remote op / scan / log policy changed (direct payload)
+	WSEventSyncForwarding     = "sync.forwarding" // panel → machine: forwarding policy changed (direct payload)
+	WSEventSyncTraffic        = "sync.traffic"    // panel → machine: server traffic policy changed (direct payload)
+	WSEventSyncTelemetry      = "sync.telemetry"  // panel → machine: active user-usage telemetry lease push
 )
+
+// ControlPushPayload carries direct control state pushed over WebSocket on sync.control.
+type ControlPushPayload struct {
+	HostMetricsVersion int                 `json:"host_metrics_version"`
+	Privacy            *privacy.Policy     `json:"privacy,omitempty"`
+	AgentLog           *AgentLogCapability `json:"agent_log,omitempty"`
+	Command            *MachineOperation   `json:"command"`
+	RealityScan        *realityscan.Task   `json:"reality_scan"`
+}
 
 // WSEvent is a parsed data event delivered to the service layer.
 type WSEvent struct {
-	Type    string
-	Version StateVersion
-	Config  *model.NodeSpec
-	Users   []model.UserSpec
+	Type         string
+	Version      StateVersion
+	BaseSequence uint64
+	Config       *model.NodeSpec
+	Users        []model.UserSpec
+	RemovedUsers []int
 
 	NodeID int
+
+	NodesPayload          *MachineNodesResponse
+	ControlPayload        *ControlPushPayload
+	ForwardingPolicy      *portforward.Policy
+	TrafficPolicy         *machinetraffic.Policy
+	TelemetryNodes        map[int]TelemetryDemand
+	ReportIntervalSeconds int
 }
 
 // WSStatusChange notifies the service when WS connectivity changes.
@@ -282,12 +306,8 @@ func (w *WSClient) connect(ctx context.Context) error {
 						w.onEvent(WSEvent{Type: WSEventMachineDeleted})
 					}
 				}
-			case WSEventSyncSnapshot, WSEventSyncNodes:
+			case WSEventSyncSnapshot, WSEventSyncUsersDelta, WSEventSyncNodes, WSEventSyncControl, WSEventSyncForwarding, WSEventSyncTraffic, WSEventSyncTelemetry:
 				w.handleDataEvent(msg)
-			case WSEventSyncControl, WSEventSyncForwarding, WSEventSyncTraffic:
-				if w.onEvent != nil {
-					w.onEvent(WSEvent{Type: msg.Event})
-				}
 			}
 		}
 	}()
@@ -336,10 +356,14 @@ func (w *WSClient) connect(ctx context.Context) error {
 			case "auth.success":
 				nlog.Core().Debug("ws auth confirmed")
 				continue
-			case "traffic.ack", "traffic.error", "state.ack", "state.error",
+			case "traffic.ack", "traffic.error",
+				"machine.report.ack", "machine.report.error",
 				"machine.traffic.ack", "machine.traffic.error",
 				"machine.control.ack", "machine.control.error",
 				"machine.forwarding.ack", "machine.forwarding.error",
+				"health.report.ack", "health.report.error",
+				"report.agent_log.ack", "report.agent_log.error",
+				"report.block_log.ack", "report.block_log.error",
 				"device.begin.ack", "device.begin.error",
 				"device.admit.ack", "device.admit.error",
 				"device.sync.ack", "device.sync.error":
@@ -388,7 +412,7 @@ func (w *WSClient) connect(ctx context.Context) error {
 					return
 				}
 				continue
-			case WSEventMachineDeleted, WSEventSyncNodes, WSEventSyncControl, WSEventSyncForwarding, WSEventSyncTraffic:
+			case WSEventMachineDeleted, WSEventSyncUsersDelta, WSEventSyncNodes, WSEventSyncControl, WSEventSyncForwarding, WSEventSyncTraffic, WSEventSyncTelemetry:
 				if !enqueueEvent(wsEventJob{msg: msg}) {
 					return
 				}
@@ -491,9 +515,86 @@ func (w *WSClient) handleDataEvent(msg wsMessage) {
 			event.Users = users
 		}
 
+	case WSEventSyncUsersDelta:
+		var p struct {
+			StateVersion
+			NodeID       int             `json:"node_id"`
+			BaseSequence uint64          `json:"base_sequence"`
+			Upsert       json.RawMessage `json:"upsert"`
+			Remove       []int           `json:"remove"`
+		}
+		if err := json.NewDecoder(bytes.NewReader(msg.Data)).Decode(&p); err != nil || p.NodeID <= 0 || p.Epoch == "" || p.Sequence == 0 {
+			return
+		}
+		event.Version = p.StateVersion
+		event.BaseSequence = p.BaseSequence
+		event.NodeID = p.NodeID
+		event.RemovedUsers = p.Remove
+		if len(bytes.TrimSpace(p.Upsert)) == 0 || bytes.Equal(bytes.TrimSpace(p.Upsert), []byte("null")) {
+			event.Users = []model.UserSpec{}
+		} else {
+			users, err := decodeSnapshotUsers(p.Upsert)
+			if err != nil {
+				return
+			}
+			event.Users = users
+		}
+
 	case WSEventSyncNodes:
+		var payload MachineNodesResponse
+		if len(msg.Data) == 0 || json.Unmarshal(msg.Data, &payload) != nil || payload.Nodes == nil {
+			return
+		}
 		_ = json.Unmarshal(msg.Data, &event.Version)
+		event.NodesPayload = &payload
 		nlog.Core().Info("ws sync nodes event received (machine node list changed)")
+
+	case WSEventSyncControl:
+		var payload ControlPushPayload
+		if len(msg.Data) == 0 || json.Unmarshal(msg.Data, &payload) != nil {
+			return
+		}
+		event.ControlPayload = &payload
+
+	case WSEventSyncForwarding:
+		var env struct {
+			Policy *portforward.Policy `json:"policy"`
+		}
+		if len(msg.Data) == 0 || json.Unmarshal(msg.Data, &env) != nil || env.Policy == nil || env.Policy.Validate() != nil {
+			return
+		}
+		event.ForwardingPolicy = env.Policy
+
+	case WSEventSyncTraffic:
+		var env struct {
+			Traffic *machinetraffic.Policy `json:"traffic"`
+		}
+		if len(msg.Data) == 0 || json.Unmarshal(msg.Data, &env) != nil || env.Traffic == nil {
+			return
+		}
+		event.TrafficPolicy = env.Traffic
+
+	case WSEventSyncTelemetry:
+		var env struct {
+			ReportIntervalSeconds int                        `json:"report_interval_seconds"`
+			Nodes                 map[string]TelemetryDemand `json:"nodes"`
+		}
+		if len(msg.Data) > 0 && json.Unmarshal(msg.Data, &env) == nil {
+			if env.ReportIntervalSeconds > 0 {
+				event.ReportIntervalSeconds = env.ReportIntervalSeconds
+			}
+			if len(env.Nodes) > 0 {
+				parsed := make(map[int]TelemetryDemand, len(env.Nodes))
+				for rawID, demand := range env.Nodes {
+					if id, err := strconv.Atoi(rawID); err == nil && id > 0 {
+						parsed[id] = demand
+					}
+				}
+				if len(parsed) > 0 {
+					event.TelemetryNodes = parsed
+				}
+			}
+		}
 	}
 
 	if w.onEvent != nil {

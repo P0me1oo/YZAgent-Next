@@ -68,6 +68,7 @@ type syncController struct {
 	pullBackoff  apiBackoff
 	pullActive   atomic.Bool
 	pullPending  atomic.Bool
+	pullAgain    atomic.Bool
 	pullResults  chan pullResult
 
 	wsStatusCh        chan controlplane.StatusChange
@@ -106,7 +107,9 @@ func (s *Service) drainMachineMailbox(ctx context.Context) bool {
 		if event.Type == controlplane.EventSyncSnapshot && event.Config != nil && event.Users != nil {
 			appliedSnapshot = true
 		}
-		s.handleWSEvent(ctx, *event)
+		if s.handleWSEventWithRequeue(ctx, *event) {
+			return appliedSnapshot
+		}
 	}
 }
 
@@ -165,10 +168,14 @@ func (s *Service) handleWSStatus(ctx context.Context, status controlplane.Status
 }
 
 func (s *Service) handleWSEvent(ctx context.Context, event controlplane.Event) {
+	_ = s.handleWSEventWithRequeue(ctx, event)
+}
+
+func (s *Service) handleWSEventWithRequeue(ctx context.Context, event controlplane.Event) bool {
 	switch event.Type {
 	case controlplane.EventSyncSnapshot:
 		if event.Config == nil || event.Users == nil {
-			return
+			return false
 		}
 		s.sync.controlGeneration++
 		s.applyPullResult(ctx, pullResult{
@@ -176,12 +183,47 @@ func (s *Service) handleWSEvent(ctx context.Context, event controlplane.Event) {
 			configHash: computeConfigHash(event.Config), userHash: computeUserHash(event.Users),
 			controlVersion: event.Version, generation: s.sync.controlGeneration,
 		})
+		return false
+
+	case controlplane.EventSyncUsersDelta:
+		cur := s.sync.controlVersion.Current()
+		if cur.Epoch != "" && cur.Epoch == event.Version.Epoch && event.Version.Sequence <= cur.Sequence {
+			return false
+		}
+		if s.runtime.lastConfig == nil || cur.Epoch == "" || cur.Epoch != event.Version.Epoch || cur.Sequence != event.BaseSequence {
+			requeued := false
+			if (s.sync.pullActive.Load() || s.sync.pullPending.Load()) && s.sync.mailbox != nil {
+				s.sync.mailbox.RequeueDelta(event)
+				requeued = true
+			}
+			s.requestWSResync(ctx, "user_delta_base_mismatch")
+			return requeued
+		}
+		prevUsers := model.CloneUsers(s.runtime.lastUsers)
+		merged := controlplane.MergeUsersDelta(prevUsers, event.Users, event.RemovedUsers)
+		nextHash := computeUserHash(merged)
+		if nextHash != s.runtime.lastUserHash {
+			if !s.applyUserUpdate(ctx, merged, nextHash) {
+				s.prepareUserState(prevUsers)
+				s.requestWSResync(ctx, "user_delta_apply_failed")
+				return false
+			}
+		}
+		if !s.sync.controlVersion.Accept(event.Version) {
+			return false
+		}
+		s.sync.controlGeneration++
+		s.sync.wsResyncPending.Store(false)
+		s.sync.wsSynchronized = s.wsConnected()
+		return false
 
 	case controlplane.EventSyncSnapshotResync:
 		s.requestWSResync(ctx, "snapshot_expired")
+		return false
 
 	default:
 		s.logger().Debug(fmt.Sprintf("unknown ws event: %v", event.Type))
+		return false
 	}
 }
 
@@ -190,9 +232,11 @@ func (s *Service) pullViaAPIAsync(ctx context.Context) {
 		return
 	}
 	if s.sync.pullPending.Load() || !s.sync.pullActive.CompareAndSwap(false, true) {
-		s.logger().Debug("pull already in progress, skipping")
+		s.sync.pullAgain.Store(true)
+		s.logger().Debug("pull already in progress, marking follow-up pull")
 		return
 	}
+	s.sync.pullAgain.Store(false)
 	if s.sync.pullBackoff.shouldSkip() {
 		s.logger().Debug("skipping pull due to backoff")
 		s.sync.pullActive.Store(false)
@@ -207,6 +251,9 @@ func (s *Service) pullViaAPIAsync(ctx context.Context) {
 			s.sync.pullActive.Store(false)
 			s.logger().Error("poll control plane failed", "error", err)
 			s.sync.pullBackoff.onFailure()
+			if s.sync.pullAgain.Swap(false) && ctx.Err() == nil {
+				s.pullViaAPIAsync(ctx)
+			}
 			return
 		}
 		s.sync.pullBackoff.onSuccess()
@@ -236,8 +283,10 @@ func (s *Service) pullViaAPIAsync(ctx context.Context) {
 }
 
 func (s *Service) applyPullResult(ctx context.Context, result pullResult) {
+	followUp := false
 	if result.fromPoll {
 		s.sync.pullPending.Store(false)
+		followUp = s.sync.pullAgain.Swap(false)
 	}
 	if result.generation != s.sync.controlGeneration {
 		s.requestWSResync(ctx, "discarded_snapshot")
@@ -247,6 +296,9 @@ func (s *Service) applyPullResult(ctx context.Context, result pullResult) {
 		// 面板副本可能暂时落后于推送；保留完整对账需求，按轮询周期重试，避免紧密请求循环。
 		s.sync.wsSynchronized = false
 		s.sync.wsResyncPending.Store(true)
+		if followUp {
+			s.pullViaAPIAsync(ctx)
+		}
 		return
 	}
 	s.sync.wsResyncPending.Store(false)
@@ -264,6 +316,7 @@ func (s *Service) applyPullResult(ctx context.Context, result pullResult) {
 		if usersChanged {
 			s.applyUserUpdate(ctx, result.users, result.userHash)
 		}
+		s.drainFollowUpAfterPull(ctx, followUp, result.controlVersion)
 		return
 	}
 
@@ -273,9 +326,24 @@ func (s *Service) applyPullResult(ctx context.Context, result pullResult) {
 
 	applied := s.applyConfigUpdate(ctx, result.config, result.configHash)
 	if !applied {
+		s.drainFollowUpAfterPull(ctx, followUp, result.controlVersion)
 		return
 	}
 	if usersChanged && !s.runtime.lastConfig.IsRelayLanding() {
 		s.runtime.lastUserHash = result.userHash
+	}
+	s.drainFollowUpAfterPull(ctx, followUp, result.controlVersion)
+}
+
+func (s *Service) drainFollowUpAfterPull(ctx context.Context, followUp bool, appliedVersion panel.StateVersion) {
+	s.drainMachineMailbox(ctx)
+	if !followUp {
+		return
+	}
+	cur := s.sync.controlVersion.Current()
+	caughtUpViaDelta := !s.sync.wsResyncPending.Load() && cur.Epoch == appliedVersion.Epoch && cur.Sequence > appliedVersion.Sequence
+	if !caughtUpViaDelta {
+		s.sync.wsSynchronized = false
+		s.pullViaAPIAsync(ctx)
 	}
 }

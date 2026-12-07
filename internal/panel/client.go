@@ -57,12 +57,15 @@ type Client struct {
 	parent             *Client
 	shared             *sharedPolicy
 	inlinePolicy       sharedPolicy
-	hostMetricsEnabled atomic.Bool
-	lastHostSample     atomic.Int64
+	hostMetricsEnabled   atomic.Bool
+	controlRegistered    atomic.Bool
+	deletionCheckPending atomic.Bool
+	lastHostSample       atomic.Int64
 
 	apiSuccess atomic.Uint64
 	apiFailure atomic.Uint64
 	realtime   realtimeClient
+	aggregator *machineReportAggregator
 }
 
 func (c *Client) policy() *sharedPolicy {
@@ -82,6 +85,7 @@ func NewClient(cfg config.PanelConfig) *Client {
 		machineID:        cfg.MachineID,
 		snapshotSlots:    make(chan struct{}, 4),
 		shared:           &sharedPolicy{},
+		aggregator:       newMachineReportAggregator(nil),
 		httpClient: &http.Client{
 			Timeout:       30 * time.Second,
 			CheckRedirect: sameOriginRedirect,
@@ -105,7 +109,7 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // ForNode returns a new client bound to a specific node_id, sharing the
 // same base URL, auth, HTTP transport, snapshot slots, and negotiated handshake policy.
 func (c *Client) ForNode(nodeID int) *Client {
-	return &Client{
+	child := &Client{
 		baseURL:          c.baseURL,
 		httpConfirmedURL: c.httpConfirmedURL,
 		token:            c.token,
@@ -115,7 +119,12 @@ func (c *Client) ForNode(nodeID int) *Client {
 		snapshotSlots:    c.snapshotSlots,
 		parent:           c,
 		shared:           c.policy(),
+		aggregator:       c.aggregator,
 	}
+	if c.aggregator != nil && nodeID > 0 {
+		c.aggregator.registerClient(nodeID, child)
+	}
+	return child
 }
 
 // HandshakeContext calls the v2 API to get WS config + negotiated capabilities.
@@ -163,6 +172,9 @@ func (c *Client) HandshakeContext(ctx context.Context) (*HandshakeResponse, erro
 	p.pushInterval.Store(int32(hs.Settings.PushInterval))
 	c.applyPrivacy(hs.Privacy)
 	p.realtimeEnabled.Store(hs.Realtime.Version == 1 && hs.Realtime.TrafficAck)
+	if c.machineID > 0 && c.nodeID == 0 {
+		c.hostMetricsEnabled.Store(true)
+	}
 	p.blockLog.Store(hs.BlockLog.Version == 1)
 	c.applyAgentLogPolicy(&hs.AgentLog)
 	p.deviceHandover.Store(hs.Realtime.DeviceHandover == 1)
@@ -253,6 +265,13 @@ func (c *Client) GetMachineNodesContext(ctx context.Context) (*MachineNodesRespo
 	}
 	c.applyPrivacy(out.Privacy)
 	return &out, nil
+}
+
+// ApplyNodesPayload updates shared privacy policy when a MachineNodesResponse arrives directly over WebSocket.
+func (c *Client) ApplyNodesPayload(out *MachineNodesResponse) {
+	if out != nil {
+		c.applyPrivacy(out.Privacy)
+	}
 }
 
 func (c *Client) setAuthHeaders(h http.Header) {

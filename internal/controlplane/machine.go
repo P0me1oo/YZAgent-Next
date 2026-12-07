@@ -95,13 +95,20 @@ func pollRealtime(ctx context.Context, client *panel.Client) (Snapshot, error) {
 
 // TranslateWSEvent 保留待应用快照，由目标节点按自身内核校验并报告失败。
 func TranslateWSEvent(event panel.WSEvent) Event {
-	translated := Event{Type: EventType(event.Type), Version: event.Version}
+	translated := Event{
+		Type:         EventType(event.Type),
+		Version:      event.Version,
+		BaseSequence: event.BaseSequence,
+	}
 	if event.Config != nil {
 		translated.Config = event.Config.Clone()
 		translated.Config.PanelManaged = true
 	}
 	if event.Users != nil {
 		translated.Users = model.CloneUsers(event.Users)
+	}
+	if len(event.RemovedUsers) > 0 {
+		translated.RemovedUsers = append([]int(nil), event.RemovedUsers...)
 	}
 	return translated
 }

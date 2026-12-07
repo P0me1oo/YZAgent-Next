@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"context"
+	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/accesslog"
 	"github.com/P0me1oo/YZ-Agent/internal/config"
@@ -66,6 +67,7 @@ func (l *LocalControlPlane) Report(ctx context.Context, _ ReportPayload) error {
 func (l *LocalControlPlane) Metrics() APIMetrics                               { return APIMetrics{} }
 
 func (l *LocalControlPlane) RealtimeEnabled() bool                                  { return false }
+func (l *LocalControlPlane) ReportInterval() time.Duration                          { return time.Second }
 func (l *LocalControlPlane) StateDue() bool                                         { return true }
 func (l *LocalControlPlane) TelemetryNeeds() bool                                   { return true }
 func (l *LocalControlPlane) OmitDeviceDetails() bool                                { return false }

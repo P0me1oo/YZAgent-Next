@@ -70,6 +70,27 @@ type operationsSnapshot struct {
 	RelayFirewall   string                    `json:"relay_firewall,omitempty"`
 }
 
+func (o *operationsSnapshot) OperationsDigest() panel.OperationsDigest {
+	if o == nil {
+		return panel.OperationsDigest{}
+	}
+	d := panel.OperationsDigest{
+		Valid:           true,
+		Run:             o.Run,
+		Runtime:         o.Runtime,
+		Error:           o.Error,
+		Control:         o.Control,
+		PolicyWarning:   o.PolicyWarning,
+		FirewallWarning: o.FirewallWarning,
+		RelayFirewall:   o.RelayFirewall,
+	}
+	if o.Renewal != nil {
+		d.RenewalID = o.Renewal.ID
+		d.RenewalStatus = o.Renewal.Status
+	}
+	return d
+}
+
 func (s *Service) updateOperations(ctx context.Context) {
 	if s.runtime.lastConfig == nil {
 		return

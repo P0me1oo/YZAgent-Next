@@ -55,8 +55,6 @@ func deviceRequestOnce[T any](c *Client, ctx context.Context, action string, dat
 			if ctx.Err() != nil {
 				return empty, ctx.Err()
 			}
-			// 保留同一业务序号和内容切换通道，丢失确认不会变成第二次来源申请。
-			c.quarantineSocket(ws)
 		}
 	}
 	var response struct {

@@ -148,6 +148,7 @@ func newService(cfg *config.Config, cp controlplane.ControlPlane) *Service {
 		},
 		telemetry: nodeTelemetry{
 			scheduler: scheduling.New(),
+			wake:      make(chan struct{}, 1),
 			blockLog:  blockRecorder,
 		},
 	}
@@ -208,8 +209,6 @@ func (s *Service) Run(ctx context.Context) (runErr error) {
 	if realtimeActive {
 		pullInterval = 10 * time.Second
 	}
-	wsReconcileInterval := max(pullInterval, 5*time.Minute)
-	lastWSReconcile := time.Now()
 	reportTicker := time.NewTicker(pushInterval)
 	pullTicker := time.NewTicker(pullInterval)
 
@@ -254,6 +253,11 @@ func (s *Service) Run(ctx context.Context) (runErr error) {
 		case <-trackTicker.C:
 			s.updateOperations(ctx)
 			s.refreshSourcePolicyAsync(ctx)
+			if s.trackAndEnforce(ctx) && s.shouldPublishRuntimeTick() {
+				s.publishRuntimeState(ctx)
+			}
+
+		case <-s.telemetry.wake:
 			if s.trackAndEnforce(ctx) {
 				s.publishRuntimeState(ctx)
 			}
@@ -263,14 +267,9 @@ func (s *Service) Run(ctx context.Context) (runErr error) {
 
 		case <-pullTicker.C:
 			if s.wsConnected() && !s.sync.wsResyncPending.Load() && (!s.realtimeEnabled() || s.sync.wsSynchronized) {
-				if time.Since(lastWSReconcile) < wsReconcileInterval {
-					continue
-				}
-				lastWSReconcile = time.Now()
-				s.logger().Debug("periodic REST reconciliation (ws connected)")
-			} else {
-				s.logger().Debug("polling from API (ws not connected)")
+				continue
 			}
+			s.logger().Debug("polling from API (ws not connected)")
 			s.pullViaAPIAsync(ctx)
 
 		case result := <-s.sync.pullResults:

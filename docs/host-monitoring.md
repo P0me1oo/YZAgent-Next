@@ -1,5 +1,7 @@
-# 主机监控
+# 主机监控与聚合状态上报
 
-YZ-Agent 与 Next 通过每 5 秒的机器控制心跳（`machine.control`）协商主机监控。回执声明 `host_metrics_version: 1` 后，Agent 约每 10 秒采集一次主机负载、内存、磁盘、网卡流量与 TCP 拥塞控制算法（`CollectHostSample` + `TCPCongestion`）随控制心跳上报，每台机器共用一份采样；未启用时零采样开销。
+YZAgent-Next 与 Next 面板通过机器级共享 WebSocket 长连接统一承载主机监控与全部托管节点的实时状态（长连接不可用时回退至 `POST /api/v2/server/machine/report`）。
 
-机器运行心跳（`machine.state`）仅发送轻量空载荷维持会话在线；节点状态上报中的 `metrics` 仅在配置了中转故障转移调度探针时携带 `scheduling_probes`。在面板声明的遥测短租约内，节点按需省略管理端未使用的设备明细。
+- Agent 采用按需自动变速节拍采集整机 CPU、内存、根文件系统磁盘容量（15 秒缓存复用）与物理网卡上下行速率（按各面板绑定的上报周期独立采样）：平时无管理员打开后台时以 **3 秒** 巡航节拍上报，当管理员打开管理台页面时由面板通过 `sync.telemetry`（或上报回执 `report_interval_seconds`）实时切换至 **1 秒** 高频节拍，管理员关闭页面满 10 秒冷却期后自动恢复 3 秒巡航。每次机器级聚合上报（`machine.report`）一并提交当前机器托管的所有节点运行状态、在线人数、调度探针与被订阅用户的实时连接明细，不再按节点拆分独立请求或发送空载荷保活包。
+- 机器控制指令、升级/重启任务、Reality 目标检测、日志策略与隐私保护改为事件驱动同步：Agent 在建连、启动身份变化、本地公网地址变化或任务回报时发送 `machine.control`，面板有新控制任务或策略变更时通过 `sync.control` 直接下发完整载荷。
+- 链路健康检查结果（`health.report`）、Agent 运行日志（`report.agent_log`）与路由拦截记录（`report.block_log`）在长连接健康时统一复用同一机器级 WebSocket 上报，仅在长连接断开时回退至 HTTP。

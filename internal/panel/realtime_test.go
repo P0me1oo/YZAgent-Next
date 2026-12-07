@@ -20,38 +20,48 @@ func TestRealtimeHTTPPreservesEmptySnapshotsAndUsesFallbackInterval(t *testing.T
 	var posts atomic.Int32
 	var sequence atomic.Uint64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]interface{}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		switch r.URL.Path {
-		case "/api/v2/server/realtime/begin":
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": StateVersion{Epoch: strings.Repeat("a", 32)}})
-		case "/api/v2/server/realtime/state":
-			posts.Add(1)
-			state, ok := body["state"].(map[string]interface{})
-			if !ok {
-				t.Error("没有状态对象")
-				w.WriteHeader(400)
-				return
-			}
-			if ips, ok := state["ip_connection_counts"].(map[string]interface{}); !ok || len(ips) != 0 {
-				t.Error("IP 空快照丢失")
-			}
-			if _, ok := state["online"]; !ok {
-				t.Error("空在线快照被省略")
-			}
-			if _, ok := state["alive"]; !ok {
-				t.Error("空设备快照被省略")
-			}
-			seq := uint64(body["sequence"].(float64))
-			sequence.Store(seq)
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": RPCReceipt{StateVersion: StateVersion{Epoch: body["epoch"].(string), Sequence: seq}, Accepted: true}})
-		default:
+		if r.URL.Path != "/api/v2/server/machine/report" {
 			w.WriteHeader(http.StatusNotFound)
+			return
 		}
+		posts.Add(1)
+		var body struct {
+			Nodes []machineNodeReportItem `json:"nodes"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if len(body.Nodes) != 1 {
+			t.Errorf("expected 1 node state, got %d", len(body.Nodes))
+			w.WriteHeader(400)
+			return
+		}
+		state := body.Nodes[0].State
+		if ips, ok := state["ip_connection_counts"].(map[string]interface{}); !ok || len(ips) != 0 {
+			t.Error("IP 空快照丢失")
+		}
+		if _, ok := state["online"]; !ok {
+			t.Error("空在线快照被省略")
+		}
+		if _, ok := state["alive"]; !ok {
+			t.Error("空设备快照被省略")
+		}
+		ep := body.Nodes[0].Epoch
+		if ep == "" {
+			ep = strings.Repeat("a", 32)
+		}
+		seq := body.Nodes[0].Sequence
+		sequence.Store(seq)
+		_ = json.NewEncoder(w).Encode(machineReportReceipt{
+			Accepted:           true,
+			HostMetricsVersion: 1,
+			Nodes: map[string]RPCReceipt{
+				"1": {StateVersion: StateVersion{Epoch: ep, Sequence: seq}, Accepted: true},
+			},
+		})
 	}))
 	defer server.Close()
-	client := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1})
-	client.policy().realtimeEnabled.Store(true)
+	mc := NewClient(config.PanelConfig{URL: server.URL, MachineID: 1})
+	mc.policy().realtimeEnabled.Store(true)
+	client := mc.ForNode(1)
 	state := StatePayload{IPConnectionCounts: map[int]map[string]int{}, Online: map[int]int{}, Alive: map[int][]string{}}
 	if !client.StateDue() {
 		t.Fatal("first sample postponed")
@@ -59,20 +69,26 @@ func TestRealtimeHTTPPreservesEmptySnapshotsAndUsesFallbackInterval(t *testing.T
 	if err := client.PublishState(context.Background(), state); err != nil {
 		t.Fatal(err)
 	}
+	if err := mc.FlushMachineReport(context.Background(), "v6.0.0", "boot-1"); err != nil {
+		t.Fatal(err)
+	}
 	if client.StateDue() {
 		t.Fatal("prepared a disposable fallback sample")
 	}
-	if err := client.PublishState(context.Background(), state); err != nil {
+	if err := mc.FlushMachineReport(context.Background(), "v6.0.0", "boot-1"); err != nil {
 		t.Fatal(err)
 	}
 	if posts.Load() != 1 {
 		t.Fatal("HTTP 兜底未遵循十秒间隔")
 	}
-	client.realtime.lastFallback = time.Now().Add(-11 * time.Second)
+	mc.aggregator.lastFallback = time.Now().Add(-11 * time.Second)
 	if !client.StateDue() {
 		t.Fatal("latest sample not collected after the fallback interval")
 	}
 	if err := client.PublishState(context.Background(), state); err != nil {
+		t.Fatal(err)
+	}
+	if err := mc.FlushMachineReport(context.Background(), "v6.0.0", "boot-1"); err != nil {
 		t.Fatal(err)
 	}
 	if posts.Load() != 2 || sequence.Load() != 2 {
@@ -263,7 +279,6 @@ func TestVersionGateRejectsOlderAndRetiredBaselines(t *testing.T) {
 }
 
 func TestRealtimeRemoteErrorsKeepSocketHealthyAndResetSessionOnConflict(t *testing.T) {
-	var beginCalls atomic.Int32
 	var httpStateCalls atomic.Int32
 	var httpReportCalls atomic.Int32
 	var stateStep atomic.Int32
@@ -288,46 +303,60 @@ func TestRealtimeRemoteErrorsKeepSocketHealthyAndResetSessionOnConflict(t *testi
 				var body map[string]interface{}
 				_ = json.Unmarshal(msg.Data, &body)
 				reqID, _ := body["request_id"].(string)
-				nodeID := int(body["node_id"].(float64))
+				nodeID, _ := body["node_id"].(float64)
 				switch msg.Event {
-				case "runtime.state":
-					switch stateStep.Add(1) {
+				case "machine.report":
+					var req struct {
+						Nodes []machineNodeReportItem `json:"nodes"`
+					}
+					_ = json.Unmarshal(msg.Data, &req)
+					switch step := stateStep.Add(1); step {
 					case 1, 3:
-						epoch, _ := body["epoch"].(string)
-						seq := uint64(body["sequence"].(float64))
-						ack, _ := json.Marshal(RPCReceipt{
-							RequestID:    reqID,
-							NodeID:       nodeID,
-							StateVersion: StateVersion{Epoch: epoch, Sequence: seq},
-							Accepted:     true,
+						ep := "epoch-1"
+						if step == 3 {
+							ep = "epoch-2"
+						}
+						acks := map[string]any{}
+						for _, item := range req.Nodes {
+							acks[jsonNumberKey(item.NodeID)] = map[string]any{
+								"accepted": true,
+								"epoch":    ep,
+								"sequence": item.Sequence,
+							}
+						}
+						ack, _ := json.Marshal(map[string]any{
+							"request_id": reqID,
+							"node_id":    0,
+							"accepted":   true,
+							"nodes":      acks,
 						})
-						_ = conn.WriteJSON(wsMessage{Event: "state.ack", Data: ack})
+						_ = conn.WriteJSON(wsMessage{Event: "machine.report.ack", Data: ack})
 					case 2:
-						rej, _ := json.Marshal(RPCReceipt{RequestID: reqID, NodeID: nodeID, Code: http.StatusConflict})
-						_ = conn.WriteJSON(wsMessage{Event: "state.error", Data: rej})
+						ack, _ := json.Marshal(map[string]any{
+							"request_id": reqID,
+							"node_id":    0,
+							"accepted":   true,
+							"nodes": map[string]any{
+								"1": map[string]any{"accepted": false, "code": http.StatusConflict},
+							},
+						})
+						_ = conn.WriteJSON(wsMessage{Event: "machine.report.ack", Data: ack})
 					default:
-						rej, _ := json.Marshal(RPCReceipt{RequestID: reqID, NodeID: nodeID, Code: http.StatusBadRequest})
-						_ = conn.WriteJSON(wsMessage{Event: "state.error", Data: rej})
+						rej, _ := json.Marshal(RPCReceipt{RequestID: reqID, NodeID: 0, Code: http.StatusBadRequest})
+						_ = conn.WriteJSON(wsMessage{Event: "machine.report.error", Data: rej})
 					}
 				case "report.traffic":
 					reportID, _ := body["report_id"].(string)
 					if reportStep.Add(1) == 1 {
-						rej, _ := json.Marshal(RPCReceipt{RequestID: reqID, NodeID: nodeID, ReportID: reportID, Code: http.StatusConflict})
+						rej, _ := json.Marshal(RPCReceipt{RequestID: reqID, NodeID: int(nodeID), ReportID: reportID, Code: http.StatusConflict})
 						_ = conn.WriteJSON(wsMessage{Event: "traffic.error", Data: rej})
 					} else {
-						ack, _ := json.Marshal(RPCReceipt{RequestID: reqID, NodeID: nodeID, ReportID: reportID, Accepted: true})
+						ack, _ := json.Marshal(RPCReceipt{RequestID: reqID, NodeID: int(nodeID), ReportID: reportID, Accepted: true})
 						_ = conn.WriteJSON(wsMessage{Event: "traffic.ack", Data: ack})
 					}
 				}
 			}
-		case "/api/v2/server/realtime/begin":
-			n := beginCalls.Add(1)
-			epoch := "epoch-1"
-			if n > 1 {
-				epoch = "epoch-2"
-			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": StateVersion{Epoch: epoch}})
-		case "/api/v2/server/realtime/state":
+		case "/api/v2/server/machine/report":
 			httpStateCalls.Add(1)
 			w.WriteHeader(http.StatusConflict)
 		case "/api/v2/server/report":
@@ -358,20 +387,21 @@ func TestRealtimeRemoteErrorsKeepSocketHealthyAndResetSessionOnConflict(t *testi
 		t.Fatal("websocket not ready")
 	}
 
-	client := NewClient(config.PanelConfig{URL: server.URL, MachineID: 1, NodeID: 1, Token: "test-token"})
-	client.policy().realtimeEnabled.Store(true)
-	client.policy().scopedAccounting.Store(true)
-	client.SetWebSocketProvider(func() *WSClient { return ws })
+	mc := NewClient(config.PanelConfig{URL: server.URL, MachineID: 1, Token: "test-token"})
+	mc.policy().realtimeEnabled.Store(true)
+	mc.policy().scopedAccounting.Store(true)
+	mc.SetWebSocketProvider(func() *WSClient { return ws })
+	client := mc.ForNode(1)
 
-	if err := client.PublishState(ctx, StatePayload{}); err != nil {
-		t.Fatalf("first PublishState failed: %v", err)
+	_ = client.PublishState(ctx, StatePayload{})
+	if err := mc.FlushMachineReport(ctx, "v6.0.0", "boot-1"); err != nil {
+		t.Fatalf("first FlushMachineReport failed: %v", err)
 	}
 
-	// 409 over WS must clear local session version without quarantining WS or hitting HTTP /state.
-	err := client.PublishState(ctx, StatePayload{})
-	var remote *RemoteError
-	if !errors.As(err, &remote) || remote.Code != http.StatusConflict {
-		t.Fatalf("expected 409 RemoteError, got %v", err)
+	// Node 409 inside machine.report.ack resets local node session version without quarantining WS or hitting HTTP.
+	_ = client.PublishState(ctx, StatePayload{})
+	if err := mc.FlushMachineReport(ctx, "v6.0.0", "boot-1"); err != nil {
+		t.Fatalf("second FlushMachineReport failed: %v", err)
 	}
 	if httpStateCalls.Load() != 0 {
 		t.Fatalf("409 over WS should not resend state via HTTP, got %d HTTP calls", httpStateCalls.Load())
@@ -383,16 +413,18 @@ func TestRealtimeRemoteErrorsKeepSocketHealthyAndResetSessionOnConflict(t *testi
 		t.Fatalf("expected local runtime session reset on 409, got %+v", client.realtime.version)
 	}
 
-	// Next PublishState re-handshakes begin and immediately uses the same healthy WS.
-	if err := client.PublishState(ctx, StatePayload{}); err != nil {
-		t.Fatalf("PublishState after 409 re-handshake failed: %v", err)
+	// Next FlushMachineReport re-establishes epoch via run over the same healthy WS.
+	if err := mc.FlushMachineReport(ctx, "v6.0.0", "boot-1"); err != nil {
+		t.Fatalf("FlushMachineReport after 409 reset failed: %v", err)
 	}
-	if beginCalls.Load() != 2 || client.realtime.version.Epoch != "epoch-2" {
-		t.Fatalf("expected second begin handshake to epoch-2, begins=%d version=%+v", beginCalls.Load(), client.realtime.version)
+	if client.realtime.version.Epoch != "epoch-2" {
+		t.Fatalf("expected re-established epoch-2, version=%+v", client.realtime.version)
 	}
 
 	// Non-409 business error (400) also preserves socket health and skips HTTP resend.
-	err = client.PublishState(ctx, StatePayload{})
+	_ = client.PublishState(ctx, StatePayload{})
+	err := mc.FlushMachineReport(ctx, "v6.0.0", "boot-1")
+	var remote *RemoteError
 	if !errors.As(err, &remote) || remote.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 RemoteError, got %v", err)
 	}

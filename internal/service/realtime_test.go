@@ -323,3 +323,156 @@ func TestAPIBackoffGrowsAndResetsIndependently(t *testing.T) {
 		t.Fatal("成功后未复位")
 	}
 }
+
+func TestSyncUsersDeltaAppliesUpsertRemoveAndResyncsOnSequenceGap(t *testing.T) {
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		polls.Add(1)
+		fmt.Fprint(w, `{"data":{"control":{"epoch":"ep1","sequence":10,"node_id":1,"config":{"protocol":"vless","server_port":10001},"users":[{"id":2,"uuid":"u2"},{"id":3,"uuid":"u3-resync"},{"id":4,"uuid":"u4"}]}}}`)
+	}))
+	defer server.Close()
+
+	k := &fakeKernel{running: true}
+	s := newTestService(k)
+	s.cp = controlplane.NewMachinePanelControlPlane(panel.NewClient(config.PanelConfig{URL: server.URL, MachineID: 1, NodeID: 1}), nil)
+	s.sync.pullResults = make(chan pullResult, 1)
+	s.sync.mailbox = controlplane.NewNodeMailbox()
+	s.sync.mailbox.MarkReady()
+
+	cfg := &model.NodeSpec{Protocol: "vless", ServerPort: 10001}
+	s.handleWSEvent(t.Context(), controlplane.Event{
+		Type:    controlplane.EventSyncSnapshot,
+		Version: panel.StateVersion{Epoch: "ep1", Sequence: 1},
+		Config:  cfg,
+		Users:   []model.UserSpec{{ID: 1, UUID: "u1"}, {ID: 3, UUID: "u3"}},
+	})
+	k.updateCalls = 0
+	k.startCalls = 0
+
+	// Apply ordered incremental user delta: remove 1, insert 2, update 3.
+	speed := 50
+	s.sync.mailbox.Apply(controlplane.TranslateWSEvent(panel.WSEvent{
+		Type:         panel.WSEventSyncUsersDelta,
+		NodeID:       1,
+		Version:      panel.StateVersion{Epoch: "ep1", Sequence: 2},
+		BaseSequence: 1,
+		Users:        []model.UserSpec{{ID: 3, UUID: "u3", SpeedLimit: speed}, {ID: 2, UUID: "u2"}},
+		RemovedUsers: []int{1},
+	}))
+	s.drainMachineMailbox(t.Context())
+
+	if k.startCalls != 0 || k.updateCalls != 1 {
+		t.Fatalf("expected hot UpdateUsers once without restart, start=%d update=%d", k.startCalls, k.updateCalls)
+	}
+	if len(s.runtime.lastUsers) != 2 || s.runtime.lastUsers[0].ID != 2 || s.runtime.lastUsers[1].ID != 3 || s.runtime.lastUsers[1].SpeedLimit != 50 {
+		t.Fatalf("unexpected merged users: %+v", s.runtime.lastUsers)
+	}
+	expectedFullHash := computeUserHash([]model.UserSpec{{ID: 2, UUID: "u2"}, {ID: 3, UUID: "u3", SpeedLimit: 50}})
+	if s.runtime.lastUserHash != expectedFullHash {
+		t.Fatalf("delta user hash %s != full snapshot hash %s", s.runtime.lastUserHash, expectedFullHash)
+	}
+	if cur := s.sync.controlVersion.Current(); cur.Sequence != 2 {
+		t.Fatalf("controlVersion sequence = %d, want 2", cur.Sequence)
+	}
+
+	// Base sequence gap (base=9 vs current=2) must trigger full HTTP resync.
+	s.sync.mailbox.Apply(controlplane.TranslateWSEvent(panel.WSEvent{
+		Type:         panel.WSEventSyncUsersDelta,
+		NodeID:       1,
+		Version:      panel.StateVersion{Epoch: "ep1", Sequence: 10},
+		BaseSequence: 9,
+		Users:        []model.UserSpec{{ID: 4, UUID: "u4"}},
+	}))
+	s.drainMachineMailbox(t.Context())
+	select {
+	case res := <-s.sync.pullResults:
+		s.applyPullResult(t.Context(), res)
+	case <-time.After(time.Second):
+		t.Fatal("base_sequence mismatch did not trigger full resync")
+	}
+	if polls.Load() != 1 || len(s.runtime.lastUsers) != 3 || s.sync.controlVersion.Current().Sequence != 10 {
+		t.Fatalf("unexpected state after gap resync: polls=%d users=%+v ver=%+v", polls.Load(), s.runtime.lastUsers, s.sync.controlVersion.Current())
+	}
+}
+
+func TestSyncUsersDeltaInFlightPullCatchUpAndKernelFailureResync(t *testing.T) {
+	cfg := &model.NodeSpec{Protocol: "vless", ServerPort: 10002}
+	delayed := &delayedRealtimeSource{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		snapshot: controlplane.Snapshot{
+			Config:         cfg,
+			Users:          []model.UserSpec{{ID: 1, UUID: "u1"}},
+			ControlVersion: panel.StateVersion{Epoch: "ep-catchup", Sequence: 10},
+		},
+	}
+
+	k := &fakeKernel{running: true}
+	s := newTestService(k)
+	s.cp = delayed
+	s.sync.pullResults = make(chan pullResult, 2)
+	s.sync.mailbox = controlplane.NewNodeMailbox()
+	s.sync.mailbox.MarkReady()
+
+	// Start an async HTTP pull that returns Sequence=10, and enqueue a WS delta (10 -> 11) while Poll is in flight!
+	s.pullViaAPIAsync(t.Context())
+	<-delayed.started
+
+	s.sync.mailbox.Apply(controlplane.TranslateWSEvent(panel.WSEvent{
+		Type:         panel.WSEventSyncUsersDelta,
+		NodeID:       1,
+		Version:      panel.StateVersion{Epoch: "ep-catchup", Sequence: 11},
+		BaseSequence: 10,
+		Users:        []model.UserSpec{{ID: 2, UUID: "u2"}},
+	}))
+	s.drainMachineMailbox(t.Context())
+
+	// Release the in-flight HTTP pull: applyPullResult must immediately drain and apply the queued 10->11 delta!
+	close(delayed.release)
+	res := <-s.sync.pullResults
+	s.applyPullResult(t.Context(), res)
+
+	if got := s.sync.controlVersion.Current().Sequence; got != 11 {
+		t.Fatalf("in-flight delta was lost: sequence=%d, want 11", got)
+	}
+	if len(s.runtime.lastUsers) != 2 || s.runtime.lastUsers[1].ID != 2 {
+		t.Fatalf("expected users [1,2] after catch-up delta, got %+v", s.runtime.lastUsers)
+	}
+
+	// Now simulate kernel UpdateUsers failing on delta 11 -> 12: must rollback users, keep Sequence=11, and trigger full resync!
+	var resyncPolls atomic.Int32
+	resyncServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resyncPolls.Add(1)
+		fmt.Fprint(w, `{"data":{"control":{"epoch":"ep-catchup","sequence":12,"node_id":1,"config":{"protocol":"vless","server_port":10002},"users":[{"id":1,"uuid":"u1"},{"id":2,"uuid":"u2"},{"id":3,"uuid":"u3"}]}}}`)
+	}))
+	defer resyncServer.Close()
+	s.cp = controlplane.NewMachinePanelControlPlane(panel.NewClient(config.PanelConfig{URL: resyncServer.URL, MachineID: 1, NodeID: 1}), nil)
+
+	k.updateErr = fmt.Errorf("injected hot update failure")
+	s.sync.mailbox.Apply(controlplane.TranslateWSEvent(panel.WSEvent{
+		Type:         panel.WSEventSyncUsersDelta,
+		NodeID:       1,
+		Version:      panel.StateVersion{Epoch: "ep-catchup", Sequence: 12},
+		BaseSequence: 11,
+		Users:        []model.UserSpec{{ID: 3, UUID: "u3"}},
+	}))
+	s.drainMachineMailbox(t.Context())
+	if got := s.sync.controlVersion.Current().Sequence; got != 11 {
+		t.Fatalf("failed delta must not advance controlVersion: got %d, want 11", got)
+	}
+	if len(s.runtime.lastUsers) != 2 {
+		t.Fatalf("failed delta must restore lastUsers: got %+v", s.runtime.lastUsers)
+	}
+
+	k.updateErr = nil
+	select {
+	case pullRes := <-s.sync.pullResults:
+		s.applyPullResult(t.Context(), pullRes)
+	case <-time.After(time.Second):
+		t.Fatal("failed kernel UpdateUsers did not trigger full resync")
+	}
+	if resyncPolls.Load() != 1 || s.sync.controlVersion.Current().Sequence != 12 || len(s.runtime.lastUsers) != 3 {
+		t.Fatalf("unexpected state after kernel failure recovery: polls=%d ver=%+v users=%+v",
+			resyncPolls.Load(), s.sync.controlVersion.Current(), s.runtime.lastUsers)
+	}
+}

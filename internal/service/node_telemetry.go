@@ -2,6 +2,7 @@ package service
 
 import (
 	"sync/atomic"
+	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/accesslog"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
@@ -14,12 +15,27 @@ import (
 type nodeTelemetry struct {
 	operations     operationsState
 	scheduler      *scheduling.Monitor
-	stateActive    atomic.Bool
-	usageMode      bool
+	wake           chan struct{}
+	stateActive     atomic.Bool
+	lastPublishAt   time.Time
+	lastOpsDigest   panel.OperationsDigest
+	hasPublishedOps bool
+	usageMode       bool
 	usageBatch     *panel.UserUsageBatch
 	blockLog       *accesslog.Recorder
 	blockLogFailed bool
 	failures       nlog.Failures
+}
+
+// TriggerTelemetrySample wakes the service loop to sample and report live user usage immediately.
+func (s *Service) TriggerTelemetrySample() {
+	if s.telemetry.wake == nil {
+		return
+	}
+	select {
+	case s.telemetry.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (s *Service) buildMetrics() map[string]interface{} {

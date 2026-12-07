@@ -33,7 +33,6 @@ func (c *Client) ExchangeMachineTraffic(ctx context.Context, sample *machinetraf
 				return nil, fmt.Errorf("machine traffic status %d", remote.Code)
 			}
 		}
-		c.quarantineSocket(ws)
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

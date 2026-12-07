@@ -10,10 +10,18 @@ import (
 
 type stateTestPublisher struct {
 	*shutdownReportPlane
-	states chan panel.StatePayload
+	states   chan panel.StatePayload
+	interval time.Duration
 }
 
 func (p *stateTestPublisher) RealtimeEnabled() bool { return true }
+func (p *stateTestPublisher) StateDue() bool        { return true }
+func (p *stateTestPublisher) ReportInterval() time.Duration {
+	if p.interval > 0 {
+		return p.interval
+	}
+	return 3 * time.Second
+}
 func (p *stateTestPublisher) PublishState(_ context.Context, state panel.StatePayload) error {
 	if p.states != nil {
 		p.states <- state
@@ -53,5 +61,50 @@ func TestPublishRuntimeStatePreservesNodeBusinessWithoutHostMetrics(t *testing.T
 	batch := s.takeReportBatch()
 	if batch.payload.DirectTraffic[1] != [2]int64{100, 200} {
 		t.Fatalf("状态上报影响了直出计费: %+v", batch.payload)
+	}
+}
+
+func TestShouldPublishRuntimeTickThrottlesNormalNodesAndAllowsUrgentEvents(t *testing.T) {
+	s, cp := newShutdownReportService()
+	p := &stateTestPublisher{shutdownReportPlane: cp, states: make(chan panel.StatePayload, 4), interval: 3 * time.Second}
+	s.cp = p
+	s.telemetry.operations.snapshot.Store(&operationsSnapshot{Run: "run-1", Runtime: "running"})
+
+	// LocalControlPlane.TelemetryNeeds() returns true, matching normal nodes without scheduling probes.
+	if !s.shouldPublishRuntimeTick() {
+		t.Fatal("initial tick must publish immediately")
+	}
+	s.publishRuntimeState(context.Background())
+	<-p.states
+
+	// Within the 3s cruise window, unchanged routine ticks must be throttled even when TelemetryNeeds() is true.
+	if s.shouldPublishRuntimeTick() {
+		t.Fatal("routine tick within 3s cruise interval should be throttled")
+	}
+
+	// Urgent operations digest change must bypass 3s throttling immediately.
+	s.telemetry.operations.snapshot.Store(&operationsSnapshot{Run: "run-1", Runtime: "error", Error: "bind failed"})
+	if !s.shouldPublishRuntimeTick() {
+		t.Fatal("operations fault change must publish immediately")
+	}
+	s.publishRuntimeState(context.Background())
+	<-p.states
+
+	// Watched user usage sample must bypass 3s throttling immediately.
+	s.telemetry.usageBatch = &panel.UserUsageBatch{SampledAt: time.Now().Unix()}
+	if !s.shouldPublishRuntimeTick() {
+		t.Fatal("pending user usage batch must publish immediately")
+	}
+	s.telemetry.usageBatch = nil
+
+	// Elapsed 3s cruise interval (with 150ms jitter margin) or 1s fast mode allows routine publish.
+	s.telemetry.lastPublishAt = time.Now().Add(-2900 * time.Millisecond)
+	if !s.shouldPublishRuntimeTick() {
+		t.Fatal("tick at end of 3s cruise interval must publish")
+	}
+	s.telemetry.lastPublishAt = time.Now()
+	p.interval = time.Second
+	if !s.shouldPublishRuntimeTick() {
+		t.Fatal("1s fast mode must publish every second")
 	}
 }

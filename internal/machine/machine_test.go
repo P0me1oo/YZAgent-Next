@@ -122,10 +122,8 @@ func TestSlowNodeSyncDoesNotDelayOtherNodes(t *testing.T) {
 				}
 			}
 			fmt.Fprintf(w, `{"data":{"control":{"epoch":"test","sequence":1,"node_id":%d,"config":{"protocol":"vless","server_port":%d},"users":[]}}}`, id, 10000+id)
-		case "/api/v2/server/realtime/begin":
-			fmt.Fprint(w, `{"data":{"epoch":"rt","sequence":0}}`)
-		case "/api/v2/server/realtime/state":
-			fmt.Fprint(w, `{"data":{"accepted":true,"epoch":"rt","sequence":100}}`)
+		case "/api/v2/server/machine/report":
+			fmt.Fprint(w, `{"accepted":true,"host_metrics_version":1}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -226,10 +224,8 @@ func TestColdStartWithSharedWSAvoidsDuplicateHandshakeNodesAndSync(t *testing.T)
 			fmt.Fprint(w, `{"data":{"control":{"epoch":"e1","sequence":1,"node_id":1,"config":{"protocol":"vless","server_port":19001},"users":[]}}}`)
 		case "/api/v2/server/machine/forwarding":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"version": 1}})
-		case "/api/v2/server/machine/realtime/begin", "/api/v2/server/realtime/begin":
-			fmt.Fprint(w, `{"data":{"epoch":"rt","sequence":0}}`)
-		case "/api/v2/server/machine/realtime/state", "/api/v2/server/realtime/state":
-			fmt.Fprint(w, `{"data":{"accepted":true,"epoch":"rt","sequence":100}}`)
+		case "/api/v2/server/machine/report":
+			fmt.Fprint(w, `{"accepted":true,"host_metrics_version":1}`)
 		case "/ws":
 			conn, err := upgrader.Upgrade(w, r, nil)
 			if err != nil {
@@ -256,22 +252,37 @@ func TestColdStartWithSharedWSAvoidsDuplicateHandshakeNodesAndSync(t *testing.T)
 				if err := conn.ReadJSON(&msg); err != nil {
 					return
 				}
-				if msg.Event == "runtime.state" || msg.Event == "machine.state" {
+				switch msg.Event {
+				case "machine.report":
 					var req struct {
 						RequestID string `json:"request_id"`
-						NodeID    int    `json:"node_id"`
-						Epoch     string `json:"epoch"`
-						Sequence  uint64 `json:"sequence"`
+						Nodes     []struct {
+							NodeID   int    `json:"node_id"`
+							Epoch    string `json:"epoch"`
+							Sequence uint64 `json:"sequence"`
+						} `json:"nodes"`
 					}
 					_ = json.Unmarshal(msg.Data, &req)
+					nodeAcks := make(map[string]any, len(req.Nodes))
+					for _, item := range req.Nodes {
+						ep := item.Epoch
+						if ep == "" {
+							ep = "rt"
+						}
+						nodeAcks[strconv.Itoa(item.NodeID)] = map[string]any{
+							"accepted": true,
+							"epoch":    ep,
+							"sequence": item.Sequence,
+						}
+					}
 					_ = conn.WriteJSON(map[string]any{
-						"event": "state.ack",
+						"event": "machine.report.ack",
 						"data": map[string]any{
-							"request_id": req.RequestID,
-							"node_id":    req.NodeID,
-							"accepted":   true,
-							"epoch":      req.Epoch,
-							"sequence":   req.Sequence,
+							"request_id":           req.RequestID,
+							"node_id":              0,
+							"accepted":             true,
+							"host_metrics_version": 1,
+							"nodes":                nodeAcks,
 						},
 					})
 				}

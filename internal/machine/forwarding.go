@@ -38,6 +38,7 @@ func (o *Orchestrator) forwardingLoop(ctx context.Context, m *portforward.Manage
 	defer timer.Stop()
 	type reply struct {
 		policy     portforward.Policy
+		reported   []portforward.Status
 		err        error
 		generation uint64
 	}
@@ -45,9 +46,21 @@ func (o *Orchestrator) forwardingLoop(ctx context.Context, m *portforward.Manage
 	var requesting bool
 	var resyncPending bool
 	var saveFailed bool
+	var reportedStatuses []portforward.Status
+	var hasReported bool
 	exited := m.Exited()
+	stopTimer := func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}
 	for {
 		persist := false
+		hadReplyErr := false
+		retryDelay := 5 * time.Second
 		select {
 		case <-ctx.Done():
 			return
@@ -55,13 +68,16 @@ func (o *Orchestrator) forwardingLoop(ctx context.Context, m *portforward.Manage
 			// Revoke the previous grant even if the quota was raised again before this wakeup.
 			policy = portforward.Policy{Version: 1}
 			persist = true
-			if !requesting {
-				timer.Reset(0)
+		case pushed := <-o.forwardingPushCh:
+			if o.trafficBlocked.Load() {
+				policy = portforward.Policy{Version: 1}
 			} else {
-				resyncPending = true
+				policy = pushed
 			}
+			persist = true
 		case <-o.forwardingSyncWake:
 			if !requesting {
+				stopTimer()
 				timer.Reset(0)
 			} else {
 				resyncPending = true
@@ -73,11 +89,6 @@ func (o *Orchestrator) forwardingLoop(ctx context.Context, m *portforward.Manage
 			}
 			// Reconcile crashed child processes immediately and report updated status.
 			persist = saveFailed
-			if !requesting {
-				timer.Reset(0)
-			} else {
-				resyncPending = true
-			}
 		case <-timer.C:
 			generation := o.trafficGeneration.Load()
 			report := slices.Clone(statuses)
@@ -86,42 +97,33 @@ func (o *Orchestrator) forwardingLoop(ctx context.Context, m *portforward.Manage
 				requestCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 				defer cancel()
 				desired, err := o.client.ExchangeForwarding(requestCtx, report)
-				replies <- reply{policy: desired, err: err, generation: generation}
+				replies <- reply{policy: desired, reported: report, err: err, generation: generation}
 			})
 			continue
 		case r := <-replies:
 			requesting = false
-			next := 5 * time.Second
+			if r.err == nil {
+				reportedStatuses = r.reported
+				hasReported = true
+			}
 			switch {
 			case r.generation != o.trafficGeneration.Load() || o.trafficBlocked.Load():
 				policy = portforward.Policy{Version: 1}
-				next = time.Second
+				hadReplyErr = true
+				retryDelay = time.Second
 			case r.err == nil:
 				policy = r.policy
 				persist = true
-				if ws := o.currentWebSocket(); ws != nil && ws.IsConnected() && !saveFailed {
-					healthy := true
-					for _, st := range statuses {
-						if st.State != "running" || st.Warning != "" {
-							healthy = false
-							break
-						}
-					}
-					if healthy {
-						next = 60 * time.Second
-					}
-				}
 			case errors.Is(r.err, panel.ErrForwardingUnauthorized):
 				policy = portforward.Policy{Version: 1}
 				persist = true
+				hadReplyErr = true
 			case errors.Is(r.err, panel.ErrForwardingUnsupported):
-				next = time.Minute
+				hadReplyErr = true
+				retryDelay = time.Minute
+			default:
+				hadReplyErr = true
 			}
-			if resyncPending {
-				resyncPending = false
-				next = 0
-			}
-			timer.Reset(next)
 		}
 		applyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		statuses = m.Apply(applyCtx, policy)
@@ -136,12 +138,48 @@ func (o *Orchestrator) forwardingLoop(ctx context.Context, m *portforward.Manage
 				for i := range statuses {
 					statuses[i].Warning = strings.TrimSpace(statuses[i].Warning + " 转发策略未能保存；重启后等待面板重新授权")
 				}
-				if !requesting {
-					timer.Reset(5 * time.Second)
-				}
 			} else {
 				saveFailed = false
 			}
+		}
+		if resyncPending {
+			resyncPending = false
+			if !requesting {
+				stopTimer()
+				timer.Reset(0)
+			} else {
+				resyncPending = true
+			}
+			continue
+		}
+		needsReport := !saveFailed && (!hasReported || !slices.Equal(statuses, reportedStatuses))
+		if needsReport && !hadReplyErr {
+			if !requesting {
+				stopTimer()
+				timer.Reset(0)
+			} else {
+				resyncPending = true
+			}
+			continue
+		}
+		healthy := !saveFailed && !hadReplyErr
+		if healthy {
+			for _, st := range statuses {
+				if st.State != "running" || st.Warning != "" {
+					healthy = false
+					break
+				}
+			}
+		}
+		if healthy {
+			if ws := o.currentWebSocket(); ws != nil && ws.IsConnected() {
+				stopTimer()
+				continue
+			}
+		}
+		if !requesting {
+			stopTimer()
+			timer.Reset(retryDelay)
 		}
 	}
 }
