@@ -88,6 +88,9 @@ func buildRelayOutbounds(nc *model.NodeSpec) []M {
 			continue
 		}
 		outbound := M{"tag": child.Tag, "type": protocol, "server": child.Address, "server_port": child.Port}
+		if m := child.Multiplex; m != nil && m.Enabled {
+			outbound["multiplex"] = m
+		}
 		if protocol == "shadowsocks" {
 			outbound["method"], outbound["password"] = child.Cipher, child.Password
 		}

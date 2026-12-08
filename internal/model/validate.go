@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"math"
 	"net/netip"
 	"strings"
 
@@ -66,6 +67,13 @@ func ValidateNodeSpec(n *NodeSpec, kcfg KernelConfig) error {
 	if err != nil {
 		return fmt.Errorf("normalize kernel type: %w", err)
 	}
+	protocol := n.Protocol
+	if n.IsRelayLanding() {
+		protocol = n.Relay.Protocol
+	}
+	if err := n.Multiplex.validate(kernelType, protocol, n.Network); err != nil {
+		return err
+	}
 
 	additionalOutboundSources, err := collectAdditionalOutboundTagSources(kcfg.CustomConfig, kcfg.CustomOutbound)
 	if err != nil {
@@ -99,6 +107,59 @@ func ValidateNodeSpec(n *NodeSpec, kcfg KernelConfig) error {
 	}
 	if err := validateRelay(n, kernelType, availableTags); err != nil {
 		return fmt.Errorf("validate relay: %w", err)
+	}
+	return nil
+}
+
+func (m *MultiplexConfig) validate(core, protocol, network string) error {
+	if m == nil || !m.Enabled {
+		return nil
+	}
+	if core != "singbox" {
+		return fmt.Errorf("连接多路复用需要 sing-box 内核")
+	}
+	protocol = strings.ToLower(strings.TrimSpace(protocol))
+	switch protocol {
+	case "vless", "vmess", "trojan", "shadowsocks":
+	default:
+		return fmt.Errorf("协议 %s 不支持连接多路复用", protocol)
+	}
+	if b := m.Brutal; b != nil && b.Enabled {
+		network, _ = NormalizeRelayVLESSNetwork(network)
+		if protocol != "shadowsocks" && (network == "http" || network == "grpc") {
+			return fmt.Errorf("TCP Brutal 无法用于 gRPC 或 HTTP/2 传输")
+		}
+		if b.UpMbps < 1 || b.DownMbps < 1 || b.UpMbps > 1000000 || b.DownMbps > 1000000 {
+			return fmt.Errorf("TCP Brutal 上行和下行带宽均须在 1–1000000 Mbps 之间")
+		}
+	}
+	return nil
+}
+
+func (child *RelayChild) validateMultiplex(core string) error {
+	m := child.Multiplex
+	if m == nil || !m.Enabled {
+		return nil
+	}
+	network := ""
+	if child.Proxy != nil {
+		network = child.Proxy.Network
+	}
+	if err := m.MultiplexConfig.validate(core, child.Protocol, network); err != nil {
+		return err
+	}
+	switch m.Protocol {
+	case "", "h2mux", "smux", "yamux":
+	default:
+		return fmt.Errorf("无效的复用协议 %q", m.Protocol)
+	}
+	for _, count := range [...]int{m.MaxConnections, m.MinStreams, m.MaxStreams} {
+		if count < 0 || count > math.MaxInt32 {
+			return fmt.Errorf("复用连接数和流数须在 0–2147483647 之间")
+		}
+	}
+	if m.MaxStreams > 0 && (m.MaxConnections > 0 || m.MinStreams > 0) {
+		return fmt.Errorf("最大流数不能与最大连接数或最小流数同时设置")
 	}
 	return nil
 }

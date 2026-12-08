@@ -310,6 +310,15 @@ func runtimeClient(t *testing.T, node *model.NodeSpec, user model.UserSpec) adap
 
 func runtimeClientWithTLS(t *testing.T, node *model.NodeSpec, user model.UserSpec, tlsOptions map[string]any) adapter.Outbound {
 	t.Helper()
+	opts := runtimeClientOptions(t, node, user)
+	if tlsOptions != nil {
+		opts["tls"] = tlsOptions
+	}
+	return runtimeOutbound(t, opts)
+}
+
+func runtimeClientOptions(t *testing.T, node *model.NodeSpec, user model.UserSpec) M {
+	t.Helper()
 	protocol := node.Protocol
 	if protocol == "hysteria" && node.Version == 2 {
 		protocol = "hysteria2"
@@ -352,12 +361,14 @@ func runtimeClientWithTLS(t *testing.T, node *model.NodeSpec, user model.UserSpe
 	if protocol == "trojan" || protocol == "anytls" || protocol == "hysteria" || protocol == "hysteria2" || protocol == "tuic" {
 		opts["tls"] = map[string]any{"enabled": true, "insecure": true, "server_name": "localhost", "alpn": []string{"h3"}}
 	}
-	if tlsOptions != nil {
-		opts["tls"] = tlsOptions
-	}
 	if protocol == "hysteria2" && node.Obfs != "" {
 		opts["obfs"] = map[string]any{"type": node.Obfs, "password": node.ObfsPassword}
 	}
+	return opts
+}
+
+func runtimeOutbound(t *testing.T, opts M) adapter.Outbound {
+	t.Helper()
 	data, err := json.Marshal(map[string]any{"log": map[string]any{"disabled": true}, "outbounds": []any{opts}})
 	if err != nil {
 		t.Fatal(err)

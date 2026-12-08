@@ -40,6 +40,7 @@ func TestNodeSpecCloneIsolatesAllNestedStructures(t *testing.T) {
 			Children: []RelayChild{{
 				NodeID:    7,
 				Tag:       "relay-7",
+				Multiplex: &OutboundMultiplexConfig{MultiplexConfig: MultiplexConfig{Enabled: true, Brutal: &BrutalConfig{Enabled: true, UpMbps: 9, DownMbps: 70}}},
 				Proxy:     &RelayProxyConfig{TLSSettings: map[string]any{"server_name": "s.test"}},
 				WireGuard: &RelayWireGuardConfig{AllowedIPs: []string{"0.0.0.0/0"}},
 			}},
@@ -73,6 +74,7 @@ func TestNodeSpecCloneIsolatesAllNestedStructures(t *testing.T) {
 	cloned.Relay.Proxy.NetworkSettings["path"] = "/other"
 	cloned.Relay.WireGuard.Peers[0].AllowedIPs[0] = "10.9.0.9/32"
 	cloned.Relay.Children[0].Proxy.TLSSettings["server_name"] = "other.test"
+	cloned.Relay.Children[0].Multiplex.Brutal.UpMbps = 77
 
 	if orig.ConfigHash() != beforeConfigHash || orig.KernelHash() != beforeKernelHash {
 		t.Fatal("mutating cloned NodeSpec altered original NodeSpec hashes")

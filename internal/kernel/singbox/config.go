@@ -99,6 +99,13 @@ func buildConfigContext(ctx context.Context, kcfg config.KernelConfig, nc *model
 		configureRelayUsers(inbound, nc, users)
 	}
 	if inbound != nil {
+		if m := nc.Multiplex; m != nil && m.Enabled {
+			options := M{"enabled": true, "padding": m.Padding}
+			if b := m.Brutal; b != nil && b.Enabled {
+				options["brutal"] = b
+			}
+			inbound["multiplex"] = options
+		}
 		nc.AddProtocolOptions(inbound, nil)
 		cfg["inbounds"] = []M{inbound}
 	}
@@ -580,7 +587,6 @@ func buildVMess(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel.TL
 	base["users"] = userList
 
 	applyTransport(base, nc)
-	applyMultiplex(base, nc)
 
 	if nc.TLS == 1 {
 		if tls := buildTLSConfig(nc, tc); tls != nil {
@@ -612,7 +618,6 @@ func buildVLESS(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel.TL
 	base["users"] = userList
 
 	applyTransport(base, nc)
-	applyMultiplex(base, nc)
 
 	if nc.TLS == 1 {
 		if tls := buildTLSConfig(nc, tc); tls != nil {
@@ -639,7 +644,6 @@ func buildTrojan(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel.T
 	base["users"] = userList
 
 	applyTransport(base, nc)
-	applyMultiplex(base, nc)
 
 	if nc.TLS == 1 {
 		if tls := buildTLSConfig(nc, tc); tls != nil {
@@ -909,32 +913,4 @@ func buildRealityConfig(nc *model.NodeSpec) M {
 
 	tls["reality"] = reality
 	return tls
-}
-
-func applyMultiplex(base M, nc *model.NodeSpec) {
-	if nc.Multiplex == nil || !nc.Multiplex.Enabled {
-		return
-	}
-
-	mux := M{
-		"enabled": true,
-	}
-	if nc.Multiplex.Padding {
-		mux["padding"] = true
-	}
-
-	if nc.Multiplex.Brutal != nil && nc.Multiplex.Brutal.Enabled {
-		brutal := M{
-			"enabled": true,
-		}
-		if nc.Multiplex.Brutal.UpMbps > 0 {
-			brutal["up_mbps"] = nc.Multiplex.Brutal.UpMbps
-		}
-		if nc.Multiplex.Brutal.DownMbps > 0 {
-			brutal["down_mbps"] = nc.Multiplex.Brutal.DownMbps
-		}
-		mux["brutal"] = brutal
-	}
-
-	base["multiplex"] = mux
 }

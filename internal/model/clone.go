@@ -81,18 +81,22 @@ func (n *NodeSpec) Clone() *NodeSpec {
 	}
 	clone.TLSSettings = cloneAnyMapPreservingEmpty(n.TLSSettings)
 	if n.Multiplex != nil {
-		muxCopy := *n.Multiplex
-		if n.Multiplex.Brutal != nil {
-			brutalCopy := *n.Multiplex.Brutal
-			muxCopy.Brutal = &brutalCopy
-		}
-		clone.Multiplex = &muxCopy
+		mux := n.Multiplex.clone()
+		clone.Multiplex = &mux
 	}
 	clone.TrustedProxyIPs = cloneStringSlicePreservingEmpty(n.TrustedProxyIPs)
 	clone.AcceptProxyProtocol = cloneBool(n.AcceptProxyProtocol)
 	clone.AutoFirewall = cloneBool(n.AutoFirewall)
 	clone.Relay = cloneRelayConfig(n.Relay)
 	return &clone
+}
+
+func (m MultiplexConfig) clone() MultiplexConfig {
+	if m.Brutal != nil {
+		b := *m.Brutal
+		m.Brutal = &b
+	}
+	return m
 }
 
 func cloneHealthCheck(hc *HealthCheckConfig) *HealthCheckConfig {
@@ -142,6 +146,11 @@ func cloneRelayConfig(r *RelayConfig) *RelayConfig {
 		c.Children = make([]RelayChild, len(r.Children))
 		for i, child := range r.Children {
 			cc := child
+			if child.Multiplex != nil {
+				m := *child.Multiplex
+				m.MultiplexConfig = m.MultiplexConfig.clone()
+				cc.Multiplex = &m
+			}
 			cc.Proxy = cloneRelayProxy(child.Proxy)
 			cc.WireGuard = cloneRelayWireGuard(child.WireGuard)
 			c.Children[i] = cc

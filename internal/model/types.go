@@ -326,6 +326,8 @@ type RelayChild struct {
 	Password       string                `json:"password" yaml:"password"`
 	Proxy          *RelayProxyConfig     `json:"proxy,omitempty" yaml:"proxy,omitempty"`
 	WireGuard      *RelayWireGuardConfig `json:"wireguard,omitempty" yaml:"wireguard,omitempty"`
+
+	Multiplex *OutboundMultiplexConfig `json:"multiplex,omitempty" yaml:"multiplex,omitempty"`
 }
 
 // LoadKey separates immutable placement counters from legacy logical node counters in the durable report queue.
@@ -550,13 +552,17 @@ func (r *RouteRule) UnmarshalYAML(value *yaml.Node) error {
 }
 
 type MultiplexConfig struct {
-	Enabled        bool          `json:"enabled" yaml:"enabled"`
-	Protocol       string        `json:"protocol,omitempty" yaml:"protocol,omitempty"`
-	MaxConnections int           `json:"max_connections,omitempty" yaml:"max_connections,omitempty"`
-	MinStreams     int           `json:"min_streams,omitempty" yaml:"min_streams,omitempty"`
-	MaxStreams     int           `json:"max_streams,omitempty" yaml:"max_streams,omitempty"`
-	Padding        bool          `json:"padding,omitempty" yaml:"padding,omitempty"`
-	Brutal         *BrutalConfig `json:"brutal,omitempty" yaml:"brutal,omitempty"`
+	Enabled bool          `json:"enabled" yaml:"enabled"`
+	Padding bool          `json:"padding,omitempty" yaml:"padding,omitempty"`
+	Brutal  *BrutalConfig `json:"brutal,omitempty" yaml:"brutal,omitempty"`
+}
+
+type OutboundMultiplexConfig struct {
+	MultiplexConfig `yaml:",inline"`
+	Protocol        string `json:"protocol,omitempty" yaml:"protocol,omitempty"`
+	MaxConnections  int    `json:"max_connections,omitempty" yaml:"max_connections,omitempty"`
+	MinStreams      int    `json:"min_streams,omitempty" yaml:"min_streams,omitempty"`
+	MaxStreams      int    `json:"max_streams,omitempty" yaml:"max_streams,omitempty"`
 }
 
 type BrutalConfig struct {

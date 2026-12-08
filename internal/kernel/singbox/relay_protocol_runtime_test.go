@@ -11,6 +11,35 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/model"
 )
 
+func TestRelayMultiplexRuntime(t *testing.T) {
+	landing := runtimeNode(t, "shadowsocks2022-128")
+	landing.Multiplex = &model.MultiplexConfig{Enabled: true, Padding: true}
+	landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "shadowsocks", Cipher: landing.Cipher, Password: landing.ServerKey}
+	relayStartCore(t, "singbox", landing, nil, kernel.TLSCert{}, relayMarkerEcho(t, "landing"))
+	child := model.RelayChild{NodeID: 7, RouteID: 12, Tag: "relay-7", Protocol: "shadowsocks", Address: "127.0.0.1",
+		Port: landing.ServerPort, Cipher: landing.Cipher, Password: landing.ServerKey,
+		Multiplex: &model.OutboundMultiplexConfig{MultiplexConfig: *landing.Multiplex, Protocol: "yamux", MaxStreams: 4}}
+	entry := runtimeNode(t, "vless")
+	entry.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{child}}
+	user := runtimeUser(t, 8101)
+	user.RelayRoutes = []int{12}
+	users := []model.UserSpec{user}
+	core := relayStartCore(t, "singbox", entry, users, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
+	user.UUID = model.RelayCredential(user, 12)
+	client := runtimeClient(t, entry, user)
+	relayMarkerExchange(t, client, "landing", "tcp")
+	relayMarkerExchange(t, client, "landing", "udp")
+
+	// A plain Shadowsocks connection would still work. Rejection proves that
+	// the entry really dials the padded multiplex listener on the landing.
+	next := entry.Clone()
+	next.Relay.Children[0].Multiplex.Padding = false
+	if err := core.Reload(t.Context(), next, users, kernel.TLSCert{}); err != nil {
+		t.Fatal(err)
+	}
+	relayMarkerReject(t, runtimeClient(t, next, user), "tcp")
+}
+
 func TestRelayExpandedProtocolsRuntime(t *testing.T) {
 	protocols := []string{"vmess", "trojan", "shadowsocks2022-128", "shadowsocks2022-256", "socks", "http", "hysteria2", "tuic", "anytls", "mieru", "mieru-udp"}
 	for _, kind := range []string{"xray", "singbox"} {

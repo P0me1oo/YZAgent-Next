@@ -142,6 +142,9 @@ func validateRelayEntry(n *NodeSpec, kernelType string, availableTags map[string
 		if child.Port <= 0 || child.Port > 65535 {
 			return fmt.Errorf("relay child %d: invalid port %d", child.NodeID, child.Port)
 		}
+		if err := child.validateMultiplex(kernelType); err != nil {
+			return fmt.Errorf("relay child %d: %w", child.NodeID, err)
+		}
 
 		switch strings.ToLower(strings.TrimSpace(child.Protocol)) {
 		case "wireguard":
