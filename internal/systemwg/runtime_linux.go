@@ -169,9 +169,13 @@ func checkAddresses(w *model.RelayWireGuardConfig, entry bool) error {
 		if entry {
 			local, remote = remote, local
 		}
+		if len(w.Address) == 1 {
+			local, remote = local[:1], remote[:1]
+		}
 		if !slices.Equal(w.Address, local) || !slices.Equal(w.AllowedIPs, remote) || len(w.Peers) != 0 {
 			return errors.New("WireGuard 中转仅允许本线路两端的隧道主机地址")
 		}
+		return nil
 	}
 	want := "10.253.0.2/32"
 	if entry {

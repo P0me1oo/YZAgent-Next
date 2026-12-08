@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +40,11 @@ type tunnel struct {
 	endpointKeys    []string
 	cancel          context.CancelFunc
 	done            chan struct{}
+}
+
+type tunnelPeer struct {
+	publicKey string
+	routes    []netip.Prefix
 }
 
 func (t *tunnel) path() string { return fmt.Sprintf("/proc/self/fd/%d", t.ns) }
@@ -97,11 +104,6 @@ func newTunnel(w *model.RelayWireGuardConfig, endpoint string, port int) (*tunne
 	if len(peers) == 0 {
 		peers = []model.RelayWireGuardPeer{{PublicKey: w.PeerPublicKey, AllowedIPs: w.AllowedIPs}}
 	}
-	for _, peer := range peers {
-		if _, err := decodeKey(peer.PublicKey); err != nil {
-			return nil, err
-		}
-	}
 	if w.MTU < 1280 || w.MTU > 1500 || port < 0 || port > 65535 || w.Keepalive < 0 || w.Keepalive > 65535 {
 		return nil, errors.New("系统 WG 的 MTU 或监听端口无效")
 	}
@@ -113,22 +115,26 @@ func newTunnel(w *model.RelayWireGuardConfig, endpoint string, port int) (*tunne
 		}
 		addresses = append(addresses, a)
 	}
-	var allowed []*net.IPNet
-	seen := make(map[string]bool)
-	for i := range peers {
-		for _, value := range peers[i].AllowedIPs {
-			_, subnet, err := net.ParseCIDR(value)
+	tunnelPeers := make([]tunnelPeer, len(peers))
+	for i, peer := range peers {
+		key, err := decodeKey(peer.PublicKey)
+		if err != nil {
+			return nil, err
+		}
+		tunnelPeers[i].publicKey = key
+		if len(peer.AllowedIPs) == 0 {
+			return nil, errors.New("系统 WG 对端缺少允许网段")
+		}
+		for _, value := range peer.AllowedIPs {
+			subnet, err := netip.ParsePrefix(value)
 			if err != nil {
 				return nil, errors.New("系统 WG 允许网段无效")
 			}
-			if key := subnet.String(); !seen[key] {
-				seen[key] = true
-				allowed = append(allowed, subnet)
-			}
+			tunnelPeers[i].routes = append(tunnelPeers[i].routes, subnet)
 		}
 	}
-	if len(addresses) == 0 || len(allowed) == 0 {
-		return nil, errors.New("系统 WG 缺少地址或允许网段")
+	if len(addresses) == 0 {
+		return nil, errors.New("系统 WG 缺少隧道地址")
 	}
 	var endpointHost string
 	var endpointPort int
@@ -198,14 +204,9 @@ func newTunnel(w *model.RelayWireGuardConfig, endpoint string, port int) (*tunne
 			fail(err)
 			return
 		}
-		for _, a := range addresses {
-			if a.IP.To4() == nil {
-				a.Flags |= unix.IFA_F_NODAD
-			}
-			if err := h.AddrAdd(link, a); err != nil {
-				fail(err)
-				return
-			}
+		if err := configureTunnelAddresses(h, link, addresses, tunnelPeers); err != nil {
+			fail(err)
+			return
 		}
 		lo, err := h.LinkByName("lo")
 		if err != nil {
@@ -227,16 +228,23 @@ func newTunnel(w *model.RelayWireGuardConfig, endpoint string, port int) (*tunne
 	// landing. The already pinned implementation shares the WireGuard wire format.
 	wg := device.NewDevice(context.Background(), r.dev, conn.NewDefaultBind(nil),
 		device.NewLogger(device.LogLevelSilent, ""), min(2, runtime.GOMAXPROCS(0)))
-	t := &tunnel{ns: r.ns, wg: wg, routes: allowed, listenPort: port,
+	t := &tunnel{ns: r.ns, wg: wg, listenPort: port,
 		endpointHost: endpointHost, endpointPort: endpointPort, endpointAddress: endpoint}
 	var b strings.Builder
+	seen := make(map[netip.Prefix]bool)
 	fmt.Fprintf(&b, "private_key=%s\nreplace_peers=true\n", private)
-	for _, peer := range peers {
-		public, _ := decodeKey(peer.PublicKey)
-		t.endpointKeys = append(t.endpointKeys, public)
-		fmt.Fprintf(&b, "public_key=%s\nreplace_allowed_ips=true\n", public)
-		for _, subnet := range peer.AllowedIPs {
+	for _, peer := range tunnelPeers {
+		t.endpointKeys = append(t.endpointKeys, peer.publicKey)
+		fmt.Fprintf(&b, "public_key=%s\nreplace_allowed_ips=true\n", peer.publicKey)
+		for _, subnet := range peer.routes {
 			fmt.Fprintf(&b, "allowed_ip=%s\n", subnet)
+			prefix := subnet.Masked()
+			if !seen[prefix] {
+				seen[prefix] = true
+				t.routes = append(t.routes, &net.IPNet{
+					IP: prefix.Addr().AsSlice(), Mask: net.CIDRMask(prefix.Bits(), prefix.Addr().BitLen()),
+				})
+			}
 		}
 		if endpoint != "" {
 			fmt.Fprintf(&b, "endpoint=%s\n", endpoint)
@@ -248,6 +256,44 @@ func newTunnel(w *model.RelayWireGuardConfig, endpoint string, port int) (*tunne
 		return nil, errors.New("配置系统 WG 设备失败")
 	}
 	return t, nil
+}
+
+func configureTunnelAddresses(h *netlink.Handle, link netlink.Link, addresses []*netlink.Addr, peers []tunnelPeer) error {
+	if tunnelIPv6Disabled(link.Attrs().Name) {
+		addresses = slices.DeleteFunc(addresses, func(a *netlink.Addr) bool { return len(a.Mask) == net.IPv6len })
+		if len(addresses) == 0 {
+			return errors.New("系统 WG 隧道已禁用 IPv6，缺少可用的 IPv4 地址")
+		}
+		for i := range peers {
+			peer := &peers[i]
+			peer.routes = slices.DeleteFunc(peer.routes, func(n netip.Prefix) bool { return n.Addr().Is6() })
+			if len(peer.routes) == 0 {
+				return errors.New("系统 WG 隧道已禁用 IPv6，对端缺少可用的 IPv4 网段")
+			}
+		}
+	}
+	for _, a := range addresses {
+		if a.IP.To4() == nil {
+			a.Flags |= unix.IFA_F_NODAD
+		}
+		if err := h.AddrAdd(link, a); err != nil {
+			return fmt.Errorf("配置系统 WG 隧道地址 %s 失败: %w", a.IPNet, err)
+		}
+	}
+	return nil
+}
+
+// 检查新建网卡所在的网络空间。内核启动时禁用 IPv6 会同时移除它的 sysctl。
+func tunnelIPv6Disabled(name string) bool {
+	value, err := os.ReadFile("/proc/sys/net/ipv6/conf/" + name + "/disable_ipv6")
+	if err == nil {
+		return strings.TrimSpace(string(value)) == "1"
+	}
+	fd, err := unix.Socket(unix.AF_INET6, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err == nil {
+		_ = unix.Close(fd)
+	}
+	return errors.Is(err, unix.EAFNOSUPPORT) || errors.Is(err, unix.EPROTONOSUPPORT)
 }
 
 func resolveEndpoint(ctx context.Context, host string, port int) (string, error) {

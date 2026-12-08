@@ -32,7 +32,20 @@ func TestNextRelayRejectsBroadPeerRoutes(t *testing.T) {
 	if err := checkAddresses(w, true); err != nil {
 		t.Fatal(err)
 	}
-	w.AllowedIPs = []string{"0.0.0.0/0", "::/0"}
+	w.Address = w.Address[:1]
+	if err := checkAddresses(w, true); err == nil {
+		t.Fatal("接受了地址族不匹配的隧道")
+	}
+	w.AllowedIPs = w.AllowedIPs[:1]
+	if err := checkAddresses(w, true); err != nil {
+		t.Fatalf("拒绝 IPv4 前置: %v", err)
+	}
+	w.Address, w.AllowedIPs = w.AllowedIPs, w.Address
+	if err := checkAddresses(w, false); err != nil {
+		t.Fatalf("拒绝 IPv4 落地: %v", err)
+	}
+	w.Address, w.AllowedIPs = w.AllowedIPs, w.Address
+	w.AllowedIPs = []string{"0.0.0.0/0"}
 	if err := checkAddresses(w, true); err == nil {
 		t.Fatal("Next accepted default routes in isolated SOCKS tunnel")
 	}

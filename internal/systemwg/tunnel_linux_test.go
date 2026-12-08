@@ -12,6 +12,9 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,6 +29,7 @@ import (
 	Mtd "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/protocol/socks"
+	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
 
@@ -40,8 +44,13 @@ func testPair(t *testing.T) (*model.RelayWireGuardConfig, *model.RelayWireGuardC
 		t.Fatal(err)
 	}
 	enc := base64.StdEncoding.EncodeToString
-	return &model.RelayWireGuardConfig{PrivateKey: enc(a.Bytes()), PeerPublicKey: enc(b.PublicKey().Bytes()), Address: []string{"10.253.0.1/32"}, AllowedIPs: []string{"0.0.0.0/0"}, MTU: 1380},
-		&model.RelayWireGuardConfig{PrivateKey: enc(b.Bytes()), PeerPublicKey: enc(a.PublicKey().Bytes()), Address: []string{"10.253.0.2/32"}, AllowedIPs: []string{"10.253.0.1/32"}, MTU: 1380}
+	return &model.RelayWireGuardConfig{
+		PrivateKey: enc(a.Bytes()), PeerPublicKey: enc(b.PublicKey().Bytes()), MTU: 1380,
+		Address: []string{"10.253.0.1/32", "fd7a:797a::1/128"}, AllowedIPs: []string{"0.0.0.0/0", "::/0"},
+	}, &model.RelayWireGuardConfig{
+		PrivateKey: enc(b.Bytes()), PeerPublicKey: enc(a.PublicKey().Bytes()), MTU: 1380,
+		Address: []string{"10.253.0.2/32", "fd7a:797a::2/128"}, AllowedIPs: []string{"10.253.0.1/32", "fd7a:797a::1/128"},
+	}
 }
 
 // 真正创建两个网络空间和 WG 设备，检查 TCP 使用 BBR、UDP 往返及重复回收。
@@ -174,6 +183,56 @@ func (d *namespaceDialer) DialContext(ctx context.Context, network string, desti
 }
 func (d *namespaceDialer) ListenPacket(ctx context.Context, destination Mtd.Socksaddr) (net.PacketConn, error) {
 	return listener.ListenNetworkNamespace[net.PacketConn](ctx, d.path, func() (net.PacketConn, error) { return N.SystemDialer.ListenPacket(ctx, destination) })
+}
+
+// 即使宿主支持双栈，单独禁用 TUN 的 IPv6 也必须能按前置池成员保留各自的 IPv4 路由。
+func TestIPv4OnlyPoolInterface(t *testing.T) {
+	_, cfg := testPair(t)
+	cfg.Address, cfg.AllowedIPs = cfg.Address[:1], cfg.AllowedIPs[:1]
+	tun, err := newTunnel(cfg, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.close()
+	local4, _ := netlink.ParseAddr("10.253.0.3/32")
+	local6, _ := netlink.ParseAddr("fd7a:797a::3/128")
+	p1 := netip.MustParsePrefix("10.252.0.11/32")
+	p2 := netip.MustParsePrefix("10.252.0.12/32")
+	v6 := netip.MustParsePrefix("fd7a:797a:1::b/128")
+	peers := []tunnelPeer{{routes: []netip.Prefix{v6, p1}}, {routes: []netip.Prefix{p2, netip.MustParsePrefix("fd7a:797a:1::c/128")}}}
+	err = InNamespace(t.Context(), tun.path(), func() error {
+		if err := os.WriteFile("/proc/sys/net/ipv6/conf/yz-wg0/disable_ipv6", []byte("1"), 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		h, err := netlink.NewHandle()
+		if err != nil {
+			return err
+		}
+		defer h.Close()
+		link, err := h.LinkByName("yz-wg0")
+		if err != nil {
+			return err
+		}
+		if err := configureTunnelAddresses(h, link, []*netlink.Addr{local6}, peers); err == nil {
+			return errors.New("接受了只有 IPv6 本地地址的隧道")
+		}
+		if err := configureTunnelAddresses(h, link, []*netlink.Addr{local4}, []tunnelPeer{{routes: []netip.Prefix{v6}}}); err == nil {
+			return errors.New("接受了只有 IPv6 网段的对端")
+		}
+		if err := configureTunnelAddresses(h, link, []*netlink.Addr{local4, local6}, peers); err != nil {
+			return err
+		}
+		if err := configureTunnelAddresses(h, link, []*netlink.Addr{local4}, peers); !errors.Is(err, unix.EEXIST) {
+			return errors.New("重复配置 IPv4 地址没有返回地址已存在错误")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(peers[0].routes, []netip.Prefix{p1}) || !slices.Equal(peers[1].routes, []netip.Prefix{p2}) {
+		t.Fatal("IPv4 网段没有按原对端保留")
+	}
 }
 
 func TestInvalidKeyDoesNotAllocateNamespace(t *testing.T) {

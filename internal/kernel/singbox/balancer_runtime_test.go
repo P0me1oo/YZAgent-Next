@@ -105,16 +105,16 @@ func balancedWGConfigs(t *testing.T) ([]*model.RelayWireGuardConfig, *model.Rela
 		t.Fatal(err)
 	}
 	enc := base64.StdEncoding.EncodeToString
-	landing := &model.RelayWireGuardConfig{PrivateKey: enc(landingKey.Bytes()), Address: []string{"10.253.0.2/32"}, MTU: 1380}
+	landing := &model.RelayWireGuardConfig{PrivateKey: enc(landingKey.Bytes()), Address: []string{"10.253.0.2/32", "fd7a:797a::2/128"}, MTU: 1380}
 	var fronts []*model.RelayWireGuardConfig
-	for _, address := range []string{"10.252.0.1/32", "10.252.0.2/32"} {
+	for _, addresses := range [][]string{{"10.252.0.1/32", "fd7a:797a:1::1/128"}, {"10.252.0.2/32", "fd7a:797a:1::2/128"}} {
 		key, err := ecdh.X25519().GenerateKey(rand.Reader)
 		if err != nil {
 			t.Fatal(err)
 		}
-		fronts = append(fronts, &model.RelayWireGuardConfig{PrivateKey: enc(key.Bytes()), PeerPublicKey: enc(landingKey.PublicKey().Bytes()), Address: []string{address}, AllowedIPs: []string{"0.0.0.0/0"}, MTU: 1380, Keepalive: 25})
-		landing.Peers = append(landing.Peers, model.RelayWireGuardPeer{PublicKey: enc(key.PublicKey().Bytes()), AllowedIPs: []string{address}})
-		landing.AllowedIPs = append(landing.AllowedIPs, address)
+		fronts = append(fronts, &model.RelayWireGuardConfig{PrivateKey: enc(key.Bytes()), PeerPublicKey: enc(landingKey.PublicKey().Bytes()), Address: addresses, AllowedIPs: []string{"0.0.0.0/0", "::/0"}, MTU: 1380, Keepalive: 25})
+		landing.Peers = append(landing.Peers, model.RelayWireGuardPeer{PublicKey: enc(key.PublicKey().Bytes()), AllowedIPs: addresses})
+		landing.AllowedIPs = append(landing.AllowedIPs, addresses...)
 	}
 	landing.PeerPublicKey = landing.Peers[0].PublicKey
 	return fronts, landing
