@@ -13,6 +13,7 @@ func (n *NodeSpec) Clone() *NodeSpec {
 		return nil
 	}
 	clone := *n
+	clone.ProtocolOptions = cloneAnyMapPreservingEmpty(n.ProtocolOptions)
 	clone.HealthCheck = cloneHealthCheck(n.HealthCheck)
 	if n.SchedulingTargets != nil {
 		clone.SchedulingTargets = append([]scheduling.Target{}, n.SchedulingTargets...)

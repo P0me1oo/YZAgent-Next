@@ -145,6 +145,7 @@ type NodeSpec struct {
 	BalancerReceiver  *balancer.ReceiverConfig `json:"balancer_receiver,omitempty" yaml:"balancer_receiver,omitempty"`
 	WireGuard         *WireGuardConfig         `json:"wireguard,omitempty" yaml:"wireguard,omitempty"`
 	Protocol          string                   `json:"protocol" yaml:"protocol"`
+	ProtocolOptions   map[string]any           `json:"protocol_options,omitempty" yaml:"-"`
 	ListenIP          string                   `json:"listen_ip,omitempty" yaml:"listen_ip,omitempty"`
 	ServerPort        int                      `json:"server_port" yaml:"server_port"`
 	PortHopping       string                   `json:"port_hopping,omitempty" yaml:"port_hopping,omitempty"`
@@ -236,13 +237,18 @@ func (n *NodeSpec) UnmarshalJSON(data []byte) error {
 	type nodeAlias NodeSpec
 	aux := struct {
 		*nodeAlias
-		PaddingScheme paddingSchemeValue `json:"padding_scheme"`
+		PaddingScheme   paddingSchemeValue `json:"padding_scheme"`
+		ProtocolOptions map[string]any     `json:"protocol_options"`
 	}{
 		nodeAlias: (*nodeAlias)(n),
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
+	if err := validateProtocolOptions(aux.ProtocolOptions); err != nil {
+		return err
+	}
+	n.ProtocolOptions = aux.ProtocolOptions
 	n.PaddingScheme = string(aux.PaddingScheme)
 	n.Flow = normalizeVLESSFlow(n.Flow)
 	n.SourceBlockCIDRs = nil

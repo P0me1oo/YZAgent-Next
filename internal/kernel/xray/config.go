@@ -100,6 +100,9 @@ func buildConfigWithGuards(kcfg config.KernelConfig, nc *model.NodeSpec, users [
 	inbound := buildInbound(kcfg, nc, users, tc)
 	var guardRules []M
 	if inbound != nil {
+		settings, _ := inbound["settings"].(M)
+		stream, _ := inbound["streamSettings"].(M)
+		nc.AddProtocolOptions(settings, stream)
 		// 面板路由按协议匹配时依赖内核嗅探；只识别协议，不改写目标地址。
 		// 未使用协议匹配的节点不开启，避免服务器先发数据的连接多等一次嗅探。
 		if len(model.RouteSniffProtocols(nc.Routes)) > 0 {

@@ -27,6 +27,29 @@ import (
 	"github.com/xtls/xray-core/proxy/vmess"
 )
 
+func TestNodeFieldsXrayProtocolSettings(t *testing.T) {
+	var node model.NodeSpec
+	const key = "streamSettings.sockopt.tcpKeepAliveInterval"
+	if err := json.Unmarshal([]byte(`{"protocol":"socks","server_port":1080,"protocol_options":{"streamSettings.sockopt.tcpKeepAliveInterval":3}}`), &node); err != nil {
+		t.Fatal(err)
+	}
+	copy := node.Clone()
+	copy.ProtocolOptions[key] = float64(4)
+	cfg := buildConfig(config.KernelConfig{}, &node, nil, kernel.TLSCert{})
+	inbound := cfg["inbounds"].([]M)[0]
+	settings := inbound["settings"].(M)
+	socket := inbound["streamSettings"].(M)["sockopt"].(M)
+	if socket["tcpKeepAliveInterval"] != float64(3) || inbound[key] != nil || settings["auth"] == nil {
+		t.Fatal("Xray 未在协议设置内应用扩展值，或内置认证被改写")
+	}
+	if err := json.Unmarshal([]byte(`{"protocol_options":{"accounts":"invalid"}}`), &node); err == nil {
+		t.Fatal("允许写入用户认证设置")
+	}
+	if err := json.Unmarshal([]byte(`{"protocol":"socks"}`), &node); err != nil || len(node.ProtocolOptions) != 0 {
+		t.Fatal("新快照未撤回上一次的扩展参数")
+	}
+}
+
 var testKernelCfg = config.KernelConfig{
 	Type:     "xray",
 	LogLevel: "warn",

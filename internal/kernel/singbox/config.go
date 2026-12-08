@@ -99,6 +99,7 @@ func buildConfigContext(ctx context.Context, kcfg config.KernelConfig, nc *model
 		configureRelayUsers(inbound, nc, users)
 	}
 	if inbound != nil {
+		nc.AddProtocolOptions(inbound, nil)
 		cfg["inbounds"] = []M{inbound}
 	}
 	if endpoints := buildRelayWireGuardEndpoints(nc); len(endpoints) > 0 {
