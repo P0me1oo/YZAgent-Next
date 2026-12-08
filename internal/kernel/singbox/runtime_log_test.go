@@ -217,3 +217,28 @@ func TestPanelLogLevelControlsActualSingBoxLogger(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeLogWriterSuppressesExpectedBlockOutboundErrors(t *testing.T) {
+	scope := t.Name()
+	var console bytes.Buffer
+	nlog.Init(&console, slog.LevelInfo, false)
+	defer nlog.Init(os.Stdout, slog.LevelInfo, false)
+
+	var published []nlog.Event
+	stop := nlog.Subscribe(scope, func(event nlog.Event) {
+		published = append(published, event)
+	})
+	defer stop()
+
+	writer := runtimeLogWriter{scope: scope, nodeID: 521}
+	writer.WriteMessage(blog.LevelError, "ERROR[2399] [534319168 0ms] connection: open connection to [0.0.0.1] using outbound/block[block]: operation not permitted")
+	writer.WriteMessage(blog.LevelError, "ERROR[2444] [3030039002 0ms] connection: listen packet connection using  using outbound/block[panel-block-12]: operation not permitted")
+	writer.WriteMessage(blog.LevelError, "ERROR[2301] [636505018 0ms] connection: open connection to [2401:3800:4002:800::1002]:443 using outbound/direct[direct]: dial tcp [2401:3800:4002:800::1002]:443: connect: network is unreachable")
+
+	if len(published) != 1 {
+		t.Fatalf("应仅过滤路由拦截出站错误并保留真实出站故障：got=%d events=%+v", len(published), published)
+	}
+	if published[0].Source != "singbox" || published[0].Level != "error" || published[0].NodeID != 521 {
+		t.Fatalf("保留日志元数据错误：%+v", published[0])
+	}
+}
