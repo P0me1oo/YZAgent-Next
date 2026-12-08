@@ -1,15 +1,16 @@
-# YZAgent-Next v7.0.0
+# YZAgent-Next v7.2.0
 
-配套 `YZboard Next v0.72.0`，全面升级面板实时通信架构：引入按需变速机器级聚合上报、长连接控制载荷直推与增量用户同步。
+配套 `YZboard Next v0.77.0`，升级内置双内核基线，新增 sing-box 连接多路复用与 TCP Brutal、协议扩展参数下发，并修复纯 IPv4 WireGuard 中转与健康检查/日志边界问题。
 
-- **按需变速机器级聚合上报**：将整机主机监控与当前机器全部托管节点的运行状态合并为单次 `machine.report` 上报（长连接断开时回退 `POST /api/v2/server/machine/report`），平时保持 3 秒巡航并在管理员打开后台时自动切换 1 秒实时高频，根目录磁盘容量按 15 秒缓存复用；零分配运维状态摘要比对跳过非紧急周期冗余拼装，同时完整保留待上报的用户实时用量与调度探针；移除旧 1 秒空载保活心跳、单节点独立状态上报、控制心跳捎带主机样本及单节点 10 秒隔离逻辑。
-- **长连接控制载荷直推**：直接消费面板推送的 `sync.nodes`、`sync.control`、`sync.forwarding`、`sync.traffic` 完整载荷，健康长连接在线期间停用 5 分钟周期全量对账与 60 秒流量额度轮询；`sync.nodes` 单飞去重防乱序覆盖，端口转发在冷启动或规则更新应用后即时评估并回报状态，远程维护与 Reality 检测完成立即唤醒上报。
-- **增量用户同步与亚秒级用量唤醒**：支持消费 `sync.users.delta` 原地合并用户增删改并在快照在途时暂存追平，热更新失败自动回滚并触发完整快照重同步；收到 `sync.telemetry` 用户观看名单时立即采样并唤醒上报，实现亚秒级首包响应；健康检查（`health.report`）、运行日志（`report.agent_log`）与路由拦截记录（`report.block_log`）优先复用同一机器长连接发送。
-- **协议精简与清理**：移除旧 `runtime.state`、`machine.state`、`/api/v2/server/realtime/*`、`/api/v2/server/machine/realtime/*`、握手 `machine_report` 能力协商字段及空载荷推送回退探测。
+- **连接多路复用、TCP Brutal 与 SS2022 复用竞态修复**：按面板配置为 sing-box 的 VLESS、VMess、Trojan、Shadowsocks 入站及代理中转前置出站启用连接复用、填充与 TCP Brutal（独立模式支持在 `standalone.node.multiplex.brutal` 配置服务端上下行带宽，机器模式由面板自动换算）；修复 Shadowsocks 2022 复用出站在服务端拒绝握手时并发读写与关闭连接的竞态。
+- **内置双内核升级**：内置 Xray 升级至官方 `v26.11.9` 基线（`YZ-Xray-core v26.13.0`），sing-box 升级至官方 `v1.14.8` 基线（固定 `YZ-sing-box` 提交），同步适配新版直连解析与入站/出站生命周期接口。
+- **面板协议扩展参数**：支持接收面板插件下发的协议扩展标量参数（`protocol_options`）并写入 sing-box 或 Xray 入站协议设置（如 Hysteria 2 忽略客户端声明带宽），用户认证与受保护核心参数继续由 Agent 严格管理。
+- **纯 IPv4 WireGuard 中转修复**：修复 Linux 整机或隧道网卡禁用 IPv6 时系统 WireGuard 中转重载失败并停止入口的问题，禁用 IPv6 时自动仅配置 IPv4 地址与对端路由，双栈环境保持双栈行为。
+- **健康检查、防火墙告警与日志优化**：修复 Linux 上 IPv6 通配 UDP 监听的双栈校验误判；手动立即健康检查保留运行会话标识并按目标落地后缀优先探测指定落地；落地防火墙待定告警按内容去重并消除重复措辞；过滤 sing-box 路由拦截出站（`outbound/block`）预期的 `operation not permitted` 报错日志。
 
-## 更新要求
+## 更新说明
 
-> [!WARNING]
-> 本次包含与面板的双向不兼容协议变更，**必须与 `YZboard Next v0.72.0` 在同一维护窗口同步升级**，不可与 `<= v0.71.x` 旧版面板混用。
+- 从 `v7.0.0` 可直接平滑升级；如需启用 sing-box 连接多路复用与 TCP Brutal，请同步升级面板至 `YZboard Next v0.76.0`，且启用 TCP Brutal 的节点服务器须为 Linux 并已加载 `tcp-brutal` 内核模块。
+- 若从 `<= v6.x` 跨版本升级，仍须与面板在同一维护窗口同步更新。
 
 提供 Linux amd64、arm64 程序、安装脚本、构建来源核验清单、SHA-256 校验清单及 Ed25519 签名文件。

@@ -4,7 +4,7 @@
 
 本地配置与日志加密、恢复和查看命令见[隐私保护](docs/log-privacy.md)。
 
-当前源码版本 v7.0.0，配套 Next 0.72.0。版本更新日志见 [CHANGELOG.md](CHANGELOG.md)。
+当前源码版本 v7.2.0，配套 Next 0.77.0。版本更新日志见 [CHANGELOG.md](CHANGELOG.md)。
 
 [YZboard-Next](../YZboard-Next) 的节点程序，支持 `sing-box` / `xray-core` 双核心。
 
@@ -25,7 +25,8 @@
 - HY2 ECH：`yz.22` 配合面板 `1.12.0` 支持 ECH 前置入口，已验证 sing-box／Mihomo 客户端、中转混淆、密钥轮换和流量累计
 - 默认内核：新建使用 sing-box，VLESS 使用 Xray；机器模式按面板节点分别选择，已有配置保持原内核
 - 时间校准：为依赖时间戳的 Shadowsocks 2022 链路提供进程内 NTP 校准
-- sing-box：以官方 `v1.14.0` 为基线，保留用户和路由热更新、Mieru，并修复中转检测发现的 gRPC 与 SS2022 关闭竞争
+- sing-box 的 VLESS、VMess、Trojan 和 Shadowsocks 入站均支持连接多路复用。启用 TCP Brutal 时，节点服务器需加载 Linux `tcp-brutal` 内核模块。独立模式下，`standalone.node.multiplex.brutal` 的 `up_mbps` 和 `down_mbps` 分别填写服务端发送和接收带宽，单位为 Mbps。机器模式由面板自动换算方向。
+- 内置内核：Xray 基于官方 `v26.11.9`，sing-box 基于官方 `v1.14.8`。实际使用的 YZ 提交可用 `yz-agent version` 查看。
 - 可靠性：`yz.19` 让配置、重载和用户应用失败直接进入停止/失败状态，不自动恢复旧配置；同时保留空用户同步、内核重载和退出流量结算修复
 - 故障隔离：单个节点端口冲突或配置错误只停止自身，其他节点继续服务；整体 `/healthz` 返回 503 表示至少有一项失败，不代表所有节点停止。
 
@@ -140,6 +141,10 @@ systemd 日志由 journal 提供；OpenRC 的 `yz-agent` 日志写入 `/var/log/
 - 自定义路由：[docs/custom-routes.md](docs/custom-routes.md)
 - 自定义出站：[docs/custom-outbounds.md](docs/custom-outbounds.md)
 - DNS 服务商与 ACME DNS-01：[docs/dns-providers.md](docs/dns-providers.md)
+
+## 面板协议扩展字段
+
+面板 0.75.0 起也能通过插件声明为现有协议补充标量参数。Agent 7.1.0 将服务端参数写入 sing-box 入站或 Xray 入站的协议设置，用户认证和监听仍由 Agent 管理。[节点字段声明](../YZboard-Next/docs/plugins.md#协议扩展字段)
 
 ## YZboard Next 的 Shadowsocks 插件
 
