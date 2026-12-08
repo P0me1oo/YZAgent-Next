@@ -24,6 +24,16 @@ func listener(
 	pid int32,
 	read func(context.Context, int32) ([]gnet.ConnectionStat, error),
 ) (bool, error) {
+	return listenerWithDualStack(ctx, address, pid, read, tcpDualStackListener)
+}
+
+func listenerWithDualStack(
+	ctx context.Context,
+	address string,
+	pid int32,
+	read func(context.Context, int32) ([]gnet.ConnectionStat, error),
+	checkDualStack func(gnet.ConnectionStat) (bool, error),
+) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -55,7 +65,7 @@ func listener(
 		if !ipv6Wildcard || !target.Is4() {
 			continue
 		}
-		listening, err := dualStackListener(connection)
+		listening, err := checkDualStack(connection)
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
@@ -71,11 +81,11 @@ func ListenerNetwork(ctx context.Context, network, address string) (bool, error)
 	if network == "tcp" {
 		return Listener(ctx, address)
 	}
-	return listener(ctx, address, int32(os.Getpid()), func(ctx context.Context, pid int32) ([]gnet.ConnectionStat, error) {
+	return listenerWithDualStack(ctx, address, int32(os.Getpid()), func(ctx context.Context, pid int32) ([]gnet.ConnectionStat, error) {
 		items, err := processNetworkConnections(ctx, pid, "udp")
 		for i := range items {
 			items[i].Status = "LISTEN"
 		}
 		return items, err
-	})
+	}, udpDualStackListener)
 }

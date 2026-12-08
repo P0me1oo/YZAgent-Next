@@ -17,6 +17,14 @@ func processNetworkConnections(ctx context.Context, pid int32, network string) (
 	return gnet.ConnectionsPidWithContext(ctx, network, pid)
 }
 
+func tcpDualStackListener(connection gnet.ConnectionStat) (bool, error) {
+	return dualStackListener(connection)
+}
+
+func udpDualStackListener(connection gnet.ConnectionStat) (bool, error) {
+	return dualStackListener(connection)
+}
+
 func dualStackListener(connection gnet.ConnectionStat) (bool, error) {
 	if connection.Pid != int32(os.Getpid()) {
 		return false, nil

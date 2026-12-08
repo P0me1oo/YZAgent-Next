@@ -45,7 +45,15 @@ func processNetworkConnections(ctx context.Context, pid int32, network string) (
 	return connections, nil
 }
 
-func dualStackListener(connection gnet.ConnectionStat) (bool, error) {
+func tcpDualStackListener(connection gnet.ConnectionStat) (bool, error) {
+	return dualStackSocket(connection, unix.SOCK_STREAM)
+}
+
+func udpDualStackListener(connection gnet.ConnectionStat) (bool, error) {
+	return dualStackSocket(connection, unix.SOCK_DGRAM)
+}
+
+func dualStackSocket(connection gnet.ConnectionStat, expectedKind int) (bool, error) {
 	if connection.Pid != int32(os.Getpid()) {
 		return false, nil
 	}
@@ -78,15 +86,17 @@ func dualStackListener(connection gnet.ConnectionStat) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if kind != unix.SOCK_STREAM {
+	if kind != expectedKind {
 		return false, nil
 	}
-	accepting, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ACCEPTCONN)
-	if err != nil {
-		return false, err
-	}
-	if accepting != 1 {
-		return false, nil
+	if expectedKind == unix.SOCK_STREAM {
+		accepting, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ACCEPTCONN)
+		if err != nil {
+			return false, err
+		}
+		if accepting != 1 {
+			return false, nil
+		}
 	}
 	// IPv6 通配监听只有明确关闭 IPV6_V6ONLY 时才覆盖 IPv4。
 	v6only, err := unix.GetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_V6ONLY)

@@ -84,6 +84,72 @@ func TestListenerConfiguredIPv4WildcardAcceptsGoDualStackListener(t *testing.T) 
 	}
 }
 
+func TestUDPListenerIPv6WildcardChecksActualIPv4Support(t *testing.T) {
+	addr, err := net.ResolveUDPAddr("udp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dual, err := net.ListenUDP("udp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wanted := net.JoinHostPort("0.0.0.0", strconv.Itoa(dual.LocalAddr().(*net.UDPAddr).Port))
+	if got, err := ListenerNetwork(t.Context(), "udp", wanted); err != nil || !got {
+		dual.Close()
+		t.Fatalf("双栈 UDP %s 未识别 IPv4 通配监听 %s：got=%v error=%v", dual.LocalAddr(), wanted, got, err)
+	}
+	dual.Close()
+	if got, err := ListenerNetwork(t.Context(), "udp", wanted); err != nil || got {
+		t.Fatalf("已关闭的双栈 UDP 仍被判为监听：%v %v", got, err)
+	}
+
+	cfg := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
+		var optionErr error
+		if err := raw.Control(func(fd uintptr) {
+			optionErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_V6ONLY, 1)
+		}); err != nil {
+			return err
+		}
+		return optionErr
+	}}
+	v6Only, err := cfg.ListenPacket(t.Context(), "udp6", "[::]:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v6Only.Close()
+	v6Port := strconv.Itoa(v6Only.LocalAddr().(*net.UDPAddr).Port)
+	if got, err := ListenerNetwork(t.Context(), "udp", net.JoinHostPort("0.0.0.0", v6Port)); err != nil || got {
+		t.Fatalf("仅 IPv6 的 UDP 套接字误判覆盖 IPv4：got=%v error=%v", got, err)
+	}
+	if got, err := ListenerNetwork(t.Context(), "udp", net.JoinHostPort("::", v6Port)); err != nil || !got {
+		t.Fatalf("仅 IPv6 的 UDP 套接字未识别 IPv6 监听：got=%v error=%v", got, err)
+	}
+
+	// 描述符复用为 TCP 套接字时，不能冒充双栈 UDP 监听。
+	tcpSocket, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcpSocket.Close()
+	rawFile, err := tcpSocket.(*net.TCPListener).File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawFile.Close()
+	tcpPort := tcpSocket.Addr().(*net.TCPAddr).Port
+	pid := int32(os.Getpid())
+	fakeUDP := gnet.ConnectionStat{
+		Pid: pid, Fd: uint32(rawFile.Fd()), Status: "LISTEN",
+		Laddr: gnet.Addr{IP: "::", Port: uint32(tcpPort)},
+	}
+	got, err := listenerWithDualStack(t.Context(), net.JoinHostPort("0.0.0.0", strconv.Itoa(tcpPort)), pid,
+		func(context.Context, int32) ([]gnet.ConnectionStat, error) { return []gnet.ConnectionStat{fakeUDP}, nil },
+		udpDualStackListener)
+	if err != nil || got {
+		t.Fatalf("TCP 套接字被误认为双栈 UDP 监听：got=%v error=%v", got, err)
+	}
+}
+
 func TestListenerRejectsStaleDualStackSocketRecords(t *testing.T) {
 	for _, name := range []string{
 		"closed", "regular file", "UDP", "not listening", "different port", "specific IPv6", "different process",
