@@ -127,7 +127,7 @@ func newAnyTLSInbound(ctx context.Context, router adapter.Router, logger log.Con
 	return inb, nil
 }
 
-func (h *anytlsInbound) Start(stage adapter.StartStage) error {
+func (h *anytlsInbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	if stage != adapter.StartStateStart {
 		return nil
 	}
@@ -135,12 +135,13 @@ func (h *anytlsInbound) Start(stage adapter.StartStage) error {
 		if err := h.tlsConfig.Start(); err != nil {
 			return err
 		}
+		scope.Add(h.tlsConfig.Close)
 	}
-	return h.listener.Start()
-}
-
-func (h *anytlsInbound) Close() error {
-	return common.Close(h.listener, h.tlsConfig)
+	if err := h.listener.Start(); err != nil {
+		return err
+	}
+	scope.Add(h.listener.Close)
+	return nil
 }
 
 func (h *anytlsInbound) UpdateUsers(users []option.AnyTLSUser) error {
@@ -235,7 +236,7 @@ func newAnyTLSOutbound(ctx context.Context, _ adapter.Router, logger log.Context
 	return out, nil
 }
 
-func (h *anytlsOutbound) Start(stage adapter.StartStage) error {
+func (h *anytlsOutbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	if stage != adapter.StartStateInitialize {
 		return nil
 	}
@@ -243,16 +244,13 @@ func (h *anytlsOutbound) Start(stage adapter.StartStage) error {
 	if err != nil {
 		return err
 	}
+	scope.Add(client.Close)
 	h.client = client
 	h.uotClient = &singUOT.Client{
 		Dialer:  anytlsDialer(client.DialContext),
 		Version: singUOT.Version,
 	}
 	return nil
-}
-
-func (h *anytlsOutbound) Close() error {
-	return common.Close(common.PtrOrNil(h.client))
 }
 
 type anytlsDialer func(ctx context.Context, destination singM.Socksaddr) (net.Conn, error)
@@ -429,8 +427,16 @@ func (h *vlessOutbound) InterfaceUpdated(context.Context) {
 	}
 }
 
-func (h *vlessOutbound) Close() error {
-	return common.Close(common.PtrOrNil(h.multiplexDialer), h.transport)
+func (h *vlessOutbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+	if stage == adapter.StartStateInitialize {
+		if h.transport != nil {
+			scope.Add(h.transport.Close)
+		}
+		if h.multiplexDialer != nil {
+			scope.Add(h.multiplexDialer.Close)
+		}
+	}
+	return nil
 }
 
 type vlessOutboundDialer vlessOutbound
@@ -576,15 +582,15 @@ func newSS2022SingleInbound(ctx context.Context, router adapter.Router, logger l
 	return inb, nil
 }
 
-func (h *ss2022SingleInbound) Start(stage adapter.StartStage) error {
+func (h *ss2022SingleInbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	if stage != adapter.StartStateStart {
 		return nil
 	}
-	return h.listener.Start()
-}
-
-func (h *ss2022SingleInbound) Close() error {
-	return h.listener.Close()
+	if err := h.listener.Start(); err != nil {
+		return err
+	}
+	scope.Add(h.listener.Close)
+	return nil
 }
 
 //nolint:staticcheck
@@ -689,15 +695,15 @@ func newSS2022RelayInbound(ctx context.Context, router adapter.Router, logger lo
 	return inb, nil
 }
 
-func (h *ss2022RelayInbound) Start(stage adapter.StartStage) error {
+func (h *ss2022RelayInbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	if stage != adapter.StartStateStart {
 		return nil
 	}
-	return h.listener.Start()
-}
-
-func (h *ss2022RelayInbound) Close() error {
-	return h.listener.Close()
+	if err := h.listener.Start(); err != nil {
+		return err
+	}
+	scope.Add(h.listener.Close)
+	return nil
 }
 
 //nolint:staticcheck

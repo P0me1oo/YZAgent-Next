@@ -13,6 +13,15 @@ import (
 	N "github.com/sagernet/sing/common/network"
 )
 
+func TestGuardedDirectPacketDestination(t *testing.T) {
+	outbound := &sourceBoundDirect{guarded: true}
+	destination := singM.Socksaddr{Addr: netip.MustParseAddr("::ffff:127.0.0.1"), Port: 53}
+	conn, address, err := outbound.ListenPacketWithDestination(t.Context(), destination)
+	if err == nil || conn != nil || address.IsValid() {
+		t.Fatalf("受保护的 UDP 出站应拒绝本地地址，得到 conn=%v address=%v err=%v", conn, address, err)
+	}
+}
+
 func TestLegacyDirectOutboundMappedDestination(t *testing.T) {
 	node := runtimeNode(t, "shadowsocks2022-128")
 	node.CustomOutbounds = []model.OutboundConfig{{Tag: "direct", Protocol: "direct", Settings: M{

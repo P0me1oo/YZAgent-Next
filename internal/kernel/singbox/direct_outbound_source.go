@@ -13,6 +13,7 @@ import (
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
+	"github.com/sagernet/sing-box/common/dialer"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/log"
@@ -161,9 +162,13 @@ func (s *sourceBoundDirect) resolvePublic(ctx context.Context, destination singM
 	if s.dns == nil {
 		return nil, fmt.Errorf("直连出站缺少域名解析器")
 	}
-	options, err := adapter.DNSQueryOptionsFrom(ctx, s.resolver)
-	if err != nil {
-		return nil, err
+	var options adapter.DNSQueryOptions
+	if s.resolver != nil && s.resolver.Server != "" {
+		var err error
+		options, err = dialer.NewDNSQueryOptions(ctx, s.resolver, false)
+		if err != nil {
+			return nil, err
+		}
 	}
 	addresses, err := s.dns.Lookup(ctx, destination.Fqdn, options)
 	if err != nil {
@@ -205,6 +210,18 @@ func (s *sourceBoundDirect) ListenPacket(ctx context.Context, destination singM.
 	return s.wrapPacketConn(ctx, conn, err)
 }
 
+func (s *sourceBoundDirect) ListenPacketWithDestination(ctx context.Context, destination singM.Socksaddr) (net.PacketConn, netip.Addr, error) {
+	if s.guarded && destination.IsFqdn() {
+		return s.ListenSerialNetworkPacket(ctx, destination, nil, nil)
+	}
+	if err := s.checkDestination(destination); err != nil {
+		return nil, netip.Addr{}, err
+	}
+	conn, address, err := s.Outbound.ListenPacketWithDestination(ctx, destination.Unwrap())
+	conn, err = s.wrapPacketConn(ctx, conn, err)
+	return conn, address, err
+}
+
 func (s *sourceBoundDirect) DialParallel(ctx context.Context, network string, destination singM.Socksaddr, addresses []netip.Addr) (net.Conn, error) {
 	filtered, err := s.checkedAddresses(ctx, destination, addresses)
 	if err != nil {
@@ -214,23 +231,23 @@ func (s *sourceBoundDirect) DialParallel(ctx context.Context, network string, de
 }
 
 func (s *sourceBoundDirect) DialParallelNetwork(ctx context.Context, network string, destination singM.Socksaddr, addresses []netip.Addr,
-	strategy *C.NetworkStrategy, networkType, fallbackNetworkType []C.InterfaceType, fallbackDelay time.Duration,
+	strategy *C.NetworkStrategy, fallbackDelay time.Duration,
 ) (net.Conn, error) {
 	filtered, err := s.checkedAddresses(ctx, destination, addresses)
 	if err != nil {
 		return nil, err
 	}
-	return s.Outbound.DialParallelNetwork(ctx, network, destination.Unwrap(), filtered, strategy, networkType, fallbackNetworkType, fallbackDelay)
+	return s.Outbound.DialParallelNetwork(ctx, network, destination.Unwrap(), filtered, strategy, fallbackDelay)
 }
 
 func (s *sourceBoundDirect) ListenSerialNetworkPacket(ctx context.Context, destination singM.Socksaddr, addresses []netip.Addr,
-	strategy *C.NetworkStrategy, networkType, fallbackNetworkType []C.InterfaceType, fallbackDelay time.Duration,
+	strategy *C.NetworkStrategy,
 ) (net.PacketConn, netip.Addr, error) {
 	filtered, err := s.checkedAddresses(ctx, destination, addresses)
 	if err != nil {
 		return nil, netip.Addr{}, err
 	}
-	conn, address, err := s.Outbound.ListenSerialNetworkPacket(ctx, destination.Unwrap(), filtered, strategy, networkType, fallbackNetworkType, fallbackDelay)
+	conn, address, err := s.Outbound.ListenSerialNetworkPacket(ctx, destination.Unwrap(), filtered, strategy)
 	conn, err = s.wrapPacketConn(ctx, conn, err)
 	return conn, address, err
 }

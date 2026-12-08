@@ -340,13 +340,8 @@ func (s *SingBox) stopImmediately(immediate bool) {
 		return
 	}
 
-	// Step 1: close all listen sockets so no new connections are accepted.
-	// im.Close() sets m.started=false so the subsequent box.Close() call is a no-op
-	// for inbounds (avoids double-close), but box.Close() still tears down routers
-	// and outbounds.
-	if im := service.FromContext[adapter.InboundManager](s.ctx); im != nil {
-		_ = im.Close()
-	}
+	// 先释放入站监听，再等待现有连接排空。内核会统一回收其余资源。
+	_ = s.box.Inbound().Close()
 
 	// Step 2: wait for in-flight connections to drain naturally (best-effort).
 	if s.connTracker != nil && !immediate {

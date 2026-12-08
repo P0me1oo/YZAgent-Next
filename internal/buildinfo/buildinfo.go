@@ -8,16 +8,16 @@ import (
 
 const (
 	// Xray 上游和 YZ fork 的发布标识必须指向固定引用，不能使用移动分支。
-	XrayUpstreamTag    = "v26.10.31"
-	XrayUpstreamCommit = "a4a3dff5b20c2faae567b742c172c7b95e75c083"
-	XrayForkVersion    = "v26.12.0"
-	XrayForkCommit     = "36f4516090e3e2fe88dcbe0840126582cd6fb795"
+	XrayUpstreamTag    = "v26.11.9"
+	XrayUpstreamCommit = "676eaf66f8f05d4d558ee7a74b4736623d3feeb9"
+	XrayForkVersion    = "v26.13.0"
+	XrayForkCommit     = "750a943fa0d3db1d092f7e642a4beb41841a82ef"
 
 	// sing-box 的 require 版本和 replace 后实际使用的版本需要同时记录。
-	SingBoxRequestedVersion = "v1.14.0"
-	SingBoxResolvedVersion  = "v1.16.1"
-	SingBoxUpstreamCommit   = "0b8995879f29a9b98ee027bc17b75e101445b238"
-	SingBoxForkCommit       = "985d201591c763ccf7ff7473b4f0a714ac804570"
+	SingBoxRequestedVersion = "v1.14.8"
+	SingBoxResolvedVersion  = "v1.16.2-0.20261208175556-7e7780a1370b"
+	SingBoxUpstreamCommit   = "b5576563db0e9cd475f2140d40c269e99dab0085"
+	SingBoxForkCommit       = "7e7780a1370b299130ae6f601a66b700847a6d1b"
 )
 
 // ModuleVersion 返回构建产物中嵌入的模块版本。
