@@ -33,11 +33,14 @@ func (s *Service) updateHealth(ctx context.Context) {
 	if s.runtime.err != nil {
 		runtime = "failed"
 	}
-	key := computeKernelConfigHash(cfg) + "|" + s.runtime.applied.TLSHash
+	runKey := computeKernelConfigHash(cfg) + "|" + s.runtime.applied.TLSHash
+	key := runKey
 	if c != nil {
-		key += "|" + c.Generation + "|" + c.URL + "|" + c.Request
+		runKey += "|" + c.Generation + "|" + c.URL
+		key = runKey + "|" + c.Request
 	}
-	changed := key != ops.probeConfig || runtime != ops.probeRuntime
+	runChanged := runKey != ops.probeRunKey || runtime != ops.probeRuntime
+	changed := runChanged || key != ops.probeConfig
 	if changed || c == nil || !c.Enabled {
 		if ops.probeCancel != nil {
 			ops.probeCancel()
@@ -45,18 +48,19 @@ func (s *Service) updateHealth(ctx context.Context) {
 		}
 		ops.probe.Store(nil)
 		ops.lastProbe = time.Time{}
-		if runtime != ops.probeRuntime || key != ops.probeConfig {
+		if runChanged && c != nil && c.Enabled {
 			var token [16]byte
 			rand.Read(token[:])
 			ops.run = fmt.Sprintf("%x", token)
 		}
+		ops.probeRunKey = runKey
 		ops.probeConfig = key
 		ops.probeRuntime = runtime
 	}
 	if c == nil || !c.Enabled || (!running && c.Generation == "") {
 		return
 	}
-	if result := ops.probe.Load(); result != nil && c.Generation != "" && (result.Generation != c.Generation || result.Request != c.Request || result.Run != ops.run) {
+	if result := ops.probe.Load(); result != nil && c.Generation != "" && (result.Generation != c.Generation || !result.MatchesRequest(c.Request) || result.Run != ops.run) {
 		ops.probe.Store(nil)
 	}
 	if result := ops.probe.Load(); result != nil && c.Generation != "" {
@@ -130,12 +134,23 @@ func (s *Service) updateHealth(ctx context.Context) {
 	routes := map[string]int{"": 0}
 	if cfg.Relay != nil && cfg.Relay.IsEntry() {
 		count := len(cfg.Relay.Children)
-		for i := 0; i < min(count, 4); i++ {
+		targetLanding := parseHealthRequestLanding(request)
+		if targetLanding > 0 {
+			for _, child := range cfg.Relay.Children {
+				if child.NodeID == targetLanding {
+					routes[child.Tag] = child.NodeID
+					break
+				}
+			}
+		}
+		for i := 0; i < count && len(routes)-1 < min(count, 4); i++ {
 			child := cfg.Relay.Children[(ops.probeNext+i)%count]
 			routes[child.Tag] = child.NodeID
 		}
-		if count > 0 {
+		if count > 4 {
 			ops.probeNext = (ops.probeNext + 4) % count
+		} else {
+			ops.probeNext = 0
 		}
 	}
 	run := ops.run
@@ -154,6 +169,7 @@ func (s *Service) updateHealth(ctx context.Context) {
 		defer cancel()
 		start := time.Now()
 		result := &healthcheck.Result{ID: fmt.Sprintf("%d", start.UnixNano()), Run: run, Generation: generation, Request: request, ConfigHash: configHash, Checked: start.Unix(), Status: "ok", Target: target, Source: "节点本机", Steps: []healthcheck.Step{}, Routes: []healthcheck.Route{}}
+		result.SetExpectedRequest(request)
 		if !running {
 			status := "failed"
 			result.Status = "failed"
@@ -273,15 +289,7 @@ func (s *Service) updateHealth(ctx context.Context) {
 			}
 		}
 		result.Duration = time.Since(start).Milliseconds()
-		if generation == "" {
-			result.Run = ""
-			result.Request = ""
-			result.Duration = 0
-		}
-		limit := 1900
-		if generation == "" {
-			limit = 200
-		}
+		const limit = 1900
 		for i := range result.Steps {
 			value := scrub(result.Steps[i].Error)
 			if len(value) > limit {
@@ -300,6 +308,18 @@ func (s *Service) updateHealth(ctx context.Context) {
 			ops.probe.Store(result)
 		}
 	}()
+}
+
+func parseHealthRequestLanding(request string) int {
+	_, suffix, ok := strings.Cut(request, ".")
+	if !ok || suffix == "" {
+		return 0
+	}
+	id, err := strconv.Atoi(suffix)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
 }
 
 func healthClient(ctx context.Context, raw map[string]any) (healthcheck.DialFunc, func(), error) {

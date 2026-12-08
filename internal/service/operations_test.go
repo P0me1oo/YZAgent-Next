@@ -276,3 +276,60 @@ func TestHealthErrorsPreserveCauseWithoutCredentials(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestImmediateHealthRequestPreservesRuntimeSessionAndPrioritizesTargetLanding(t *testing.T) {
+	if got := parseHealthRequestLanding("req.208"); got != 208 {
+		t.Fatalf("解析目标落地编号错误：%d", got)
+	}
+	if got := parseHealthRequestLanding("req"); got != 0 {
+		t.Fatalf("无落地后缀的请求不应返回落地编号：%d", got)
+	}
+
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	children := make([]model.RelayChild, 8)
+	for i := range children {
+		children[i] = model.RelayChild{NodeID: 201 + i, Tag: "relay-" + string(rune('a'+i))}
+	}
+	s := newTestService(&fakeKernel{running: true})
+	s.runtime.lastUsers = []model.UserSpec{{ID: 1}}
+	s.runtime.lastConfig = &model.NodeSpec{
+		Protocol:    "vless",
+		ListenIP:    "127.0.0.1",
+		ServerPort:  listener.Addr().(*net.TCPAddr).Port,
+		Relay:       &model.RelayConfig{Mode: "entry", Children: children},
+		HealthCheck: &model.HealthCheckConfig{Enabled: true, Generation: "gen-1", URL: "https://127.0.0.1/check", Interval: 300, Request: "req-1"},
+	}
+
+	s.updateOperations(t.Context())
+	initialRun := s.telemetry.operations.run
+	deadline := time.After(2 * time.Second)
+	for s.telemetry.operations.probe.Load() == nil || s.telemetry.operations.probing.Load() {
+		select {
+		case <-deadline:
+			t.Fatal("初次健康检查未完成")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	s.updateOperations(t.Context())
+	if s.telemetry.operations.snapshot.Load().Health == nil {
+		t.Fatal("已完成健康结果不应从运行快照中丢失")
+	}
+
+	s.runtime.lastConfig.HealthCheck.Request = "req-2.208"
+	s.updateOperations(t.Context())
+	if s.telemetry.operations.run != initialRun {
+		t.Fatalf("手动检查请求不应重置运行会话标识：%s -> %s", initialRun, s.telemetry.operations.run)
+	}
+	for s.telemetry.operations.probe.Load() == nil || s.telemetry.operations.probing.Load() {
+		select {
+		case <-deadline:
+			t.Fatal("立即检查未完成")
+		case <-time.After(time.Millisecond):
+		}
+	}
+}

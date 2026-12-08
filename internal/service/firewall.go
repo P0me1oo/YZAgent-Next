@@ -168,6 +168,7 @@ func (s *Service) stopKernelFor(cause error) {
 		s.telemetry.operations.probeCancel = nil
 	}
 	s.telemetry.operations.probe.Store(nil)
+	s.telemetry.operations.probeRunKey = ""
 	s.telemetry.operations.probeConfig = ""
 	s.telemetry.operations.probeRuntime = "stopped"
 

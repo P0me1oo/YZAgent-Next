@@ -23,18 +23,35 @@ type Step struct {
 	Error  string `json:"error,omitempty"`
 }
 type Result struct {
-	Run        string  `json:"run,omitempty"`
-	Generation string  `json:"generation,omitempty"`
-	Request    string  `json:"request,omitempty"`
-	Duration   int64   `json:"duration_ms,omitempty"`
-	ConfigHash string  `json:"config_hash"`
-	ID         string  `json:"id"`
-	Checked    int64   `json:"checked_at"`
-	Status     string  `json:"status"`
-	Target     string  `json:"target"`
-	Source     string  `json:"source"`
-	Steps      []Step  `json:"steps"`
-	Routes     []Route `json:"routes,omitempty"`
+	expectedRequest string
+	Run             string  `json:"run,omitempty"`
+	Generation      string  `json:"generation,omitempty"`
+	Request         string  `json:"request,omitempty"`
+	Duration        int64   `json:"duration_ms,omitempty"`
+	ConfigHash      string  `json:"config_hash"`
+	ID              string  `json:"id"`
+	Checked         int64   `json:"checked_at"`
+	Status          string  `json:"status"`
+	Target          string  `json:"target"`
+	Source          string  `json:"source"`
+	Steps           []Step  `json:"steps"`
+	Routes          []Route `json:"routes,omitempty"`
+}
+
+func (r *Result) SetExpectedRequest(request string) {
+	if r != nil {
+		r.expectedRequest = request
+	}
+}
+
+func (r *Result) MatchesRequest(request string) bool {
+	if r == nil {
+		return false
+	}
+	if r.Request != "" {
+		return r.Request == request
+	}
+	return r.expectedRequest == request
 }
 type Route struct {
 	Tag    string `json:"tag"`

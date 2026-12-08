@@ -36,6 +36,7 @@ type operationsState struct {
 	probeAddressKey   string
 	probeCancel       context.CancelFunc
 	probeRuntime      string
+	probeRunKey       string
 	probeConfig       string
 	probeNext         int
 	healthReportBusy  atomic.Bool
@@ -188,7 +189,7 @@ func (s *Service) updateOperations(ctx context.Context) {
 			snapshot.RelayFirewall = "applied"
 		}
 	}
-	if c == nil || !c.Enabled || snapshot.Health != nil && (snapshot.Health.ConfigHash != snapshot.ConfigHash || snapshot.Health.Generation != c.Generation || snapshot.Health.Target != c.URL || snapshot.Health.Request != c.Request || c.Generation != "" && snapshot.Health.Run != ops.run) {
+	if c == nil || !c.Enabled || snapshot.Health != nil && (snapshot.Health.ConfigHash != snapshot.ConfigHash || snapshot.Health.Generation != c.Generation || snapshot.Health.Target != c.URL || !snapshot.Health.MatchesRequest(c.Request) || snapshot.Health.Run != ops.run) {
 		snapshot.Health = nil
 	}
 	if c == nil || !c.Enabled || !s.runtime.kernel.IsRunning() {
