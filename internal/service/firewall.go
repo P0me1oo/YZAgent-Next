@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -117,13 +117,11 @@ func (s *Service) updateFirewall(ctx context.Context, node *model.NodeSpec, user
 	if err := apply(ctx, s.runtime.timeConsumer, prepared, s.cfg.Kernel.Type); err != nil {
 		s.clearAppliedFirewall()
 		if !node.SourcePolicy.Enabled() && (node.HasRelayFirewall() || node.IsRelayLanding() && node.Relay.EntryNodeID > 0) {
-			text := []rune(nlog.Sanitize(fmt.Sprintf("落地防火墙核对失败，保留原规则并重试：%v", err)))
-			if len(text) > 300 {
-				text = text[:300]
+			message := formatRelayFirewallWarning(err)
+			prev := s.firewall.notice.Swap(&message)
+			if prev == nil || *prev != message {
+				s.logger().Warn(message)
 			}
-			message := string(text)
-			s.firewall.notice.Store(&message)
-			s.logger().Warn(message)
 			return true
 		}
 		s.failRuntime("应用防火墙规则失败", node, users, err)
@@ -153,6 +151,19 @@ func (s *Service) retrySourceFirewall(ctx context.Context) {
 
 func computeKernelConfigHash(node *model.NodeSpec) string {
 	return node.KernelHash()
+}
+
+func formatRelayFirewallWarning(err error) string {
+	reason := nlog.Sanitize(err.Error())
+	prefix := "落地防火墙核对失败，保留原规则并重试："
+	if strings.Contains(reason, "保留原") {
+		prefix = "落地防火墙核对失败，将自动重试："
+	}
+	text := []rune(prefix + reason)
+	if len(text) > 300 {
+		text = text[:300]
+	}
+	return string(text)
 }
 
 // 停止监听后再清理规则。退出上下文已经取消时仍给清理操作独立的执行时间。
