@@ -15,10 +15,41 @@ case "$1" in
     test "${#selected[@]}" -gt 0
     go test -mod=readonly -v -race -count=1 -timeout=20m -exec 'sudo -E' -tags "$tags" "${selected[@]}"
     ;;
-  go-singbox|go-xray)
+  go-singbox-wg-xray)
     sudo modprobe tun
     sudo modprobe tcp_bbr
-    go test -mod=readonly -v -race -count=1 -timeout=20m -exec 'sudo -E' -tags "$tags" "./internal/kernel/${1#go-}"
+    go test -mod=readonly -v -race -count=1 -timeout=15m -exec 'sudo -E' -tags "$tags" -run '^TestWireGuardRelayRuntime$/^xray/' ./internal/kernel/singbox
+    ;;
+  go-singbox-wg-singbox)
+    sudo modprobe tun
+    sudo modprobe tcp_bbr
+    go test -mod=readonly -v -race -count=1 -timeout=15m -exec 'sudo -E' -tags "$tags" -run '^TestWireGuardRelayRuntime$/^singbox/' ./internal/kernel/singbox
+    ;;
+  go-singbox-health)
+    sudo modprobe tun
+    sudo modprobe tcp_bbr
+    go test -mod=readonly -v -race -count=1 -timeout=15m -exec 'sudo -E' -tags "$tags" -run '^TestHealthActualChainsFailureAndRecovery$' ./internal/kernel/singbox
+    ;;
+  go-singbox-lifecycle)
+    sudo modprobe tun
+    sudo modprobe tcp_bbr
+    go test -mod=readonly -v -race -count=1 -timeout=15m -exec 'sudo -E' -tags "$tags" -run '^(TestSingBoxRuntimeUserLifecycle|TestSingBoxRuntimeUDPUserLifecycle|TestXrayVLESSHealthWithSingboxSSLanding)$' ./internal/kernel/singbox
+    ;;
+  go-singbox-policy)
+    sudo modprobe tun
+    sudo modprobe tcp_bbr
+    go test -mod=readonly -v -race -count=1 -timeout=15m -exec 'sudo -E' -tags "$tags" -run '^(TestBlockLogRulesTCPUDPReloadAndDisabled|TestBlockLogRelayKeepsLandingUnknownAndEntryUser|TestRouteConditionsRuntime|TestSourcePolicyRuntime|TestSourcePolicyRelayRuntime|TestSourcePolicyModesRuntime)$' ./internal/kernel/singbox
+    ;;
+  go-singbox-core)
+    sudo modprobe tun
+    sudo modprobe tcp_bbr
+    split_regex='^(TestWireGuardRelayRuntime|TestHealthActualChainsFailureAndRecovery|TestSingBoxRuntimeUserLifecycle|TestSingBoxRuntimeUDPUserLifecycle|TestXrayVLESSHealthWithSingboxSSLanding|TestBlockLogRulesTCPUDPReloadAndDisabled|TestBlockLogRelayKeepsLandingUnknownAndEntryUser|TestRouteConditionsRuntime|TestSourcePolicyRuntime|TestSourcePolicyRelayRuntime|TestSourcePolicyModesRuntime)$'
+    go test -mod=readonly -v -race -count=1 -timeout=15m -exec 'sudo -E' -tags "$tags" -skip "$split_regex" ./internal/kernel/singbox
+    ;;
+  go-xray)
+    sudo modprobe tun
+    sudo modprobe tcp_bbr
+    go test -mod=readonly -v -race -count=1 -timeout=20m -exec 'sudo -E' -tags "$tags" ./internal/kernel/xray
     ;;
   core-deps)
     go test -mod=readonly -v -race -count=1 -tags "$tags" github.com/xtls/xray-core/proxy/shadowsocks_2022 github.com/xtls/xray-core/transport/internet/hysteria github.com/sagernet/sing-box/common/listener github.com/sagernet/sing-box/transport/v2raygrpclite github.com/sagernet/sing-box/third_party/sing-shadowsocks/shadowaead_2022 github.com/sagernet/sing-box/third_party/sing-vmess/vless

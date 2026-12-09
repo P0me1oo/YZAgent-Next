@@ -55,12 +55,37 @@ jobs:
       build_amd64_run_id: ${{ steps.plan.outputs.build_amd64_run_id }}
       build_arm64_artifact: ${{ steps.plan.outputs.build_arm64_artifact }}
       build_arm64_run_id: ${{ steps.plan.outputs.build_arm64_run_id }}
+      doc_only: ${{ steps.scope.outputs.doc_only }}
     steps:
     - uses: actions/checkout@v4
       with:
         ref: ${{ github.sha }}
         fetch-depth: 0
         persist-credentials: false
+    - name: Detect documentation-only push
+      id: scope
+      shell: bash
+      env:
+        RELEASE_TAG: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
+        FORCE_CHECKS: ${{ inputs.force_checks && 'true' || 'false' }}
+        BEFORE_SHA: ${{ github.event.before || '' }}
+      run: |
+        set -euo pipefail
+        doc_only=false
+        source_sha=$(git rev-parse HEAD)
+        if [[ -z "$RELEASE_TAG" && "$GITHUB_EVENT_NAME" == "push" && "$FORCE_CHECKS" != "true" && -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+          mapfile -t changed < <(git diff --name-only "$BEFORE_SHA" "$source_sha")
+          if [[ "${#changed[@]}" -gt 0 ]]; then
+            doc_only=true
+            for file in "${changed[@]}"; do
+              case "$file" in
+                *.md|LICENSE*) ;;
+                *) doc_only=false; break ;;
+              esac
+            done
+          fi
+        fi
+        echo "doc_only=${doc_only}" >> "$GITHUB_OUTPUT"
     - uses: actions/setup-node@v4
       with:
         node-version: 24.22.3
@@ -80,6 +105,7 @@ jobs:
     name: Check (${{ matrix.id }})
     needs:
     - plan
+    if: ${{ needs.plan.outputs.doc_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
@@ -135,7 +161,7 @@ jobs:
     name: Build (${{ matrix.arch }})
     needs:
     - plan
-    - checks
+    if: ${{ needs.plan.outputs.doc_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:

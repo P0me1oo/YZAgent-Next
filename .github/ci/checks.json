@@ -29,7 +29,7 @@
       "timeout": 25
     },
     {
-      "id": "go-singbox",
+      "id": "go-singbox-wg-xray",
       "inputs": [
         "cmd/",
         "internal/",
@@ -43,7 +43,92 @@
       "node": false,
       "postgres": false,
       "redis": false,
-      "timeout": 25
+      "timeout": 15
+    },
+    {
+      "id": "go-singbox-wg-singbox",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "tests/",
+        "Makefile",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 15
+    },
+    {
+      "id": "go-singbox-health",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "tests/",
+        "Makefile",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 15
+    },
+    {
+      "id": "go-singbox-lifecycle",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "tests/",
+        "Makefile",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 15
+    },
+    {
+      "id": "go-singbox-policy",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "tests/",
+        "Makefile",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 15
+    },
+    {
+      "id": "go-singbox-core",
+      "inputs": [
+        "cmd/",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "tests/",
+        "Makefile",
+        "install.sh"
+      ],
+      "go": true,
+      "node": false,
+      "postgres": false,
+      "redis": false,
+      "timeout": 15
     },
     {
       "id": "go-xray",
