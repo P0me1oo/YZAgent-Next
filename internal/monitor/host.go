@@ -18,6 +18,7 @@ const (
 // unavailable. Network rates are bytes per second across the selected interfaces.
 // Snapshots, including their optional values, are read-only after publication.
 type HostSample struct {
+	PendingTrafficBytes    *int64   `json:"pending_traffic_bytes,omitempty"`
 	SampledAt              int64    `json:"sampled_at"`
 	CPUPercent             *float64 `json:"cpu_percent"`
 	MemoryUsedBytes        *uint64  `json:"memory_used_bytes"`

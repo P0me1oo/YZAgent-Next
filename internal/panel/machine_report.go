@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -322,6 +323,32 @@ func (a *machineReportAggregator) stageNodeState(c *Client, state StatePayload) 
 	return nil
 }
 
+func (c *Client) SetPendingTrafficReader(read func() (int64, bool)) {
+	if c.aggregator == nil {
+		return
+	}
+	c.aggregator.mu.Lock()
+	defer c.aggregator.mu.Unlock()
+	c.pendingTraffic = read
+}
+
+func (a *machineReportAggregator) pendingBytes() *int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var total int64
+	for _, c := range a.clients {
+		if c.pendingTraffic == nil {
+			return nil
+		}
+		n, ok := c.pendingTraffic()
+		if !ok || n < 0 || n > math.MaxInt64-total {
+			return nil
+		}
+		total += n
+	}
+	return &total
+}
+
 type flushingNode struct {
 	nodeID  int
 	client  *Client
@@ -451,6 +478,7 @@ func (c *Client) FlushMachineReport(ctx context.Context, agentVersion, bootID st
 	var sampledAt int64
 	sample := monitor.CollectHostSampleFor(c.ReportInterval())
 	if sample.SampledAt != 0 && sample.SampledAt != c.lastHostSample.Load() {
+		sample.PendingTrafficBytes = agg.pendingBytes()
 		payload["host_metrics"] = sample
 		sampledAt = sample.SampledAt
 	}

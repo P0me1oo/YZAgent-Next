@@ -61,6 +61,7 @@ type Client struct {
 	hostMetricsEnabled   atomic.Bool
 	controlRegistered    atomic.Bool
 	deletionCheckPending atomic.Bool
+	pendingTraffic       func() (int64, bool) // protected by aggregator.mu
 	lastHostSample       atomic.Int64
 	deviceManager        atomic.Pointer[devicegate.Manager]
 

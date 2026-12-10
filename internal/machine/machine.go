@@ -661,6 +661,7 @@ func (o *Orchestrator) startNode(ctx context.Context, mn panel.MachineNode) {
 
 	cp := controlplane.NewMachinePanelControlPlane(perNodeClient, registerFn)
 	svc := service.NewWithControlPlane(nodeCfg, cp)
+	perNodeClient.SetPendingTrafficReader(svc.PendingTrafficBytes)
 	o.mu.Lock()
 	o.nodes[mn.ID].proxyWarning = svc.ProxyMeterWarning
 	o.nodes[mn.ID].triggerTelemetry = svc.TriggerTelemetrySample

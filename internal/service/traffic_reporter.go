@@ -74,6 +74,15 @@ func (r *trafficReporter) warning() string {
 	}
 }
 
+// PendingTrafficBytes is used by the machine heartbeat; a starting node has no fresh sample yet.
+func (s *Service) PendingTrafficBytes() (int64, bool) {
+	sample := s.telemetry.operations.snapshot.Load()
+	if sample == nil || time.Now().Unix()-sample.SampledAt >= 35 || s.report.meterWriteFailed.Load() {
+		return 0, false
+	}
+	return sample.PendingBytes, true
+}
+
 func (r *trafficReporter) pendingUserBytes() int64 {
 	r.reportMu.Lock()
 	defer r.reportMu.Unlock()
