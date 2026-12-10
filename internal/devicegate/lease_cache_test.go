@@ -240,16 +240,17 @@ func TestLeaseCacheSlowCloseDoesNotDelayOtherExpiredConnections(t *testing.T) {
 }
 
 func TestLeaseCacheSlowAdmissionDoesNotBlockOtherAccountsOrSync(t *testing.T) {
-	started, unblock, other := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	remote := &leaseRemote{}
+	started, unblock := make(chan struct{}), make(chan struct{})
+	secondLease := testLease(2, "8.8.8.8", time.Hour)
+	// A full sync must preserve the lease this panel just granted to account 2.
+	remote := &leaseRemote{leases: []Lease{secondLease}}
 	remote.admit = func(_ context.Context, req AdmissionRequest) (AdmissionReply, error) {
+		lease := secondLease
 		if req.UserID == 1 {
 			close(started)
 			<-unblock
-		} else {
-			close(other)
+			lease = testLease(req.UserID, req.IP, time.Hour)
 		}
-		lease := testLease(req.UserID, req.IP, time.Hour)
 		return AdmissionReply{Status: "allowed", Lease: lease.Lease, ConfirmedAt: lease.ConfirmedAt,
 			ExpiresAt: lease.ExpiresAt, ServerTime: lease.ConfirmedAt,
 			Sync: &SyncReply{Run: req.Run, Sequence: req.Snapshot.Sequence}}, nil
@@ -260,7 +261,10 @@ func TestLeaseCacheSlowAdmissionDoesNotBlockOtherAccountsOrSync(t *testing.T) {
 	<-started
 	go func() { p, err := m.Acquire(t.Context(), 2, "8.8.8.8"); p.Release(); second <- err }()
 	select {
-	case <-other:
+	case err := <-second:
+		if err != nil {
+			t.Error(err)
+		}
 	case <-time.After(time.Second):
 		t.Error("慢申请阻塞了另一个账号")
 	}
@@ -272,9 +276,6 @@ func TestLeaseCacheSlowAdmissionDoesNotBlockOtherAccountsOrSync(t *testing.T) {
 	}
 	close(unblock)
 	if err := <-first; err != nil {
-		t.Error(err)
-	}
-	if err := <-second; err != nil {
 		t.Error(err)
 	}
 }
