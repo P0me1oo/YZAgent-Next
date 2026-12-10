@@ -314,6 +314,9 @@ func (s *Service) initialSetup(ctx context.Context) error {
 				s.logger().Warn("设备来源协调失败", "error", err)
 			})
 			pk.SetDeviceGate(s.policy.deviceGate)
+			if machine, ok := s.cp.(*controlplane.MachinePanelControlPlane); ok {
+				machine.SetDevicePermissionManager(s.policy.deviceGate)
+			}
 			if err := s.policy.deviceGate.Start(ctx); err != nil {
 				s.logger().Warn("设备来源协调等待恢复", "error", err)
 			}

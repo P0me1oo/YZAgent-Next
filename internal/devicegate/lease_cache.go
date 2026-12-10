@@ -31,7 +31,7 @@ func leaseDeadline(item Lease, serverTime int64, started time.Time) (time.Time, 
 
 func (m *Manager) retireLocked(item Revocation) {
 	if item.Run == "" {
-		if previous, exists := m.retired[item.Lease]; exists {
+		if previous, exists := m.retired[item.UserID][item.Lease]; exists {
 			// 无本地来源的重复撤销不能覆盖尚待确认的原会话身份。
 			item = previous.item
 		} else {
@@ -39,7 +39,7 @@ func (m *Manager) retireLocked(item Revocation) {
 		}
 	}
 	seq := m.seq.Add(1)
-	m.retired[item.Lease] = retiredSource{item: item, sequence: seq}
+	m.retired.put(item.UserID, item.Lease, retiredSource{item: item, sequence: seq})
 	m.changedLocked()
 }
 
@@ -48,7 +48,7 @@ func (m *Manager) removeSourceLocked(source *sourceState) {
 	if source.expiry != nil {
 		source.expiry.Stop()
 	}
-	delete(m.sources, source.key)
+	m.sources.remove(source.key.user, source.key.ip)
 	m.deleteFastSourceLocked(source.key, source)
 	m.retireLocked(Revocation{UserID: source.key.user, IP: source.key.ip, Lease: source.lease,
 		Run: source.run, ConfirmedSequence: source.leaseSequence})
@@ -68,7 +68,7 @@ func (m *Manager) installLeaseLocked(item Lease, deadline time.Time, sequence ui
 		}
 	}
 	key := sourceKey{user: item.UserID, ip: item.IP}
-	source := m.sources[key]
+	source := m.sources[key.user][key.ip]
 	if source != nil {
 		if source.confirmedSequence > sequence || source.revoked.Load() {
 			return false
@@ -79,7 +79,7 @@ func (m *Manager) installLeaseLocked(item Lease, deadline time.Time, sequence ui
 			}
 			m.removeSourceLocked(source)
 			source = nil
-		} else if item.ConfirmedAt <= source.confirmedAt {
+		} else if item.ConfirmedAt < source.confirmedAt || item.ConfirmedAt == source.confirmedAt && item.ConfirmedSequence <= source.leaseSequence && item.ExpiresAt >= source.expiresAt {
 			// 重传/乱序结果不重建定时器，也不能移动同一次确认的期限。
 			source.confirmedSequence = sequence
 			source.leaseSequence = max(source.leaseSequence, item.ConfirmedSequence)
@@ -90,7 +90,7 @@ func (m *Manager) installLeaseLocked(item Lease, deadline time.Time, sequence ui
 	created := false
 	if source == nil {
 		source = &sourceState{key: key, run: m.run, lease: item.Lease}
-		m.sources[key] = source
+		m.sources.put(key.user, key.ip, source)
 		created = true
 	}
 	source.confirmedAt, source.expiresAt, source.confirmedSequence = item.ConfirmedAt, item.ExpiresAt, sequence
@@ -102,7 +102,7 @@ func (m *Manager) installLeaseLocked(item Lease, deadline time.Time, sequence ui
 	if created {
 		m.putFastSourceLocked(source)
 	}
-	delete(m.retired, item.Lease)
+	m.retired.remove(item.UserID, item.Lease)
 	if source.expiry != nil {
 		source.expiry.Stop()
 	}
@@ -114,7 +114,7 @@ func (m *Manager) installLeaseLocked(item Lease, deadline time.Time, sequence ui
 func (m *Manager) expireSource(source *sourceState, deadline time.Time) {
 	var permits []*Permit
 	m.mu.Lock()
-	if m.sources[source.key] == source && source.deadline.Equal(deadline) && !time.Now().Before(deadline) {
+	if m.sources[source.key.user][source.key.ip] == source && source.deadline.Equal(deadline) && !time.Now().Before(deadline) {
 		permits = source.drainPermits()
 		if source.refs.Load() == 0 {
 			m.removeSourceLocked(source)
@@ -144,17 +144,24 @@ func (m *Manager) SetUsers(ids []int) {
 			removed[id] = true
 		}
 	}
-	for key := range m.flights {
-		if !users[key.user] {
-			removed[key.user] = true
+	if m.users == nil {
+		// Before the first user snapshot a session can already hold an admission.
+		for id := range m.flights {
+			if !users[id] {
+				removed[id] = true
+			}
+		}
+		for id := range m.sources {
+			if !users[id] {
+				removed[id] = true
+			}
 		}
 	}
 	m.users = users
 	m.publishFastLocked()
-	for _, source := range m.sources {
-		if !users[source.key.user] {
-			removed[source.key.user] = true
-			revoked = append(revoked, Revocation{UserID: source.key.user, IP: source.key.ip, Lease: source.lease})
+	for id := range removed {
+		for ip, source := range m.sources[id] {
+			revoked = append(revoked, Revocation{UserID: id, IP: ip, Lease: source.lease})
 		}
 	}
 	if len(removed) > 0 {
@@ -173,6 +180,9 @@ func (m *Manager) SetUsers(ids []int) {
 
 func (m *Manager) acceptLeases(reply SyncReply, sequence uint64, started time.Time) error {
 	// 撤销优先，即使同一响应含有矛盾的续期内容也不能复活。
+	if reply.Partial && len(reply.Revoked)+len(reply.Leases)+len(reply.Idle) == 0 {
+		return nil
+	}
 	m.applyRevocations(reply.Revoked, sequence, reply.Run)
 	deadlines := make([]time.Time, len(reply.Leases))
 	present := make(map[string]Lease, len(reply.Leases))
@@ -189,10 +199,18 @@ func (m *Manager) acceptLeases(reply SyncReply, sequence uint64, started time.Ti
 		m.mu.Unlock()
 		return ErrNotReady
 	}
-	for _, source := range m.sources {
-		_, found := present[source.lease]
-		if !reply.Partial && source.omissionSequence <= sequence && !found {
-			omitted = append(omitted, Revocation{UserID: source.key.user, IP: source.key.ip, Lease: source.lease})
+	if !reply.Partial {
+		now := time.Now()
+		for id, record := range m.revoked {
+			if now.After(record.until) {
+				delete(m.revoked, id)
+			}
+		}
+		for _, source := range m.sources.records(0) {
+			_, found := present[source.lease]
+			if source.omissionSequence <= sequence && !found {
+				omitted = append(omitted, Revocation{UserID: source.key.user, IP: source.key.ip, Lease: source.lease})
+			}
 		}
 	}
 	for i, item := range reply.Leases {
@@ -205,9 +223,9 @@ func (m *Manager) acceptLeases(reply SyncReply, sequence uint64, started time.Ti
 	var idle []Revocation
 	for _, item := range reply.Idle {
 		key := sourceKey{user: item.UserID, ip: item.IP}
-		source := m.sources[key]
+		source := m.sources[key.user][key.ip]
 		lease, found := present[item.Lease]
-		if !found || lease.UserID != item.UserID || lease.IP != item.IP || m.flights[key] != nil {
+		if !found || lease.UserID != item.UserID || lease.IP != item.IP || m.flights[key.user][key.ip] != nil {
 			continue
 		}
 		if source == nil {
@@ -289,7 +307,7 @@ func (m *Manager) cachedAttempt(ctx context.Context, request AdmissionRequest) (
 		installed := m.run == request.Run && m.installLeaseLocked(item, deadline, snapshot.Sequence)
 		if installed {
 			seq := m.seq.Add(1)
-			m.sources[sourceKey{user: item.UserID, ip: item.IP}].omissionSequence = seq
+			m.sources[item.UserID][item.IP].omissionSequence = seq
 		}
 		m.mu.Unlock()
 		if !installed {

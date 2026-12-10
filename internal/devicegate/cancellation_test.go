@@ -19,7 +19,7 @@ func waitForAdmissions(t *testing.T, m *Manager, count int) {
 	for {
 		m.mu.Lock()
 		waiting := 0
-		for _, f := range m.flights {
+		for _, f := range m.flights.records(0) {
 			waiting += len(f.waiters)
 		}
 		m.mu.Unlock()

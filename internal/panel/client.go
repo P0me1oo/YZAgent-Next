@@ -17,6 +17,7 @@ import (
 
 	"github.com/P0me1oo/YZ-Agent/internal/binding"
 	"github.com/P0me1oo/YZ-Agent/internal/config"
+	"github.com/P0me1oo/YZ-Agent/internal/devicegate"
 	"github.com/P0me1oo/YZ-Agent/internal/nlog"
 )
 
@@ -47,20 +48,21 @@ type sharedPolicy struct {
 type Client struct {
 	onBindingDeleted func(binding.Confirmation)
 
-	httpConfirmedURL   string
-	baseURL            string
-	token              string
-	nodeID             int
-	machineID          int
-	httpClient         *http.Client
-	snapshotSlots      chan struct{}
-	parent             *Client
-	shared             *sharedPolicy
-	inlinePolicy       sharedPolicy
+	httpConfirmedURL     string
+	baseURL              string
+	token                string
+	nodeID               int
+	machineID            int
+	httpClient           *http.Client
+	snapshotSlots        chan struct{}
+	parent               *Client
+	shared               *sharedPolicy
+	inlinePolicy         sharedPolicy
 	hostMetricsEnabled   atomic.Bool
 	controlRegistered    atomic.Bool
 	deletionCheckPending atomic.Bool
 	lastHostSample       atomic.Int64
+	deviceManager        atomic.Pointer[devicegate.Manager]
 
 	apiSuccess atomic.Uint64
 	apiFailure atomic.Uint64

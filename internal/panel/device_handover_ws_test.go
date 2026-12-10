@@ -138,21 +138,24 @@ func TestDeviceHandoverWSUsesRPCAndFallsBackWithSameAdmissionAfterLostAck(t *tes
 						if json.Unmarshal(msg.Data, &payload) != nil {
 							return
 						}
+						if _, exists := payload["sync_version"]; exists {
+							t.Error("设备消息携带了固定协议号")
+						}
 						mu.Lock()
 						receivedEvents = append(receivedEvents, msg.Event)
 						mu.Unlock()
 						var result interface{}
 						switch msg.Event {
 						case "device.begin":
-							result = devicegate.BeginReply{Run: run, Version: 3}
+							result = devicegate.BeginReply{Run: run}
 						case "device.sync":
 							result = devicegate.SyncReply{Run: run, Sequence: uint64(payload["sequence"].(float64))}
 						case "device.admit":
 							mu.Lock()
 							admitted = map[string]interface{}{
 								"run": payload["run"], "sequence": payload["sequence"], "user_id": payload["user_id"],
-								"lease_cache": payload["lease_cache"], "sync_version": payload["sync_version"],
-								"ip": payload["ip"], "snapshot": payload["snapshot"],
+								"lease_cache": payload["lease_cache"],
+								"ip":          payload["ip"], "snapshot": payload["snapshot"],
 							}
 							mu.Unlock()
 							if lostAck {

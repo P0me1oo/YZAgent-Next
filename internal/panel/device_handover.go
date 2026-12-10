@@ -11,10 +11,13 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/devicegate"
 )
 
+func (c *Client) SetDevicePermissionManager(manager *devicegate.Manager) {
+	c.deviceManager.Store(manager)
+}
+
 func (c *Client) DeviceHandoverSupported() bool { return c.policy().deviceHandover.Load() }
 
 func deviceRequest[T any](c *Client, ctx context.Context, action string, data map[string]interface{}) (T, error) {
-	data["sync_version"] = devicegate.SyncVersion
 	// 沿用业务序号和快照重试，锁繁忙不能变成新申请或延长调用方的截止时间。
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -113,7 +116,10 @@ func (c *Client) SyncDeviceSession(ctx context.Context, snapshot devicegate.Snap
 	payload := map[string]interface{}{
 		"run": snapshot.Run, "sequence": snapshot.Sequence, "mode": snapshot.Mode,
 	}
-	if snapshot.Mode != "renew" && snapshot.Mode != "check" {
+	if snapshot.Mode == "check" {
+		payload["permission_version"] = snapshot.Policy
+	}
+	if snapshot.Mode != "renew" && snapshot.Mode != "check" && snapshot.Mode != "observe" {
 		payload["pending"], payload["sources"] = snapshot.Pending, snapshot.Sources
 	}
 	if snapshot.Base != 0 {

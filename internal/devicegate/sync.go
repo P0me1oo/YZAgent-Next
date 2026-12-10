@@ -32,12 +32,51 @@ func (m *Manager) CheckPermissions() {
 		return
 	}
 	m.mu.Lock()
+	m.policyWake++
 	m.nextCheck = time.Time{}
 	select {
 	case m.wake <- struct{}{}:
 	default:
 	}
 	m.mu.Unlock()
+}
+
+// A machine heartbeat can confirm an unchanged policy for several active nodes.
+// Only a normal sync may install changes or extend a device lease.
+type PermissionProbe struct {
+	Run     string            `json:"run"`
+	Version PermissionVersion `json:"permission_version"`
+	wake    uint64
+}
+
+func (m *Manager) PermissionProbe(now time.Time) (PermissionProbe, bool) {
+	if m == nil || !m.mu.TryLock() {
+		return PermissionProbe{}, false
+	}
+	defer m.mu.Unlock()
+	if !m.ready || m.closing || len(m.sources) == 0 || m.policy.Config == 0 || now.Add(5*time.Second).Before(m.nextCheck) {
+		return PermissionProbe{}, false
+	}
+	return PermissionProbe{Run: m.run, Version: m.policy, wake: m.policyWake}, true
+}
+
+func (m *Manager) ConfirmPermissionProbe(sent, current PermissionProbe, started time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.ready || m.closing || m.run != sent.Run || m.policy != sent.Version || m.policyWake != sent.wake {
+		return
+	}
+	if current.Run != sent.Run || current.Version != m.policy {
+		m.nextCheck = time.Time{}
+		select {
+		case m.wake <- struct{}{}:
+		default:
+		}
+		return
+	}
+	if !m.nextCheck.IsZero() && m.nextCheck.Before(started.Add(deviceCheckInterval)) {
+		m.nextCheck = started.Add(deviceCheckInterval)
+	}
 }
 
 func (m *Manager) syncDue(ctx context.Context, now time.Time) error {
@@ -62,6 +101,8 @@ func (m *Manager) syncDue(ctx context.Context, now time.Time) error {
 		}
 	case m.change != m.syncedChange:
 		mode = "delta"
+	case len(m.sources) > 0 && !m.nextObserve.IsZero() && !now.Before(m.nextObserve):
+		mode = "observe"
 	case len(m.sources) > 0 && !now.Before(m.nextCheck):
 		mode = "check"
 	}
@@ -70,7 +111,7 @@ func (m *Manager) syncDue(ctx context.Context, now time.Time) error {
 		return nil
 	}
 	var snapshot Snapshot
-	if mode == "renew" || mode == "check" {
+	if mode == "renew" || mode == "check" || mode == "observe" {
 		// A stable source set needs no enumeration, sorting or JSON allocation.
 		seq := m.seq.Add(1)
 		snapshot = Snapshot{Run: m.run, Sequence: seq, LeaseCache: 1, change: m.change, generation: m.generation}
@@ -116,6 +157,7 @@ func (m *Manager) sendSnapshot(ctx context.Context, snapshot Snapshot, mode stri
 	m.mu.Lock()
 	base := m.baseline
 	generation := m.generation
+	policy, wake := m.policy, m.policyWake
 	if base.Run != snapshot.Run || snapshot.generation != m.generation {
 		mode = "full"
 		if snapshot.Sources == nil {
@@ -125,10 +167,13 @@ func (m *Manager) sendSnapshot(ctx context.Context, snapshot Snapshot, mode stri
 	m.mu.Unlock()
 	payload := snapshot
 	payload.Mode = mode
+	if mode == "check" {
+		payload.Policy = policy
+	}
 	if mode == "delta" {
 		payload = deviceDelta(snapshot, base)
 	}
-	if mode == "renew" || mode == "check" {
+	if mode == "renew" || mode == "check" || mode == "observe" {
 		payload.Base = base.Sequence
 		payload.Pending, payload.Sources, payload.Retired = nil, nil, nil
 	}
@@ -165,7 +210,7 @@ func (m *Manager) sendSnapshot(ctx context.Context, snapshot Snapshot, mode stri
 	if err := m.acceptLeases(reply, snapshot.Sequence, started); err != nil {
 		return err
 	}
-	if mode != "check" {
+	if mode != "check" && mode != "observe" {
 		m.confirmSnapshot(snapshot, 0)
 	}
 	m.mu.Lock()
@@ -174,7 +219,24 @@ func (m *Manager) sendSnapshot(ctx context.Context, snapshot Snapshot, mode stri
 		return ErrNotReady
 	}
 	now := time.Now()
-	m.nextCheck, m.retryAfter = now.Add(deviceCheckInterval), time.Time{}
+	m.retryAfter = time.Time{}
+	if mode == "full" || mode == "renew" || mode == "check" {
+		m.policy = reply.Policy
+		if wake == m.policyWake {
+			if m.policy.Config > 0 {
+				m.nextCheck = now.Add(deviceCheckInterval)
+			} else {
+				m.nextCheck = time.Time{}
+			}
+		}
+	}
+	if mode == "full" || mode == "renew" || mode == "observe" {
+		m.nextObserve = now.Add(time.Minute)
+		midnight := time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 16, 0, 0, 0, time.UTC)
+		if midnight.After(now) && midnight.Before(m.nextObserve) {
+			m.nextObserve = midnight
+		}
+	}
 	if mode == "full" {
 		m.nextFull = now.Add(deviceFullInterval)
 	}
@@ -191,7 +253,7 @@ func (m *Manager) sendSnapshot(ctx context.Context, snapshot Snapshot, mode stri
 		}
 		m.baseline = snapshot
 	}
-	if mode != "check" {
+	if mode != "check" && mode != "observe" {
 		m.syncedChange = snapshot.change
 	}
 	return nil

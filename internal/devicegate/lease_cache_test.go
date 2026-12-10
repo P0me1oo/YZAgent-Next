@@ -15,7 +15,7 @@ type leaseRemote struct {
 }
 
 func (*leaseRemote) BeginDeviceSession(_ context.Context, run string) (BeginReply, error) {
-	return BeginReply{Version: 3, Run: run, LeaseCache: 1}, nil
+	return BeginReply{Run: run, LeaseCache: 1}, nil
 }
 
 func (r *leaseRemote) AdmitDeviceSource(ctx context.Context, req AdmissionRequest) (AdmissionReply, error) {
@@ -137,7 +137,7 @@ func TestLeaseCacheRepeatedAndOutOfOrderConfirmationsKeepDeadline(t *testing.T) 
 	if !m.installLeaseLocked(lease, deadline, 10) || !m.installLeaseLocked(lease, deadline.Add(time.Minute), 11) {
 		t.Fatal("同一次确认应保持可用")
 	}
-	source := m.sources[sourceKey{user: 1, ip: lease.IP}]
+	source := m.sources[1][lease.IP]
 	if !source.deadline.Equal(deadline) {
 		t.Fatal("重复确认延长了期限")
 	}

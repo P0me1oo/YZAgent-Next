@@ -22,7 +22,7 @@ type syncRemote struct {
 
 func (*syncRemote) DeviceHandoverSupported() bool { return true }
 func (*syncRemote) BeginDeviceSession(_ context.Context, run string) (BeginReply, error) {
-	return BeginReply{Version: 3, Run: run, LeaseCache: 1}, nil
+	return BeginReply{Run: run, LeaseCache: 1}, nil
 }
 func (r *syncRemote) AdmitDeviceSource(_ context.Context, req AdmissionRequest) (AdmissionReply, error) {
 	r.mu.Lock()
@@ -65,7 +65,7 @@ func (r *syncRemote) SyncDeviceSession(_ context.Context, s Snapshot) (SyncReply
 		delete(r.leases, v.Lease)
 	}
 	now := time.Now().UnixMilli()
-	reply := SyncReply{Run: s.Run, Sequence: s.Sequence, Base: r.base, LeaseCache: 1, ServerTime: now, Partial: s.Mode == "check" || s.Mode == "delta"}
+	reply := SyncReply{Policy: PermissionVersion{Config: 1, Users: 1}, Run: s.Run, Sequence: s.Sequence, Base: r.base, LeaseCache: 1, ServerTime: now, Partial: s.Mode == "check" || s.Mode == "observe" || s.Mode == "delta"}
 	for key, v := range r.leases {
 		_, active := r.sources[key]
 		if s.Mode == "renew" && active {
@@ -327,4 +327,62 @@ func permitDeadline(p *Permit) time.Time {
 	p.manager.mu.Lock()
 	defer p.manager.mu.Unlock()
 	return p.source.deadline
+}
+
+func TestMachinePermissionConfirmationDefersOnlyMatchedCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		remote := &syncRemote{}
+		m := New(remote, nil)
+		if err := m.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		permit, err := m.Acquire(t.Context(), 1, "8.8.8.8")
+		if err != nil {
+			t.Fatal(err)
+		}
+		permit.Bind(permit.Release)
+		time.Sleep(11 * time.Second)
+		synctest.Wait()
+		started := time.Now()
+		probe, ok := m.PermissionProbe(started)
+		if !ok {
+			t.Fatal("missing batch probe")
+		}
+		deadline := permitDeadline(permit)
+		m.ConfirmPermissionProbe(probe, probe, started)
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		remote.mu.Lock()
+		for _, req := range remote.requests {
+			if req.Mode == "check" {
+				t.Error("matched heartbeat still issued an individual check")
+			}
+		}
+		remote.mu.Unlock()
+		if !permitDeadline(permit).Equal(deadline) {
+			t.Fatal("heartbeat extended a lease")
+		}
+		changed := probe
+		changed.Version.Users++
+		m.ConfirmPermissionProbe(probe, changed, started)
+		time.Sleep(300 * time.Millisecond)
+		synctest.Wait()
+		remote.mu.Lock()
+		last := remote.requests[len(remote.requests)-1]
+		remote.mu.Unlock()
+		if last.Mode != "check" || last.Policy != probe.Version {
+			t.Fatal("missed change was not fetched from last applied version", last)
+		}
+		m.CheckPermissions()
+		m.ConfirmPermissionProbe(probe, probe, started)
+		m.mu.Lock()
+		pending := m.nextCheck.IsZero()
+		m.mu.Unlock()
+		if !pending {
+			t.Fatal("late heartbeat hid a newer policy notification")
+		}
+		if err = m.Stop(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

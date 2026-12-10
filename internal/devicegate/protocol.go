@@ -14,13 +14,9 @@ var (
 )
 
 type BeginReply struct {
-	Version    int    `json:"version"`
 	Run        string `json:"run"`
 	LeaseCache int    `json:"lease_cache"`
 }
-
-// SyncVersion requires per-user admission snapshots on both transports.
-const SyncVersion = 3
 
 type AdmissionRequest struct {
 	LeaseCache int       `json:"lease_cache,omitempty"`
@@ -54,10 +50,16 @@ type Source struct {
 	AgeMS           int64  `json:"age_ms"`
 }
 
+type PermissionVersion struct {
+	Config int64 `json:"config"`
+	Users  int64 `json:"users"`
+}
+
 type Snapshot struct {
-	Mode       string   `json:"mode,omitempty"`
-	Base       uint64   `json:"base_sequence,omitempty"`
-	Removed    []string `json:"removed,omitempty"`
+	Policy     PermissionVersion `json:"permission_version,omitzero"`
+	Mode       string            `json:"mode,omitempty"`
+	Base       uint64            `json:"base_sequence,omitempty"`
+	Removed    []string          `json:"removed,omitempty"`
 	change     uint64
 	generation uint64
 	LeaseCache int          `json:"lease_cache,omitempty"`
@@ -69,15 +71,16 @@ type Snapshot struct {
 }
 
 type SyncReply struct {
-	Base       uint64       `json:"base_sequence"`
-	Partial    bool         `json:"partial"`
-	Idle       []Revocation `json:"idle,omitempty"`
-	LeaseCache int          `json:"lease_cache"`
-	ServerTime int64        `json:"server_time"`
-	Leases     []Lease      `json:"leases"`
-	Run        string       `json:"run"`
-	Sequence   uint64       `json:"sequence"`
-	Revoked    []Revocation `json:"revoked"`
+	Policy     PermissionVersion `json:"permission_version,omitzero"`
+	Base       uint64            `json:"base_sequence"`
+	Partial    bool              `json:"partial"`
+	Idle       []Revocation      `json:"idle,omitempty"`
+	LeaseCache int               `json:"lease_cache"`
+	ServerTime int64             `json:"server_time"`
+	Leases     []Lease           `json:"leases"`
+	Run        string            `json:"run"`
+	Sequence   uint64            `json:"sequence"`
+	Revoked    []Revocation      `json:"revoked"`
 }
 
 type Lease struct {

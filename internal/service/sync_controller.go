@@ -208,6 +208,9 @@ func (s *Service) handleWSEventWithRequeue(ctx context.Context, event controlpla
 				s.requestWSResync(ctx, "user_delta_apply_failed")
 				return false
 			}
+		} else if s.policy.deviceGate != nil {
+			// Account deadlines can change without changing the kernel user fields.
+			s.policy.deviceGate.CheckPermissions()
 		}
 		if !s.sync.controlVersion.Accept(event.Version) {
 			return false

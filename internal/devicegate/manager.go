@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"iter"
+	"maps"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -152,6 +154,39 @@ func (s *sourceState) drainPermits() []*Permit {
 	return out
 }
 
+// Records are owned by account. A new source only needs that account's snapshot.
+// Full synchronization iterates all buckets under the same manager lock.
+type userRecords[V any] map[int]map[string]V
+
+func (r userRecords[V]) put(user int, key string, value V) {
+	if r[user] == nil {
+		r[user] = make(map[string]V)
+	}
+	r[user][key] = value
+}
+
+func (r userRecords[V]) remove(user int, key string) {
+	delete(r[user], key)
+	if len(r[user]) == 0 {
+		delete(r, user)
+	}
+}
+
+func (r userRecords[V]) records(user int) iter.Seq2[string, V] {
+	if user != 0 {
+		return maps.All(r[user])
+	}
+	return func(yield func(string, V) bool) {
+		for _, bucket := range r {
+			for key, value := range bucket {
+				if !yield(key, value) {
+					return
+				}
+			}
+		}
+	}
+}
+
 type flight struct {
 	sequence  uint64
 	done      chan struct{}
@@ -193,10 +228,10 @@ type Manager struct {
 	seq                atomic.Uint64
 	ctx                context.Context
 	cancel             context.CancelFunc
-	sources            map[sourceKey]*sourceState
-	flights            map[sourceKey]*flight
+	sources            userRecords[*sourceState]
+	flights            userRecords[*flight]
 	revoked            map[string]revokedLease
-	retired            map[string]retiredSource
+	retired            userRecords[retiredSource]
 	loopWG             sync.WaitGroup
 	callWG             sync.WaitGroup
 	stopOnce           sync.Once
@@ -210,12 +245,15 @@ type Manager struct {
 	nextRenew          time.Time
 	nextFull           time.Time
 	nextCheck          time.Time
+	nextObserve        time.Time
+	policy             PermissionVersion
+	policyWake         uint64
 	retryAfter         time.Time
 }
 
 func New(remote Remote, onError func(error)) *Manager {
-	return &Manager{remote: remote, stopDone: make(chan struct{}), wake: make(chan struct{}, 1), syncMu: make(chan struct{}, 1), sources: make(map[sourceKey]*sourceState),
-		flights: make(map[sourceKey]*flight), revoked: make(map[string]revokedLease), retired: make(map[string]retiredSource), onError: onError}
+	return &Manager{remote: remote, stopDone: make(chan struct{}), wake: make(chan struct{}, 1), syncMu: make(chan struct{}, 1), sources: make(userRecords[*sourceState]),
+		flights: make(userRecords[*flight]), revoked: make(map[string]revokedLease), retired: make(userRecords[retiredSource]), onError: onError}
 }
 
 func (m *Manager) publishFastLocked() {
@@ -348,7 +386,7 @@ func (m *Manager) begin(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if reply.Version != SyncVersion || reply.Run != run || reply.LeaseCache != 1 {
+	if reply.Run != run || reply.LeaseCache != 1 {
 		return fmt.Errorf("设备来源握手结果无效")
 	}
 	m.mu.Lock()
@@ -433,7 +471,7 @@ func (m *Manager) Acquire(ctx context.Context, userID int, rawIP string) (*Permi
 			m.mu.Unlock()
 			return nil, ErrRevoked
 		}
-		if source := m.sources[key]; source != nil {
+		if source := m.sources[key.user][key.ip]; source != nil {
 			if !source.revoked.Load() && time.Now().Before(source.deadline) {
 				p := m.permitLocked(source)
 				m.mu.Unlock()
@@ -456,13 +494,13 @@ func (m *Manager) Acquire(ctx context.Context, userID int, rawIP string) (*Permi
 			defer m.callWG.Done()
 			waiting = true
 		}
-		current := m.flights[key]
+		current := m.flights[key.user][key.ip]
 		if current == nil {
 			seq := m.seq.Add(1)
 			requestCtx, reqCancel := context.WithTimeout(m.ctx, 8*time.Second)
 			current = &flight{sequence: seq, done: make(chan struct{}), cancel: reqCancel,
 				waiters: make(map[*admissionWaiter]struct{})}
-			m.flights[key] = current
+			m.flights.put(key.user, key.ip, current)
 			m.changedLocked()
 			run := m.run
 			m.callWG.Add(1)
@@ -479,7 +517,7 @@ func (m *Manager) Acquire(ctx context.Context, userID int, rawIP string) (*Permi
 		}
 		m.mu.Lock()
 		delete(current.waiters, waiter)
-		if len(current.waiters) == 0 && m.flights[key] == current {
+		if len(current.waiters) == 0 && m.flights[key.user][key.ip] == current {
 			// 全部连接已退出，取消共享任务。新连接等它清理后重新申请，
 			// 不与尚未结束的旧序号并行，也不继承它的取消结果。
 			current.abandoned = true
@@ -527,7 +565,7 @@ func (m *Manager) admit(ctx context.Context, key sourceKey, run string, current 
 	}
 	if err == nil {
 		// 核验返回到分配连接之间可能发生到期或撤销，不能据迟到结果重建空许可。
-		source := m.sources[key]
+		source := m.sources[key.user][key.ip]
 		if source == nil || source.lease != reply.Lease || source.revoked.Load() || !time.Now().Before(source.deadline) {
 			err = ErrRevoked
 		}
@@ -537,13 +575,13 @@ func (m *Manager) admit(ctx context.Context, key sourceKey, run string, current 
 			if waiter.ctx.Err() != nil {
 				continue
 			}
-			source := m.sources[key]
+			source := m.sources[key.user][key.ip]
 			// 在唤醒前为每个有效连接保留引用，先醒来的短连接释放时
 			// 不会让其他仍在领取授权的连接重新请求面板。
 			waiter.permit = m.permitLocked(source)
 		}
 	}
-	delete(m.flights, key)
+	m.flights.remove(key.user, key.ip)
 	m.changedLocked()
 	current.err = err
 	close(current.done)
@@ -574,7 +612,7 @@ func (m *Manager) releaseRef(source *sourceState) {
 		return
 	}
 	m.mu.Lock()
-	if source.refs.Add(-1) == 0 && m.sources[source.key] == source {
+	if source.refs.Add(-1) == 0 && m.sources[source.key.user][source.key.ip] == source {
 		m.changedLocked()
 		if source.revoked.Load() || m.closing || !time.Now().Before(source.deadline) {
 			m.removeSourceLocked(source)
@@ -598,23 +636,14 @@ func (m *Manager) userSnapshotLocked(user int) Snapshot {
 	snapshot := Snapshot{Run: m.run, Sequence: seq, Pending: []uint64{}, Sources: []Source{}, Retired: []Revocation{}}
 	snapshot.change, snapshot.generation = m.change, m.generation
 	snapshot.LeaseCache = 1
-	for _, retired := range m.retired {
-		if user != 0 && retired.item.UserID != user {
-			continue
-		}
+	for _, retired := range m.retired.records(user) {
 		snapshot.Retired = append(snapshot.Retired, retired.item)
 	}
-	for key, f := range m.flights {
-		if user != 0 && key.user != user {
-			continue
-		}
+	for _, f := range m.flights.records(user) {
 		snapshot.Pending = append(snapshot.Pending, f.sequence)
 	}
 	nowNano := time.Now().UnixNano()
-	for _, s := range m.sources {
-		if user != 0 && s.key.user != user {
-			continue
-		}
+	for _, s := range m.sources.records(user) {
 		if s.refs.Load() > 0 {
 			ageMS := max(int64(0), (nowNano-s.connectedNano.Load())/int64(time.Millisecond))
 			snapshot.Sources = append(snapshot.Sources, Source{UserID: s.key.user, IP: s.key.ip, Lease: s.lease,
@@ -644,9 +673,9 @@ func (m *Manager) confirmSnapshot(snapshot Snapshot, userID int) {
 	if !m.ready || m.run != snapshot.Run {
 		return
 	}
-	for lease, retired := range m.retired {
-		if retired.sequence <= snapshot.Sequence && (userID == 0 || retired.item.UserID == userID) {
-			delete(m.retired, lease)
+	for lease, retired := range m.retired.records(userID) {
+		if retired.sequence <= snapshot.Sequence {
+			m.retired.remove(retired.item.UserID, lease)
 		}
 	}
 }
@@ -658,6 +687,7 @@ func (m *Manager) loseSession(run string) {
 		return
 	}
 	m.ready, m.run = false, ""
+	m.policy = PermissionVersion{}
 	m.publishFastLocked()
 	m.invalidateBaselineLocked()
 	m.mu.Unlock()
@@ -701,16 +731,11 @@ func (m *Manager) applyRevocations(items []Revocation, sequence uint64, run stri
 func (m *Manager) revokeLocked(items []Revocation, sequence uint64) []*Permit {
 	var permits []*Permit
 	now := time.Now()
-	for lease, record := range m.revoked {
-		if now.After(record.until) {
-			delete(m.revoked, lease)
-		}
-	}
 	for _, item := range items {
 		if item.UserID <= 0 || !validLease(item.Lease) {
 			continue
 		}
-		source := m.sources[sourceKey{user: item.UserID, ip: item.IP}]
+		source := m.sources[item.UserID][item.IP]
 		previous, seen := m.revoked[item.Lease]
 		if sequence != 0 && ((seen && sequence <= previous.sequence) ||
 			(source != nil && source.lease == item.Lease && sequence < source.confirmedSequence)) {
@@ -738,7 +763,7 @@ func (m *Manager) revokeLocked(items []Revocation, sequence uint64) []*Permit {
 func (m *Manager) closeAll() {
 	var permits []*Permit
 	m.mu.Lock()
-	for _, source := range m.sources {
+	for _, source := range m.sources.records(0) {
 		source.revoked.Store(true)
 		if source.expiry != nil {
 			source.expiry.Stop()

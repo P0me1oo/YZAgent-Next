@@ -87,8 +87,8 @@ func TestDeviceCompactRequestsOmitUnchangedLists(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
 				}
-				if string(body["sync_version"]) != "3" || string(body["base_sequence"]) != "8" || string(body["mode"]) != `"`+mode+`"` {
-					t.Error("missing new protocol identity")
+				if string(body["base_sequence"]) != "8" || string(body["mode"]) != `"`+mode+`"` {
+					t.Error("设备同步模式或来源名单序号不正确")
 				}
 				if mode != "delta" {
 					if _, found := body["sources"]; found {
@@ -152,6 +152,9 @@ func TestDeviceHandoverHTTPPreservesMachineNodeAuthAndEmptySnapshot(t *testing.T
 		if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
 			t.Error(err)
 		}
+		if _, exists := data["sync_version"]; exists {
+			t.Error("设备请求携带了固定协议号")
+		}
 		if r.Header.Get("X-YZ-Machine-ID") != "3" || r.Header.Get("X-YZ-Node-ID") != "7" || r.Header.Get("Authorization") != "Bearer handover-test-only" || data["token"] != nil {
 			t.Error("设备请求没有保留机器与节点鉴权")
 		}
@@ -160,7 +163,7 @@ func TestDeviceHandoverHTTPPreservesMachineNodeAuthAndEmptySnapshot(t *testing.T
 		case "/api/v2/server/handshake":
 			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true,"device_handover":1}}`))
 		case "/api/v2/server/device-handover/begin":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": devicegate.BeginReply{Version: 3, Run: run}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": devicegate.BeginReply{Run: run}})
 		case "/api/v2/server/device-handover/admit":
 			if string(data["user_id"]) != "10" || string(data["sequence"]) != "1" {
 				t.Error("准入账号或序号编码错误")

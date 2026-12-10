@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/P0me1oo/YZ-Agent/internal/devicegate"
 	"github.com/P0me1oo/YZ-Agent/internal/monitor"
 )
 
@@ -25,10 +26,11 @@ type machineNodeReportItem struct {
 }
 
 type machineReportReceipt struct {
-	Accepted              bool                  `json:"accepted"`
-	HostMetricsVersion    int                   `json:"host_metrics_version"`
-	ReportIntervalSeconds int                   `json:"report_interval_seconds"`
-	Nodes                 map[string]RPCReceipt `json:"nodes"`
+	Permissions           map[int]devicegate.PermissionProbe `json:"device_permissions"`
+	Accepted              bool                               `json:"accepted"`
+	HostMetricsVersion    int                                `json:"host_metrics_version"`
+	ReportIntervalSeconds int                                `json:"report_interval_seconds"`
+	Nodes                 map[string]RPCReceipt              `json:"nodes"`
 }
 
 // OperationsDigest captures comparable urgency fields without JSON round-trips.
@@ -365,6 +367,23 @@ func (c *Client) FlushMachineReport(ctx context.Context, agentVersion, bootID st
 		})
 		entry.dirty = false
 	}
+	probeStart := time.Now()
+	var probes map[int]devicegate.PermissionProbe
+	var managers map[int]*devicegate.Manager
+	for id, client := range agg.clients {
+		manager := client.deviceManager.Load()
+		if probe, ok := manager.PermissionProbe(probeStart); ok {
+			if probes == nil {
+				probes = make(map[int]devicegate.PermissionProbe)
+				managers = make(map[int]*devicegate.Manager)
+			}
+			probes[id] = probe
+			managers[id] = manager
+			if len(probes) == 256 {
+				break
+			}
+		}
+	}
 	agg.mu.Unlock()
 
 	items := make([]machineNodeReportItem, 0, len(flushing))
@@ -435,6 +454,9 @@ func (c *Client) FlushMachineReport(ctx context.Context, agentVersion, bootID st
 		payload["host_metrics"] = sample
 		sampledAt = sample.SampledAt
 	}
+	if len(probes) > 0 {
+		payload["device_permissions"] = probes
+	}
 	if len(items) > 0 {
 		payload["nodes"] = items
 	}
@@ -443,6 +465,9 @@ func (c *Client) FlushMachineReport(ctx context.Context, agentVersion, bootID st
 		if !res.Accepted {
 			restoreDirty(flushing)
 			return fmt.Errorf("panel did not accept machine report")
+		}
+		for id, probe := range probes {
+			managers[id].ConfirmPermissionProbe(probe, res.Permissions[id], probeStart)
 		}
 		c.hostMetricsEnabled.Store(res.HostMetricsVersion == 1)
 		if res.ReportIntervalSeconds > 0 {
