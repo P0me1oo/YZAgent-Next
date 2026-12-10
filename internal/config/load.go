@@ -89,6 +89,22 @@ func LoadWritableRoot(path string) (*RootConfig, error) {
 	return loadWritableRootData(path, data)
 }
 
+// LoadBindingEnvelopes reads the local identity and process settings. Rebinding
+// a machine does not require the retired panel's file encryption key.
+func LoadBindingEnvelopes(path string) (*RootConfig, error) {
+	data, err := privacy.ReadRegularFile(path, 96<<20)
+	if err != nil {
+		return nil, err
+	}
+	var root RootConfig
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil, errors.New("配置格式无效")
+	}
+	root.sourceHash, root.sourcePath = sha256.Sum256(data), path
+	root.bindingEnvelopes = true
+	return &root, nil
+}
+
 func loadWritableRootData(path string, data []byte) (*RootConfig, error) {
 	var root RootConfig
 	if err := yaml.Unmarshal(data, &root); err != nil {
@@ -121,7 +137,7 @@ func SaveRoot(path string, root *RootConfig) error {
 		}
 	}
 
-	if root.IsBindingIdle() {
+	if root.IsBindingIdle() || root.bindingEnvelopes {
 		prepared := sanitizeRootForSave(root)
 		encoded, err := yaml.Marshal(&prepared)
 		if err != nil {

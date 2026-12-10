@@ -45,11 +45,11 @@ KERNEL_TYPE="${DEFAULT_KERNEL}"
 KERNEL_EXPLICIT=0
 RELEASE_VERSION="${DEFAULT_RELEASE_VERSION}"
 HEALTH_PORT="${DEFAULT_HEALTH_PORT}"
-HEALTH_ENABLED=1
+HEALTH_PORT_EXPLICIT=0
 RUNTIME_GOMEMLIMIT=""
 RUNTIME_GOGC=""
 BINARY_SOURCE=""
-FORCE_RECONFIGURE=0
+REPLACE_INSTANCE=""
 PURGE=0
 YES=0
 HTTP_PANEL_CONFIRMED=0
@@ -107,7 +107,7 @@ usage() {
     --health-port       本机健康检查端口（默认：65530，0 表示禁用）
     --gomemlimit        Go 运行时内存限制，例如 256MiB
     --gogc              Go 垃圾回收目标百分比，例如 50
-    --force-reconfigure 保留兼容参数；安装默认合并已有绑定
+    --replace-instance  已有多个绑定时指定要替换的实例 ID
     --purge             卸载时同时删除安装数据目录
     --yes, -y           跳过卸载确认
 
@@ -180,7 +180,7 @@ normalize_bin_dir() {
 parse_args() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --mode|--panel|-a|--api|--token|-t|--machine-id|--kernel|-k|--version|--github-proxy|--binary|--bin-dir|--health-port|--gomemlimit|--gogc)
+            --mode|--panel|-a|--api|--token|-t|--machine-id|--replace-instance|--kernel|-k|--version|--github-proxy|--binary|--bin-dir|--health-port|--gomemlimit|--gogc)
                 require_option_value "$@" || return 1
                 ;;
         esac
@@ -232,6 +232,7 @@ parse_args() {
                 ;;
             --health-port)
                 HEALTH_PORT="$2"
+                HEALTH_PORT_EXPLICIT=1
                 shift 2
                 ;;
             --gomemlimit)
@@ -242,9 +243,9 @@ parse_args() {
                 RUNTIME_GOGC="$2"
                 shift 2
                 ;;
-            --force-reconfigure)
-                FORCE_RECONFIGURE=1
-                shift
+            --replace-instance)
+                REPLACE_INSTANCE="$2"
+                shift 2
                 ;;
             --purge)
                 PURGE=1
@@ -300,9 +301,6 @@ validate_install_request() {
     if ! [[ "$HEALTH_PORT" =~ ^[0-9]+$ ]]; then
         log_error "健康检查端口（--health-port）必须是非负整数"
         exit 1
-    fi
-    if [ "$HEALTH_PORT" -eq 0 ]; then
-        HEALTH_ENABLED=0
     fi
     case "$KERNEL_TYPE" in
         singbox|xray) ;;
@@ -781,11 +779,16 @@ build_install_command_args() {
         --mode "$MODE"
         --panel "$PANEL_URL"
         --machine-id "$MACHINE_ID"
-        --health-port "${HEALTH_PORT:-0}"
         --version "$RELEASE_VERSION"
         --binary "$staged"
         --token-stdin
     )
+    if [ "$HEALTH_PORT_EXPLICIT" -eq 1 ]; then
+        DELEGATE_ARGS+=(--health-port "$HEALTH_PORT")
+    fi
+    if [ -n "$REPLACE_INSTANCE" ]; then
+        DELEGATE_ARGS+=(--replace-instance "$REPLACE_INSTANCE")
+    fi
     if [ "$KERNEL_EXPLICIT" -eq 1 ]; then
         DELEGATE_ARGS+=(--kernel "$KERNEL_TYPE")
     fi

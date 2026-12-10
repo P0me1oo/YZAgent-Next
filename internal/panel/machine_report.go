@@ -358,6 +358,9 @@ type flushingNode struct {
 	item    machineNodeReportItem
 }
 
+// SetFirstMachineReportHandler installs a callback before the report loop starts.
+func (c *Client) SetFirstMachineReportHandler(f func()) { c.onFirstMachineReport = f }
+
 // FlushMachineReport 将整机主机负载与所有脏节点状态合并为单次请求上报面板。
 func (c *Client) FlushMachineReport(ctx context.Context, agentVersion, bootID string) error {
 	if !c.RealtimeEnabled() {
@@ -493,6 +496,10 @@ func (c *Client) FlushMachineReport(ctx context.Context, agentVersion, bootID st
 		if !res.Accepted {
 			restoreDirty(flushing)
 			return fmt.Errorf("panel did not accept machine report")
+		}
+		if c.onFirstMachineReport != nil {
+			c.onFirstMachineReport()
+			c.onFirstMachineReport = nil
 		}
 		for id, probe := range probes {
 			managers[id].ConfirmPermissionProbe(probe, res.Permissions[id], probeStart)

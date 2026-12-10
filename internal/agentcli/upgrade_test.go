@@ -280,7 +280,7 @@ func TestUpgradeRestartsOriginalFilesOnFailure(t *testing.T) {
 		requireFileContents(t, paths.binary(), "old-yz-agent")
 		return nil
 	}
-	if _, err := upgradeBinaries(paths, "latest", ops); err == nil || !strings.Contains(err.Error(), "original binaries restored") {
+	if _, err := upgradeBinaries(paths, "latest", ops); err == nil || !strings.Contains(err.Error(), "已回滚") {
 		t.Fatalf("升级错误 = %v", err)
 	}
 	if restarts != 2 {
@@ -300,7 +300,7 @@ func TestUpgradePreservesBackupWhenRollbackFails(t *testing.T) {
 		return os.Rename(source, destination)
 	}
 	_, err := upgradeBinaries(paths, "latest", ops)
-	if err == nil || !strings.Contains(err.Error(), "recovery files retained") {
+	if err == nil || !strings.Contains(err.Error(), "恢复文件保存在") {
 		t.Fatalf("应指出恢复文件位置: %v", err)
 	}
 	stages, err := filepath.Glob(filepath.Join(paths.binDir, ".yz-agent-upgrade-*"))

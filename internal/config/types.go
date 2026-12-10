@@ -29,17 +29,18 @@ var DefaultTimeSyncServers = []string{
 }
 
 type RootConfig struct {
-	BindingIdle     bool     `yaml:"binding_idle,omitempty"`
-	PrivacyReady    bool     `yaml:"-"`
-	sourceHash      [32]byte `yaml:"-"`
-	sourcePath      string   `yaml:"-"`
-	deletedBindings []deletedBinding
-	Instances       []Config `yaml:"instances,omitempty"`
-	Config          `yaml:",inline"`
+	BindingIdle      bool     `yaml:"binding_idle,omitempty"`
+	PrivacyReady     bool     `yaml:"-"`
+	sourceHash       [32]byte `yaml:"-"`
+	sourcePath       string   `yaml:"-"`
+	deletedBindings  []deletedBinding
+	bindingEnvelopes bool
+	Instances        []Config `yaml:"instances,omitempty"`
+	Config           `yaml:",inline"`
 }
 
 func (rc *RootConfig) EffectiveHealthPort() int {
-	if len(rc.Instances) != 0 && rc.Instances[0].HealthPort != 0 {
+	if rc.HealthPort == 0 && len(rc.Instances) != 0 {
 		return rc.Instances[0].HealthPort
 	}
 	return rc.HealthPort

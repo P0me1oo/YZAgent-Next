@@ -91,7 +91,7 @@ func printUsage() {
 	fmt.Println(`yz-agent commands:
   yz-agent help
   yz-agent run [-c PATH]
-  yz-agent install --panel URL --token TOKEN --machine-id ID [flags]
+  yz-agent install --panel URL --token TOKEN --machine-id ID [--replace-instance ID] [flags]
   yz-agent upgrade [--version VERSION] [--github-proxy URL] [--binary PATH] [--bin-dir DIR]
   yz-agent uninstall [--purge] [--yes]
   yz-agent status

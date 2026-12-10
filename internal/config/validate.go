@@ -438,7 +438,6 @@ func (rc *RootConfig) NormalizeInstances() ([]*Config, error) {
 }
 
 func ValidateStartupLayout(instances []*Config) error {
-	healthPorts := make(map[int]string)
 	configDirs := make(map[string]string)
 	bindings := make(map[string]string)
 	instanceIDs := make(map[string]bool)
@@ -467,12 +466,6 @@ func ValidateStartupLayout(instances []*Config) error {
 			processTimeSyncOwner = owner
 		} else if !instance.TimeSync.Equal(*processTimeSync) {
 			return fmt.Errorf("time_sync differs between %s and %s; all instances share one process clock", processTimeSyncOwner, owner)
-		}
-		if instance.HealthPort > 0 {
-			if other, ok := healthPorts[instance.HealthPort]; ok {
-				return fmt.Errorf("health_port %d is used by both %s and %s", instance.HealthPort, other, owner)
-			}
-			healthPorts[instance.HealthPort] = owner
 		}
 		if dir := strings.TrimSpace(instance.Kernel.ConfigDir); dir != "" {
 			if other, ok := configDirs[dir]; ok && other != owner {

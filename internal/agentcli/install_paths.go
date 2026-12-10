@@ -18,11 +18,24 @@ const (
 var defaultBinDirFile = defaultInstallRoot + "/bin-dir"
 
 type installPaths struct {
-	binDir string
+	binDir   string
+	recorded bool
 }
 
 func (p installPaths) binary() string {
 	return path.Join(p.binDir, "yz-agent")
+}
+
+// The default directory does not establish ownership of another installation.
+func (p installPaths) removeMovedBinary(target installPaths, cliPath string) error {
+	if !p.recorded || p.binDir == target.binDir || p.binary() == cliPath {
+		return nil
+	}
+	err := os.Remove(p.binary())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // 程序目录会写入 shell 和 systemd 服务文件，只接受无需额外转义的绝对路径。
@@ -68,7 +81,7 @@ func loadInstallPaths(file string) (installPaths, error) {
 	if err != nil {
 		return installPaths{}, fmt.Errorf("invalid %s: %w", file, err)
 	}
-	return installPaths{binDir: dir}, nil
+	return installPaths{binDir: dir, recorded: true}, nil
 }
 
 func writeBinDirRecord(file, binDir string) error {

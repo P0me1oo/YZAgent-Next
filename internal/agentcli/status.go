@@ -2,6 +2,7 @@ package agentcli
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,11 +28,10 @@ type instanceRow struct {
 }
 
 type instanceSummary struct {
-	ID         string `json:"id"`
-	PanelURL   string `json:"panel_url,omitempty"`
-	Mode       string `json:"mode"`
-	MachineID  *int   `json:"machine_id"`
-	HealthPort int    `json:"health_port"`
+	ID        string `json:"id"`
+	PanelURL  string `json:"panel_url,omitempty"`
+	Mode      string `json:"mode"`
+	MachineID *int   `json:"machine_id"`
 }
 
 type installMeta struct {
@@ -39,6 +39,7 @@ type installMeta struct {
 	Version          string            `json:"version"`
 	LatestInstanceID string            `json:"latest_instance_id"`
 	InstanceCount    int               `json:"instance_count"`
+	HealthPort       int               `json:"health_port"`
 	Instances        []instanceSummary `json:"instances"`
 	UpdatedAt        string            `json:"updated_at"`
 }
@@ -83,10 +84,9 @@ func writeInstallMetaVersioned(path string, root *config.RootConfig, ver, latest
 			latestID = id
 		}
 		items = append(items, instanceSummary{
-			ID:         id,
-			Mode:       instanceMode(inst),
-			MachineID:  machineIDPtr(&inst),
-			HealthPort: inst.HealthPort,
+			ID:        id,
+			Mode:      instanceMode(inst),
+			MachineID: machineIDPtr(&inst),
 		})
 	}
 	meta := installMeta{
@@ -94,6 +94,7 @@ func writeInstallMetaVersioned(path string, root *config.RootConfig, ver, latest
 		Version:          ver,
 		LatestInstanceID: latestID,
 		InstanceCount:    len(items),
+		HealthPort:       root.EffectiveHealthPort(),
 		Instances:        items,
 		UpdatedAt:        time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 	}
@@ -121,7 +122,7 @@ func runStatus() error {
 	svc := serviceState()
 	fmt.Printf("  service:  %s\n", svc)
 
-	health := instanceAwareHealth()
+	health := installedHealth().overall
 	fmt.Printf("  health:   %s\n", health)
 	fmt.Println()
 
@@ -170,7 +171,7 @@ func runInstance(args []string) error {
 }
 
 func runHealth() error {
-	h := instanceAwareHealth()
+	h := installedHealth().overall
 	fmt.Println(h)
 	if h == "down" {
 		return errors.New("health check failed")
@@ -199,7 +200,7 @@ func collectRowsFromMeta() ([]instanceRow, error) {
 		return nil, err
 	}
 	serviceStatus := serviceState()
-	health := healthStatus()
+	health := installedHealth()
 	rows := make([]instanceRow, 0, len(meta.Instances))
 	for _, inst := range meta.Instances {
 		rows = append(rows, instanceRow{
@@ -208,7 +209,7 @@ func collectRowsFromMeta() ([]instanceRow, error) {
 			Panel:   inst.PanelURL,
 			Target:  formatTarget(inst.Mode, inst.MachineID),
 			Service: serviceStatus,
-			Health:  health,
+			Health:  health.forBinding(inst.ID, inst.Mode),
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
@@ -216,7 +217,7 @@ func collectRowsFromMeta() ([]instanceRow, error) {
 }
 
 func collectRowsFromConfig() ([]instanceRow, error) {
-	root, err := config.LoadRoot(defaultConfigPath)
+	root, err := config.LoadBindingEnvelopes(defaultConfigPath)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +226,7 @@ func collectRowsFromConfig() ([]instanceRow, error) {
 		return nil, err
 	}
 	serviceStatus := serviceState()
-	health := healthStatus()
+	health := localHealth(root.EffectiveHealthPort())
 	rows := make([]instanceRow, 0, len(instances))
 	for _, inst := range instances {
 		mode := instanceMode(*inst)
@@ -235,7 +236,7 @@ func collectRowsFromConfig() ([]instanceRow, error) {
 			Panel:   inst.Panel.URL,
 			Target:  formatTarget(mode, machineIDPtr(inst)),
 			Service: serviceStatus,
-			Health:  health,
+			Health:  health.forBinding(inst.InstanceID, mode),
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
@@ -259,19 +260,49 @@ func printRows(rows []instanceRow, output string) error {
 	return err
 }
 
-func healthStatus() string {
-	return instanceAwareHealth()
+// BindingHealthKey allows local clients to match a binding without publishing
+// panel hostnames or machine numbers on the loopback health endpoint.
+func BindingHealthKey(id string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(id)))
 }
 
-func instanceAwareHealth() string {
-	port := 0
-	if root, err := loadWritableRootConfig(defaultConfigPath); err == nil {
-		port = root.EffectiveHealthPort()
-	} else if meta, err := loadInstallMeta(defaultMetaPath); err == nil && len(meta.Instances) != 0 {
-		port = meta.Instances[0].HealthPort
+type BindingHealth struct {
+	Status    string `json:"status"`
+	Heartbeat bool   `json:"heartbeat"`
+}
+
+type localHealthResult struct {
+	overall  string
+	Bindings map[string]BindingHealth `json:"bindings"`
+}
+
+func (h localHealthResult) forBinding(id, mode string) string {
+	b, ok := h.Bindings[BindingHealthKey(id)]
+	if !ok {
+		if h.Bindings != nil {
+			return "unknown"
+		}
+		return h.overall
 	}
+	if b.Status == "running" && mode == "machine" && !b.Heartbeat {
+		return "waiting-heartbeat"
+	}
+	return b.Status
+}
+
+func installedHealth() localHealthResult {
+	if root, err := config.LoadBindingEnvelopes(defaultConfigPath); err == nil {
+		return localHealth(root.EffectiveHealthPort())
+	}
+	if meta, err := loadInstallMeta(defaultMetaPath); err == nil {
+		return localHealth(meta.HealthPort)
+	}
+	return localHealth(0)
+}
+
+func localHealth(port int) localHealthResult {
 	if port == 0 {
-		return "disabled"
+		return localHealthResult{overall: "disabled"}
 	}
 	url := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
 	client := &http.Client{
@@ -280,13 +311,16 @@ func instanceAwareHealth() string {
 	}
 	resp, err := client.Get(url)
 	if err != nil {
-		return "down"
+		return localHealthResult{overall: "down"}
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	defer client.CloseIdleConnections()
+	h := localHealthResult{overall: "down"}
+	_ = json.NewDecoder(resp.Body).Decode(&h)
 	if resp.StatusCode == http.StatusOK {
-		return "ok"
+		h.overall = "ok"
 	}
-	return "down"
+	return h
 }
 
 func formatTarget(mode string, machineID *int) string {

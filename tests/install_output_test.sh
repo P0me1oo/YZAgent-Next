@@ -44,12 +44,20 @@ grep -Fq '机器模式（机器 3）' "$TEST_ROOT/disabled-health"
 grep -Fq '目标版本：v1.13-yz.24' "$TEST_ROOT/disabled-health"
 
 # 缺少参数值或出现拼错/已废弃的参数时，不能进入系统写操作。
-for option in --mode --panel -a --api --token -t --machine-id --kernel -k --version --github-proxy --binary --bin-dir --health-port --gomemlimit --gogc; do
+for option in --mode --panel -a --api --token -t --machine-id --replace-instance --kernel -k --version --github-proxy --binary --bin-dir --health-port --gomemlimit --gogc; do
     if bash "$REPO_ROOT/install.sh" "$option" >"$TEST_ROOT/error" 2>&1; then exit 1; fi
     grep -Fq "参数 $option 缺少值" "$TEST_ROOT/error"
     if bash "$REPO_ROOT/install.sh" "$option" --help >"$TEST_ROOT/error" 2>&1; then exit 1; fi
     grep -Fq "参数 $option 缺少值" "$TEST_ROOT/error"
 done
+(
+    source "$REPO_ROOT/install.sh"
+    parse_args --panel https://panel.example --machine-id 1 --replace-instance old-binding --health-port 0
+    build_install_command_args "$TEST_ROOT/agent"
+    printf '%s\n' "${DELEGATE_ARGS[@]}" >"$TEST_ROOT/rebind-args"
+    [[ "$(awk '/^--replace-instance$/{getline;print}' "$TEST_ROOT/rebind-args")" == old-binding ]]
+    [[ "$(awk '/^--health-port$/{getline;print}' "$TEST_ROOT/rebind-args")" == 0 ]]
+)
 if bash "$REPO_ROOT/install.sh" --xbctl-binary /tmp/xbctl >"$TEST_ROOT/error" 2>&1; then exit 1; fi
 grep -Fq '未知参数或操作' "$TEST_ROOT/error"
 if bash "$REPO_ROOT/install.sh" --token -k 7 >"$TEST_ROOT/error" 2>&1; then exit 1; fi

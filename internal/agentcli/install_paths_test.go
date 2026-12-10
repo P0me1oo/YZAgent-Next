@@ -57,6 +57,37 @@ func TestInstallationLockRejectsConcurrentMutation(t *testing.T) {
 	second()
 }
 
+func TestFreshCustomInstallPreservesUnownedBinary(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "bin-dir")
+	previous, err := loadInstallPaths(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous.binDir = dir // Represent the system default inside the test directory.
+	target := installPaths{binDir: filepath.Join(dir, "custom")}
+	if err := os.WriteFile(previous.binary(), []byte("original"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := previous.removeMovedBinary(target, ""); err != nil {
+		t.Fatal(err)
+	}
+	requireFileContents(t, previous.binary(), "original")
+	if err := writeBinDirRecord(record, dir); err != nil {
+		t.Fatal(err)
+	}
+	previous, err = loadInstallPaths(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := previous.removeMovedBinary(target, ""); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(previous.binary()) {
+		t.Fatal("recorded migration left the old binary")
+	}
+}
+
 func TestCustomDirectoryServiceDefinitions(t *testing.T) {
 	t.Parallel()
 	paths := installPaths{binDir: "/boot/node-bin"}

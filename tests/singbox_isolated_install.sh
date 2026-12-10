@@ -18,6 +18,14 @@ esac
 [[ "$(readlink /proc/self/ns/net)" != "$(readlink /proc/1/ns/net)" ]]
 [[ "$(readlink "$YZ_TEST_NETNS")" == "$(readlink /proc/self/ns/net)" ]]
 
+if [[ -z "${YZ_TEST_PRIVATE_MOUNTS:-}" ]]; then
+    exec unshare --mount --propagation private env YZ_TEST_PRIVATE_MOUNTS=1 bash "$0"
+fi
+[[ "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ]]
+mkdir -p "$test_root/system-bin"
+printf '%s\n' 'separate installation' > "$test_root/system-bin/yz-agent"
+mount --bind "$test_root/system-bin" /usr/local/bin
+
 INSTALL_ROOT="$test_root/instance"
 BIN_DIR="$test_root/bin"
 CLI_SYMLINK_PATH="$BIN_DIR/yz-agent-link"
@@ -48,3 +56,5 @@ export TMPDIR="$test_root/tmp"
     --systemd-option "StandardError=null" \
     --http-confirmed \
     --token-stdin <<<"$YZ_TEST_TOKEN"
+
+grep -Fxq 'separate installation' "$test_root/system-bin/yz-agent"

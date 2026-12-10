@@ -102,14 +102,14 @@ func filterDeletedBindings(path string, before, credentials []byte, matches dele
 		}
 	}
 	document["instances"] = kept
+	if multi && root.HealthPort == 0 && root.EffectiveHealthPort() > 0 {
+		document["health_port"] = root.EffectiveHealthPort()
+	}
 	if len(kept) == 0 {
 		// A multi-instance file may also have an inherited panel URL or credential.
 		delete(document, "panel")
 		delete(document, "machine")
 		document["binding_idle"] = true
-		if multi && root.HealthPort == 0 && len(root.Instances) > 0 {
-			document["health_port"] = root.Instances[0].HealthPort
-		}
 	} else {
 		delete(document, "binding_idle")
 	}
@@ -382,6 +382,16 @@ func LoadWritableBindingRoot(ctx context.Context, path string, check BindingDele
 		root.deletedBindings = removed
 	}
 	return root, err
+}
+
+// RetireBindingCredentials drops obsolete keys after staging, except those
+// still referenced by another binding or a shared default.
+func (root *RootConfig) RetireBindingCredentials(c Config) {
+	for _, key := range []string{c.Panel.TokenEnv, bootstrapFor(&c, "").TokenEnv} {
+		if key != "" {
+			root.deletedBindings = append(root.deletedBindings, deletedBinding{credential: privacy.Bootstrap{TokenEnv: key}})
+		}
+	}
 }
 
 // Finish staging cleanup only after the merged config and credentials exist.

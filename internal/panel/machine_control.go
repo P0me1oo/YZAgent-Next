@@ -16,6 +16,37 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/realityscan"
 )
 
+// VerifyMachineAccess uses the read-only discovery response. Neither an empty
+// node list nor the current state of an older binding affects authentication.
+func VerifyMachineAccess(ctx context.Context, cfg config.PanelConfig) error {
+	client := NewClient(cfg)
+	defer client.httpClient.CloseIdleConnections()
+	resp, err := client.doRequestContext(ctx, http.MethodPost, "/api/v2/server/machine/nodes", nil, "")
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return errors.New("连接新面板超时")
+		}
+		return fmt.Errorf("连接新面板失败：%w", err)
+	}
+	defer drainAndClose(resp.Body)
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Errorf("面板拒绝机器 %d 的令牌（HTTP %d）", cfg.MachineID, resp.StatusCode)
+	case http.StatusTooManyRequests:
+		return errors.New("面板暂时限制接入请求（HTTP 429），请稍后重试")
+	case http.StatusOK:
+	default:
+		return fmt.Errorf("面板接入检查返回 HTTP %d", resp.StatusCode)
+	}
+	var result struct {
+		MachineID int `json:"machine_id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil || result.MachineID != cfg.MachineID {
+		return fmt.Errorf("面板未确认机器 %d 的身份，请检查面板地址", cfg.MachineID)
+	}
+	return nil
+}
+
 // CheckBindingDeleted queries /api/v2/server/machine/nodes with a fresh challenge
 // using only the public binding envelope (safe before config decryption).
 func CheckBindingDeleted(ctx context.Context, panelURL string, id int, token string) (bool, error) {

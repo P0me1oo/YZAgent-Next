@@ -74,8 +74,15 @@ func normalizeRootInstances(root *config.RootConfig) []config.Config {
 
 // promoteRootToInstances 提取可编辑的实例切片；当单实例根配置转为多实例时清理根级身份与私有字段，防止泄漏给新实例。
 func promoteRootToInstances(root *config.RootConfig) []config.Config {
+	root.HealthPort = root.EffectiveHealthPort()
 	if len(root.Instances) > 0 {
-		if root.Config.Panel.URL != "" || root.Config.Machine != nil || root.Config.IsStandalone() {
+		for i := range root.Instances {
+			root.Instances[i].HealthPort = 0
+			if root.Instances[i].Panel.URL == "" {
+				root.Instances[i].Panel.URL = root.Panel.URL
+			}
+		}
+		if root.Config.Machine != nil || root.Config.IsStandalone() {
 			root.Config = config.Config{
 				HealthPort: root.HealthPort,
 				Runtime:    root.Runtime,
@@ -83,11 +90,14 @@ func promoteRootToInstances(root *config.RootConfig) []config.Config {
 				Firewall:   root.Firewall,
 				Forwarding: root.Forwarding,
 			}
+		} else {
+			root.Panel = config.PanelConfig{}
 		}
 		return append([]config.Config(nil), root.Instances...)
 	}
 	if root.Config.Panel.URL != "" || root.Config.Machine != nil || root.Config.IsStandalone() {
 		inst := root.Config
+		inst.HealthPort = 0
 		root.Config = config.Config{
 			HealthPort: root.HealthPort,
 			Runtime:    root.Runtime,
@@ -258,6 +268,10 @@ func runConfigInit(args []string) error {
 }
 
 func runConfigInitWithInput(args []string, input io.Reader) error {
+	return writeBindingConfig(args, input, nil)
+}
+
+func writeBindingConfig(args []string, input io.Reader, install *installOptions) error {
 	var (
 		httpConfirmed  bool
 		configIn       string
@@ -270,7 +284,7 @@ func runConfigInitWithInput(args []string, input io.Reader) error {
 		machineID      int
 		kernelType     string
 		kernelExplicit bool
-		healthPort     int
+		healthPort     = -1
 		gomemlimit     string
 		gogc           int
 		installRoot    string
@@ -328,8 +342,8 @@ func runConfigInitWithInput(args []string, input io.Reader) error {
 		case "--health-port":
 			i++
 			v, err := strconv.Atoi(args[i])
-			if err != nil {
-				return fmt.Errorf("invalid --health-port: %w", err)
+			if err != nil || v < 0 || v > 65535 {
+				return errors.New("健康检查端口必须是 0 到 65535 的整数")
 			}
 			healthPort = v
 		case "--gomemlimit":
@@ -396,9 +410,8 @@ func runConfigInitWithInput(args []string, input io.Reader) error {
 			Type:     kernelType,
 			LogLevel: "warn",
 		},
-		Log:        config.LogConfig{Level: "info", Output: "stdout"},
-		HealthPort: healthPort,
-		Machine:    &config.MachineConfig{MachineID: machineID},
+		Log:     config.LogConfig{Level: "info", Output: "stdout"},
+		Machine: &config.MachineConfig{MachineID: machineID},
 	}
 	if httpConfirmed {
 		confirmedURL := privacy.NormalizePanelURL(panelURL)
@@ -433,9 +446,15 @@ func runConfigInitWithInput(args []string, input io.Reader) error {
 	root := &config.RootConfig{}
 	var instances []config.Config
 	if configIn != "" {
-		probeCtx, stopProbe := context.WithTimeout(context.Background(), 10*time.Second)
-		loaded, loadErr := config.LoadWritableBindingRoot(probeCtx, configIn, panel.CheckBindingDeleted)
-		stopProbe()
+		var loaded *config.RootConfig
+		var loadErr error
+		if install != nil {
+			loaded, loadErr = config.LoadBindingEnvelopes(configIn)
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			loaded, loadErr = config.LoadWritableBindingRoot(ctx, configIn, panel.CheckBindingDeleted)
+			cancel()
+		}
 		if loadErr == nil {
 			root = loaded
 			rawInstances := promoteRootToInstances(root)
@@ -457,9 +476,22 @@ func runConfigInitWithInput(args []string, input io.Reader) error {
 			return loadErr
 		}
 	}
-
-	replaced := false
-	for i, existing := range instances {
+	if healthPort >= 0 {
+		root.HealthPort = healthPort
+	}
+	index, err := bindingIndex(instances, instanceID, install)
+	if err != nil {
+		return err
+	}
+	if len(instances) > 0 {
+		// These settings are validated process-wide. A new identity gets its
+		// own kernel and data directory but shares the existing firewall and clock.
+		inst.Firewall = instances[0].Firewall
+		inst.TimeSync = instances[0].TimeSync
+	}
+	if index >= 0 {
+		existing := instances[index]
+		root.RetireBindingCredentials(existing)
 		if existing.InstanceID == instanceID {
 			if !httpConfirmed && privacy.NormalizePanelURL(existing.Panel.HTTPConfirmedURL) == privacy.NormalizePanelURL(panelURL) {
 				inst.Panel.HTTPConfirmedURL = existing.Panel.HTTPConfirmedURL
@@ -469,9 +501,6 @@ func runConfigInitWithInput(args []string, input io.Reader) error {
 			if kernelExplicit {
 				updated.Kernel.Type = inst.Kernel.Type
 			}
-			if healthPort != 0 {
-				updated.HealthPort = healthPort
-			}
 			if gomemlimit != "" {
 				updated.Runtime.GoMemLimit = gomemlimit
 			}
@@ -479,15 +508,9 @@ func runConfigInitWithInput(args []string, input io.Reader) error {
 				updated.Runtime.GoGCPercent = gogc
 			}
 			inst = updated
-			if !kernelExplicit {
-				inst.Kernel = existing.Kernel
-			}
-			instances[i] = inst
-			replaced = true
-			break
 		}
-	}
-	if !replaced {
+		instances[index] = inst
+	} else {
 		instances = append(instances, inst)
 	}
 	root.Instances = instances
@@ -523,11 +546,53 @@ func runConfigInitWithInput(args []string, input io.Reader) error {
 	return nil
 }
 
+// An ordinary install owns a single binding. Only bind add-machine appends
+// an unrelated machine without selecting an existing one to replace.
+func bindingIndex(instances []config.Config, target string, install *installOptions) (int, error) {
+	var ids []string
+	selected := -1
+	lastMachine := -1
+	for i, c := range instances {
+		if !c.IsMachineMode() {
+			continue
+		}
+		lastMachine = i
+		if c.InstanceID == target {
+			if install != nil && install.replaceInstance != "" && install.replaceInstance != target {
+				return -1, errors.New("目标机器已有绑定，请直接更新该绑定")
+			}
+			return i, nil
+		}
+		ids = append(ids, c.InstanceID)
+		if install != nil && c.InstanceID == install.replaceInstance {
+			selected = i
+		}
+	}
+	switch {
+	case install == nil:
+		return -1, nil
+	case install.replaceInstance != "":
+		if selected < 0 {
+			return -1, fmt.Errorf("找不到要替换的绑定，可选绑定：%s", strings.Join(ids, ", "))
+		}
+		return selected, nil
+	case len(ids) == 0:
+		return -1, nil
+	case len(ids) == 1:
+		return lastMachine, nil
+	default:
+		return -1, fmt.Errorf("请选择要替换的绑定：%s。安装命令追加 --replace-instance ID，新增绑定使用 yz-agent bind add-machine", strings.Join(ids, ", "))
+	}
+}
+
 func mergeCredentials(srcPath, dstPath, key, value string) error {
 	entries := make(map[string]string)
 	var order []string
 	if srcPath != "" {
 		data, err := os.ReadFile(srcPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 		if err == nil {
 			for _, raw := range strings.Split(string(data), "\n") {
 				line := strings.TrimSpace(raw)

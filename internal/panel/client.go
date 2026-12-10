@@ -46,7 +46,8 @@ type sharedPolicy struct {
 
 // Client authenticates each Next request with the machine identity.
 type Client struct {
-	onBindingDeleted func(binding.Confirmation)
+	onBindingDeleted     func(binding.Confirmation)
+	onFirstMachineReport func()
 
 	httpConfirmedURL     string
 	baseURL              string

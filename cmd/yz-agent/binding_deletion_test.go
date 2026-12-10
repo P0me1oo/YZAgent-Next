@@ -130,9 +130,12 @@ func TestDeletedBindingProcessWaitsAndAcceptsRebinding(t *testing.T) {
 	waitHealth("ok", 6*time.Second)
 	deleteNew.Store(true)
 	waitHealth("unbound", 10*time.Second)
-	data, _ := os.ReadFile(path)
-	if strings.Contains(string(data), "139") || strings.Contains(string(data), token) {
-		t.Fatal("deleted identity retained")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "machine_id: 139") || strings.Contains(string(data), token) {
+		t.Fatalf("deleted identity retained: machine=%t, credential=%t", strings.Contains(string(data), "machine_id: 139"), strings.Contains(string(data), token))
 	}
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)

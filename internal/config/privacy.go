@@ -112,6 +112,16 @@ func (rc *RootConfig) openProtected(path string, strict bool) error {
 		value.Panel.HTTPConfirmedURL = c.Panel.HTTPConfirmedURL
 		value.Panel.TokenEnv = c.Panel.TokenEnv
 		value.Panel.Token = c.Panel.Token
+		if c.Kernel.Type != "" {
+			value.Kernel.Type = c.Kernel.Type
+		}
+		value.HealthPort = c.HealthPort
+		if c.Runtime.GoMemLimit != "" {
+			value.Runtime.GoMemLimit = c.Runtime.GoMemLimit
+		}
+		if c.Runtime.GoGCPercent != 0 {
+			value.Runtime.GoGCPercent = c.Runtime.GoGCPercent
+		}
 		value.Forwarding = c.Forwarding
 		if c.Machine != nil && value.Machine != nil {
 			if c.Machine.MachineID != value.Machine.MachineID {
@@ -408,7 +418,7 @@ func encodeDiskRootWithPrivacy(raw []byte, credentialPath string, resolved *Root
 	if len(diskItems) != len(resolvedItems) {
 		return nil, errors.New("配置实例数量变化，请重新加载")
 	}
-	out := RootConfig{Instances: make([]Config, len(diskItems))}
+	out := RootConfig{Config: sharedRootDefaults(&diskRoot), Instances: make([]Config, len(diskItems))}
 	for i, diskCfg := range diskItems {
 		cfg := *diskCfg
 		if len(diskRoot.Instances) > 0 {

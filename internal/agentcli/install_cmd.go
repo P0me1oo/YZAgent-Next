@@ -2,6 +2,7 @@ package agentcli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"github.com/P0me1oo/YZ-Agent/internal/config"
+	"github.com/P0me1oo/YZ-Agent/internal/panel"
+	"github.com/P0me1oo/YZ-Agent/internal/privacy"
 	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 )
@@ -32,6 +35,7 @@ type installOptions struct {
 	tokenExplicit      bool
 	tokenFromStdin     bool
 	machineID          int
+	replaceInstance    string
 	kernelType         string
 	kernelExplicit     bool
 	releaseVersion     string
@@ -72,7 +76,7 @@ func parseInstallOptions(args []string, input io.Reader) (installOptions, error)
 		case "--http-confirmed":
 			opts.httpConfirmed = true
 			continue
-		case "--force-reconfigure", "--yes", "-y":
+		case "--yes", "-y":
 			continue
 		case "--systemd-runtime":
 			opts.systemdRuntime = true
@@ -97,6 +101,8 @@ func parseInstallOptions(args []string, input io.Reader) (installOptions, error)
 				return installOptions{}, errors.New("机器编号（--machine-id）必须是正整数")
 			}
 			opts.machineID = id
+		case "--replace-instance":
+			opts.replaceInstance = val
 		case "--kernel", "-k":
 			opts.kernelType = strings.ToLower(strings.TrimSpace(val))
 			if opts.kernelType == "sing-box" {
@@ -325,10 +331,20 @@ func executeInstall(opts installOptions, manager serviceManager) error {
 	stagedCreds := filepath.Join(tmpDir, "credentials.env")
 	stagedMeta := filepath.Join(tmpDir, "install-meta.json")
 
-	snapshot, err := captureRollbackSnapshotWithPaths(opts.installRoot, configPath, credentialsPath, metaPath, binDirFile, servicePath, opts.cliSymlinkPath)
-	if err != nil {
-		return err
-	}
+	var snapshot *rollbackSnapshot
+	switchStarted := false
+	configFilesChanged := false
+	defer func() {
+		if snapshot != nil && !switchStarted {
+			_ = os.RemoveAll(snapshot.backupDir)
+		}
+	}()
+	var wasRunning bool
+	heartbeat := installHeartbeatPath(configPath)
+	identity := heartbeatIdentity(opts.panelURL, opts.machineID, opts.token)
+	defer os.Remove(heartbeat)
+	defer os.Remove(heartbeat + ".confirmed")
+	var targetID string
 
 	runSvc := func(action string) error {
 		if opts.systemdRuntime && manager == serviceManagerSystemd && (action == "enable" || action == "disable") {
@@ -363,21 +379,53 @@ func executeInstall(opts installOptions, manager serviceManager) error {
 			return exec.Command(file, args...).CombinedOutput()
 		},
 		beforeReplace: func() error {
-			// 在替换正式文件前先生成合并配置与元数据到临时目录，确保配置错误不会破坏现场。
-			initArgs := buildInstallConfigInitArgs(opts, configPath, credentialsPath, stagedConfig, stagedCreds, stagedMeta)
-			if err := runConfigInitWithInput(initArgs, strings.NewReader(opts.token+"\n")); err != nil {
+			var err error
+			snapshot, err = captureRollbackSnapshotWithPaths(opts.installRoot, configPath, credentialsPath, metaPath, binDirFile, servicePath, opts.cliSymlinkPath)
+			if err != nil {
+				return err
+			}
+			initArgs := buildInstallConfigInitArgs(opts, filepath.Join(snapshot.backupDir, "config.yml"), filepath.Join(snapshot.backupDir, "credentials.env"), stagedConfig, stagedCreds, stagedMeta)
+			if err := writeBindingConfig(initArgs, strings.NewReader(opts.token+"\n"), &opts); err != nil {
 				return fmt.Errorf("生成安装配置失败：%w", err)
 			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := panel.VerifyMachineAccess(ctx, config.PanelConfig{URL: opts.panelURL, MachineID: opts.machineID, Token: opts.token}); err != nil {
+				return err
+			}
+			meta, err := loadInstallMeta(stagedMeta)
+			if err != nil {
+				return err
+			}
+			targetID = meta.LatestInstanceID
 			effectiveHealthPort = readConfiguredHealthPort(stagedConfig)
-			if fileExists(servicePath) || serviceStateForUnit(manager, spec.unitBaseName) == "active" {
-				_ = runSvc("stop")
+			return nil
+		},
+		afterReplace: func() error {
+			switchStarted = true
+			wasRunning = serviceStateForUnit(manager, spec.unitBaseName) == "active"
+			if snapshot.serviceExisted || wasRunning {
+				if err := runSvc("stop"); err != nil {
+					return fmt.Errorf("停止旧服务失败：%w", err)
+				}
+			}
+			lockCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			unlockConfig, err := privacy.ConfigLock(lockCtx, configPath)
+			if err != nil {
+				return err
+			}
+			defer unlockConfig()
+			if err := snapshot.checkBindingInputs(); err != nil {
+				return err
 			}
 			if err := cleanupInstallationFirewall(configPath); err != nil {
 				return fmt.Errorf("清理旧防火墙规则失败：%w", err)
 			}
-			return nil
-		},
-		afterReplace: func() error {
+			if err := os.WriteFile(heartbeat, []byte(identity), 0o600); err != nil {
+				return err
+			}
+			configFilesChanged = true
 			if err := updateCLISymlink(opts.cliSymlinkPath, targetPaths.binary()); err != nil {
 				return err
 			}
@@ -396,28 +444,29 @@ func executeInstall(opts installOptions, manager serviceManager) error {
 			if err := writeFileAtomic(servicePath, serviceContent, serviceMode); err != nil {
 				return err
 			}
-			if err := reloadServiceManager(manager); err != nil {
-				return err
-			}
-			return runSvc("enable")
+			return reloadServiceManager(manager)
 		},
 		rollbackExtra: func() error {
 			restartingRollback = true
+			if !configFilesChanged {
+				return nil
+			}
 			if fileExists(servicePath) || serviceStateForUnit(manager, spec.unitBaseName) == "active" {
 				_ = runSvc("stop")
 			}
 			if replacementStarted {
 				_ = cleanupInstallationFirewall(configPath)
 			}
+			if !snapshot.serviceExisted && fileExists(servicePath) {
+				_ = runSvc("disable")
+			}
 			if err := snapshot.restore(); err != nil {
 				return err
 			}
-			effectiveHealthPort = readConfiguredHealthPort(configPath)
 			return reloadServiceManager(manager)
 		},
 		restart: func() error {
-			if restartingRollback && !snapshot.serviceExisted {
-				_ = runSvc("disable")
+			if restartingRollback && !wasRunning {
 				return nil
 			}
 			if restartingRollback {
@@ -432,11 +481,26 @@ func executeInstall(opts installOptions, manager serviceManager) error {
 			if err := runSvc(action); err != nil {
 				return err
 			}
-			if err := waitForServiceHealth(manager, spec.unitBaseName, effectiveHealthPort, defaultHealthWaitTimeout); err != nil {
-				showRecentServiceLogs(manager, spec.unitBaseName, spec.openRCLogPath)
-				return err
+			active := func() bool { return serviceStateForUnit(manager, spec.unitBaseName) == "active" }
+			if restartingRollback {
+				if !active() {
+					return errors.New("旧服务未恢复运行")
+				}
+				fmt.Println("[信息] 已恢复旧服务进程和原配置")
+				return nil
 			}
-			return nil
+			readReceipt := func(context.Context) error {
+				data, err := os.ReadFile(heartbeat + ".confirmed")
+				if err == nil && string(data) == identity {
+					return nil
+				}
+				return errors.New("等待目标机器心跳回执")
+			}
+			if err := waitForHealthWith(active, readReceipt, true, defaultHealthWaitTimeout, time.Second); err != nil {
+				showRecentServiceLogs(manager, spec.unitBaseName, spec.openRCLogPath)
+				return fmt.Errorf("机器 %d 首次心跳未获面板确认：%w", opts.machineID, err)
+			}
+			return runSvc("enable")
 		},
 		rename: os.Rename,
 	})
@@ -445,15 +509,12 @@ func executeInstall(opts installOptions, manager serviceManager) error {
 	}
 
 	// 用实际安装得到的版本号刷新 install-meta.json（如指定 latest 时写入真实版本标签）。
-	if root, loadErr := loadWritableRootConfig(configPath); loadErr == nil {
-		instances, _ := root.NormalizeInstances()
-		_ = writeInstallMetaVersioned(metaPath, root, installedVer, latestInstanceID(instances))
+	if root, loadErr := config.LoadBindingEnvelopes(configPath); loadErr == nil {
+		_ = writeInstallMetaVersioned(metaPath, root, installedVer, targetID)
 	}
 
-	if targetPaths.binDir != prevPaths.binDir && prevPaths.binary() != opts.cliSymlinkPath {
-		if err := os.Remove(prevPaths.binary()); err != nil && !os.IsNotExist(err) {
-			fmt.Printf("[警告] 新安装已运行，但无法移除旧程序 %s：%v\n", prevPaths.binary(), err)
-		}
+	if err := prevPaths.removeMovedBinary(targetPaths, opts.cliSymlinkPath); err != nil {
+		fmt.Printf("[警告] 无法移除已迁移的旧程序 %s：%v\n", prevPaths.binary(), err)
 	}
 
 	printInstallCompletion(installedVer, spec.unitBaseName, string(manager), targetPaths.binary(), configPath, effectiveHealthPort)
@@ -465,13 +526,15 @@ func buildInstallConfigInitArgs(opts installOptions, configIn, credsIn, configOu
 		"--mode", opts.mode,
 		"--panel-url", opts.panelURL,
 		"--machine-id", strconv.Itoa(opts.machineID),
-		"--health-port", strconv.Itoa(opts.healthPort),
 		"--version", opts.releaseVersion,
 		"--output", configOut,
 		"--credentials-out", credsOut,
 		"--meta", metaOut,
 		"--install-root", opts.installRoot,
 		"--token-stdin",
+	}
+	if opts.healthPortExplicit || !fileExists(configIn) {
+		initArgs = append(initArgs, "--health-port", strconv.Itoa(opts.healthPort))
 	}
 	if opts.kernelExplicit {
 		initArgs = append(initArgs, "--kernel", opts.kernelType)
@@ -500,12 +563,13 @@ func printInstallCompletion(ver, svcName, svcManager, binPath, cfgPath string, h
 	fmt.Println("===========================================")
 	fmt.Printf("[配置] 版本：%s\n", ver)
 	fmt.Printf("[配置] 服务：%s（%s，已运行）\n", svcName, svcManager)
+	fmt.Println("[信息] 新面板已确认目标机器的首次心跳")
 	fmt.Printf("[配置] 程序：%s\n", binPath)
 	fmt.Printf("[配置] 配置：%s\n", cfgPath)
 	if healthPort > 0 {
-		fmt.Printf("[配置] 健康检查：http://127.0.0.1:%d/healthz（已通过）\n", healthPort)
+		fmt.Printf("[配置] 健康检查：http://127.0.0.1:%d/healthz\n", healthPort)
 	} else {
-		fmt.Println("[配置] 健康检查：已禁用，仅确认服务运行")
+		fmt.Println("[配置] 本机健康检查端口已禁用")
 	}
 	fmt.Printf("[配置] 管理命令：%s\n", binPath)
 }
@@ -679,6 +743,34 @@ func (s *rollbackSnapshot) restore() error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// The running agent may rewrite credentials or binding envelopes while the
+// installer validates the new panel. A newer binding must win that race.
+func (s *rollbackSnapshot) checkBindingInputs() error {
+	for _, entry := range s.files {
+		if entry.backupName != "config.yml" && entry.backupName != "credentials.env" {
+			continue
+		}
+		live, err := os.ReadFile(entry.livePath)
+		if errors.Is(err, os.ErrNotExist) && !entry.existed {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if entry.existed {
+			saved, err := os.ReadFile(filepath.Join(s.backupDir, entry.backupName))
+			if err != nil {
+				return err
+			}
+			if bytes.Equal(live, saved) {
+				continue
+			}
+		}
+		return errors.New("安装期间本地绑定发生变化，请重试")
+	}
+	return nil
 }
 
 func readConfiguredHealthPort(cfgPath string) int {

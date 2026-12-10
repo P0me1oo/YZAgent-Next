@@ -10,6 +10,22 @@ import (
 	"github.com/P0me1oo/YZ-Agent/internal/timesync"
 )
 
+func TestHealthReportsEachBindingHeartbeat(t *testing.T) {
+	h := newHealthTracker()
+	h.reset([]string{"first", "second"})
+	h.set("first", service.RuntimeRunning)
+	h.set("second", service.RuntimeFailed)
+	h.confirm("first")
+	state := h.snapshot()
+	if state.Status != "degraded" || !state.Bindings["first"].Heartbeat || state.Bindings["second"].Heartbeat || state.Bindings["second"].Status != "failed" {
+		t.Fatalf("unexpected independent binding states: %+v", state)
+	}
+	h.reset([]string{"first"})
+	if h.snapshot().Bindings["first"].Heartbeat {
+		t.Fatal("reload retained a previous heartbeat")
+	}
+}
+
 func TestHealthTrackerLifecycle(t *testing.T) {
 	tracker := newHealthTracker()
 	tracker.reset([]string{"machine"})

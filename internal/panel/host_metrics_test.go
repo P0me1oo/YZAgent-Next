@@ -49,6 +49,8 @@ func TestMachineHostMetricsAcknowledgementAndRetryViaMachineReport(t *testing.T)
 	defer server.Close()
 
 	client := NewClient(config.PanelConfig{URL: server.URL, MachineID: 1})
+	confirmed := 0
+	client.SetFirstMachineReportHandler(func() { confirmed++ })
 	client.policy().realtimeEnabled.Store(true)
 	operation := &MachineOperation{ID: "heartbeat", Action: "upgrade", Status: "succeeded"}
 	manageableCaps := ManagementCapabilities{Restart: ManagementCapability{Supported: true}, Upgrade: ManagementCapability{Supported: true}}
@@ -64,6 +66,9 @@ func TestMachineHostMetricsAcknowledgementAndRetryViaMachineReport(t *testing.T)
 	if err := client.FlushMachineReport(context.Background(), "v6.0.0", "boot"); err == nil {
 		t.Fatal("expected first report to fail with 503")
 	}
+	if confirmed != 0 {
+		t.Fatal("failed report confirmed installation")
+	}
 	client.aggregator.lastFallback = client.aggregator.lastFallback.Add(-11 * time.Second)
 	if err := client.FlushMachineReport(context.Background(), "v6.0.0", "boot"); err != nil {
 		t.Fatalf("second report failed: %v", err)
@@ -74,6 +79,9 @@ func TestMachineHostMetricsAcknowledgementAndRetryViaMachineReport(t *testing.T)
 	}
 	if len(reports) != 3 {
 		t.Fatalf("got %d machine reports, want 3", len(reports))
+	}
+	if confirmed != 1 {
+		t.Fatalf("first heartbeat confirmed %d times", confirmed)
 	}
 	if len(reports[0].Host) == 0 || string(reports[0].Host) != string(reports[1].Host) {
 		t.Fatal("failed report did not retry the same cached host sample")

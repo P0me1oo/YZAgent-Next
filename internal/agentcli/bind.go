@@ -17,6 +17,11 @@ func runBind(args []string) error {
 	if err := ensureRoot("bind"); err != nil {
 		return err
 	}
+	unlock, err := lockInstallation(defaultInstallRoot)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
@@ -134,12 +139,8 @@ func removeBinding(panelURL string, machineID int, instanceID string) error {
 		return fmt.Errorf("binding not found: panel=%s machine_id=%d", panelURL, machineID)
 	}
 	if len(kept) == 0 {
-		healthPort := root.HealthPort
-		if healthPort == 0 {
-			healthPort = instances[0].HealthPort
-		}
 		root.Config = config.Config{
-			HealthPort: healthPort,
+			HealthPort: root.HealthPort,
 			Runtime:    root.Runtime,
 			TimeSync:   root.TimeSync,
 			Firewall:   root.Firewall,

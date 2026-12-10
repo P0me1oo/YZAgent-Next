@@ -298,7 +298,10 @@ func runWithReload(initialRoot *config.RootConfig, configPath string, rotator *n
 		health.setClock(timeManager)
 		timeManager.Start(ctx)
 
-		instanceHealthIDs, allHealthIDs := healthComponentIDs(instances)
+		healthIDs := make([]string, len(instances))
+		for i, instance := range instances {
+			healthIDs[i] = agentcli.BindingHealthKey(instance.InstanceID)
+		}
 		for _, instance := range instances {
 			if instance.PrivacyError != nil {
 				startupFailure(root, "instance file protection initialization failed", instance.PrivacyError)
@@ -310,7 +313,7 @@ func runWithReload(initialRoot *config.RootConfig, configPath string, rotator *n
 		if len(instances) == 1 && instances[0].IsMachineMode() {
 			nlog.SetGlobalScope(instances[0].LogScope())
 		}
-		health.reset(allHealthIDs)
+		health.reset(healthIDs)
 
 		errCh := make(chan error, 1)
 		reportError := func(err error) {
@@ -324,14 +327,12 @@ func runWithReload(initialRoot *config.RootConfig, configPath string, rotator *n
 		var wg sync.WaitGroup
 		for instanceIndex, instanceCfg := range instances {
 			instanceCfg := instanceCfg
-			healthIDs := instanceHealthIDs[instanceIndex]
+			healthID := healthIDs[instanceIndex]
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				if instanceCfg.PrivacyError != nil {
-					for _, id := range healthIDs {
-						health.set(id, service.RuntimeFailed)
-					}
+					health.set(healthID, service.RuntimeFailed)
 					reportError(instanceCfg.PrivacyError)
 					if instanceCfg.IsMachineMode() {
 						// WatchPrivacy retries this identity even when it is the last binding.
@@ -342,13 +343,19 @@ func runWithReload(initialRoot *config.RootConfig, configPath string, rotator *n
 				if instanceCfg.IsMachineMode() {
 					nlog.Core().Info("starting machine instance", "instance", instanceCfg.InstanceID, "machine_id", instanceCfg.Machine.MachineID, "panel_url", instanceCfg.Panel.URL)
 					orch := machine.New(instanceCfg)
+					orch.Client().SetFirstMachineReportHandler(func() {
+						health.confirm(healthID)
+						if err := agentcli.ConfirmInstallHeartbeat(configPath, instanceCfg); err != nil {
+							nlog.Core().Warn("记录安装心跳回执失败", "error", err)
+						}
+					})
 					stopLogs := agentlog.StartWithClient(ctx, instanceCfg, orch.Client())
 					defer stopLogs()
 					orch.SetAgentRuntime(version, processBootID)
 					orch.SetBindingDeletionHandler(pruneBinding)
 					orch.SetFirewallController(firewallManager)
 					orch.SetStatusHandler(func(status service.RuntimeStatus) {
-						health.set(healthIDs[0], status)
+						health.set(healthID, status)
 					})
 					if err := orch.Run(ctx); err != nil {
 						nlog.Core().Error("machine instance exited with error", "instance", instanceCfg.InstanceID, "error", err)
@@ -359,7 +366,7 @@ func runWithReload(initialRoot *config.RootConfig, configPath string, rotator *n
 				svc := service.NewStandalone(instanceCfg)
 				svc.SetFirewallController(firewallManager)
 				svc.SetStatusHandler(func(status service.RuntimeStatus) {
-					health.set(healthIDs[0], status)
+					health.set(healthID, status)
 				})
 				if err := svc.Run(ctx); err != nil {
 					nlog.Core().Error("standalone service exited with error", "instance", instanceCfg.InstanceID, "error", err)
@@ -499,23 +506,6 @@ func forceExitIfNeeded(result shutdownResult, cleanup func() error) {
 		}
 	}
 	os.Exit(code)
-}
-
-func healthComponentIDs(instances []*config.Config) ([][]string, []string) {
-	perInstance := make([][]string, len(instances))
-	var all []string
-	for instanceIndex, instanceCfg := range instances {
-		if instanceCfg.IsMachineMode() {
-			id := fmt.Sprintf("instance/%d/machine", instanceIndex)
-			perInstance[instanceIndex] = []string{id}
-			all = append(all, id)
-			continue
-		}
-		id := fmt.Sprintf("instance/%d/node/0", instanceIndex)
-		perInstance[instanceIndex] = []string{id}
-		all = append(all, id)
-	}
-	return perInstance, all
 }
 
 // applyRuntimeConfig wires up Go runtime memory limits from the config file.

@@ -72,19 +72,16 @@ func upgradeBinaries(paths installPaths, release string, ops upgradeOperations) 
 		}
 	}
 
-	replaced := false
-	rollback := func(cause error, restart bool) error {
+	rollback := func(cause error) error {
 		var restoreErrors []error
-		if replaced {
-			var err error
-			if hadOld {
-				err = ops.rename(backup, target)
-			} else {
-				err = os.Remove(target)
-			}
-			if err != nil {
-				restoreErrors = append(restoreErrors, fmt.Errorf("restore %s: %w", target, err))
-			}
+		var restoreErr error
+		if hadOld {
+			restoreErr = ops.rename(backup, target)
+		} else {
+			restoreErr = os.Remove(target)
+		}
+		if restoreErr != nil {
+			restoreErrors = append(restoreErrors, fmt.Errorf("恢复程序 %s：%w", target, restoreErr))
 		}
 		if ops.rollbackExtra != nil {
 			if err := ops.rollbackExtra(); err != nil {
@@ -93,29 +90,27 @@ func upgradeBinaries(paths installPaths, release string, ops upgradeOperations) 
 		}
 		if len(restoreErrors) > 0 {
 			keepBackup = true
-			return errors.Join(cause, fmt.Errorf("rollback incomplete; recovery files retained in %s: %w", stage, errors.Join(restoreErrors...)))
+			return errors.Join(cause, fmt.Errorf("回滚未完成，恢复文件保存在 %s：%w", stage, errors.Join(restoreErrors...)))
 		}
-		if restart && ops.restart != nil {
+		if ops.restart != nil {
 			if err := ops.restart(); err != nil {
-				return errors.Join(cause, fmt.Errorf("original binaries restored but service restart failed: %w", err))
+				return errors.Join(cause, fmt.Errorf("已回滚文件，恢复服务失败：%w", err))
 			}
 		}
-		return fmt.Errorf("%w; original binaries restored", cause)
+		return fmt.Errorf("%w\n已回滚本次程序和配置变更", cause)
 	}
 
 	if err := ops.rename(staged, target); err != nil {
-		return "", rollback(fmt.Errorf("replace %s: %w", target, err), false)
+		return "", fmt.Errorf("替换程序失败 %s：%w", target, err)
 	}
-	replaced = true
-
 	if ops.afterReplace != nil {
 		if err := ops.afterReplace(); err != nil {
-			return "", rollback(err, hadOld)
+			return "", rollback(err)
 		}
 	}
 	if ops.restart != nil {
 		if err := ops.restart(); err != nil {
-			return "", rollback(fmt.Errorf("upgrade restart failed: %w", err), true)
+			return "", rollback(fmt.Errorf("新服务启动或就绪检查失败：%w", err))
 		}
 	}
 	return readInstalledUpgradeVersion(paths, release, ops)
@@ -369,16 +364,15 @@ func runUpgradeWithResult(args []string, result func(string)) error {
 		run: func(file string, args ...string) ([]byte, error) {
 			return exec.Command(file, args...).CombinedOutput()
 		},
-		beforeReplace: func() error {
+		afterReplace: func() error {
 			if fileExists(servicePath) || serviceStateForUnit(manager, spec.unitBaseName) == "active" {
-				_ = runManagedService(manager, "stop", false)
+				if err := runManagedService(manager, "stop", false); err != nil {
+					return err
+				}
 			}
 			if err := cleanupInstallationFirewall(defaultConfigPath); err != nil {
 				return fmt.Errorf("清理旧防火墙规则失败：%w", err)
 			}
-			return nil
-		},
-		afterReplace: func() error {
 			if err := updateCLISymlink(defaultSymlinkPath, targetPaths.binary()); err != nil {
 				return err
 			}
@@ -439,10 +433,8 @@ func runUpgradeWithResult(args []string, result func(string)) error {
 		return err
 	}
 
-	if targetPaths.binDir != prevPaths.binDir && prevPaths.binary() != defaultSymlinkPath {
-		if err := os.Remove(prevPaths.binary()); err != nil && !os.IsNotExist(err) {
-			fmt.Printf("Warning: remove previous binary %s: %v\n", prevPaths.binary(), err)
-		}
+	if err := prevPaths.removeMovedBinary(targetPaths, defaultSymlinkPath); err != nil {
+		fmt.Printf("[警告] 无法移除已迁移的旧程序 %s：%v\n", prevPaths.binary(), err)
 	}
 
 	if root, err := loadWritableRootConfig(defaultConfigPath); err == nil {
