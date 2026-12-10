@@ -15,6 +15,7 @@ import (
 func TestNodeFieldsHysteriaRuntime(t *testing.T) {
 	node := runtimeNode(t, "hysteria2")
 	node.TLS = 1
+	node.UpMbps, node.DownMbps = 20, 100
 	if err := json.Unmarshal([]byte(`{"protocol_options":{"ignore_client_bandwidth":true}}`), node); err != nil {
 		t.Fatal(err)
 	}

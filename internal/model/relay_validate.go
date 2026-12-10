@@ -291,9 +291,12 @@ func validateSingBoxRelayVLESS(network, flow, encryption string, tlsMode int, se
 	}
 	canonical, _ := NormalizeRelayVLESSNetwork(network)
 	switch canonical {
-	case "tcp", "ws", "grpc", "httpupgrade", "http":
+	case "tcp", "ws", "grpc", "httpupgrade", "http", "quic":
 	default:
 		return fmt.Errorf("sing-box relay does not support vless transport %q", network)
+	}
+	if canonical == "quic" && tlsMode != 1 {
+		return fmt.Errorf("V2Ray QUIC 传输需要 TLS")
 	}
 	if encryption != "" && encryption != "none" {
 		return fmt.Errorf("sing-box relay does not support VLESS Encryption")
@@ -317,7 +320,7 @@ var relayVLESSNetworks = map[string]string{
 	"httpupgrade": "httpupgrade",
 	"http":        "http", "h2": "http",
 	"kcp": "kcp", "mkcp": "kcp",
-	"hysteria": "hysteria",
+	"hysteria": "hysteria", "quic": "quic",
 }
 
 // NormalizeRelayVLESSNetwork 返回中转构建器使用的标准传输名称。

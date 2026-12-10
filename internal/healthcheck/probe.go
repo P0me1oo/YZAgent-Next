@@ -53,6 +53,7 @@ func (r *Result) MatchesRequest(request string) bool {
 	}
 	return r.expectedRequest == request
 }
+
 type Route struct {
 	Tag    string `json:"tag"`
 	NodeID int    `json:"node_id,omitempty"`
@@ -236,5 +237,9 @@ func requestAddress(ctx context.Context, u *url.URL, address string, base *http.
 	return false, nil
 }
 func IsTCP(protocol, network string, tls int, settings map[string]any) bool {
-	return !xhttp.IsH3(network, tls, settings) && !strings.Contains(protocol, "hysteria") && protocol != "tuic" && protocol != "wireguard" && network != "kcp" && network != "hysteria"
+	switch network {
+	case "kcp", "mkcp", "hysteria", "quic":
+		return false
+	}
+	return !xhttp.IsH3(network, tls, settings) && !strings.Contains(protocol, "hysteria") && protocol != "tuic" && protocol != "wireguard"
 }

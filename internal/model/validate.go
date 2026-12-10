@@ -106,7 +106,7 @@ func ValidateNodeSpec(n *NodeSpec, kcfg KernelConfig) error {
 			return fmt.Errorf("SS 插件需要 Xray、v2ray-plugin、WebSocket 传输及 mode=websocket;mux=0")
 		}
 	}
-	if err := validateTransportKernel(n.Network, kernelType); err != nil {
+	if err := n.validateTransport(kernelType); err != nil {
 		return err
 	}
 	if err := validateRelay(n, kernelType, availableTags); err != nil {
@@ -130,8 +130,8 @@ func (m *MultiplexConfig) validate(core, protocol, network string) error {
 	}
 	if b := m.Brutal; b != nil && b.Enabled {
 		network, _ = NormalizeRelayVLESSNetwork(network)
-		if protocol != "shadowsocks" && (network == "http" || network == "grpc") {
-			return fmt.Errorf("TCP Brutal 无法用于 gRPC 或 HTTP/2 传输")
+		if protocol != "shadowsocks" && (network == "http" || network == "grpc" || network == "quic") {
+			return fmt.Errorf("TCP Brutal 无法用于 gRPC、HTTP/2 或 V2Ray QUIC 传输")
 		}
 		if b.UpMbps < 1 || b.DownMbps < 1 || b.UpMbps > 1000000 || b.DownMbps > 1000000 {
 			return fmt.Errorf("TCP Brutal 上行和下行带宽均须在 1–1000000 Mbps 之间")
@@ -173,10 +173,28 @@ var singboxUnsupportedTransports = map[string]bool{
 	"xhttp": true,
 }
 
-func validateTransportKernel(network, kernelType string) error {
-	net := strings.ToLower(strings.TrimSpace(network))
-	if kernelType == "singbox" && singboxUnsupportedTransports[net] {
-		return fmt.Errorf("transport %q is not supported by sing-box kernel; use xray kernel instead", net)
+func (n *NodeSpec) validateTransport(kernelType string) error {
+	network := strings.ToLower(strings.TrimSpace(n.Network))
+	if kernelType == "singbox" && singboxUnsupportedTransports[network] {
+		return fmt.Errorf("transport %q is not supported by sing-box kernel; use xray kernel instead", network)
+	}
+	if n.IsRelayLanding() || n.IsRelayEntry() || (n.Protocol != "vless" && n.Protocol != "vmess" && n.Protocol != "trojan") {
+		return nil
+	}
+	switch network {
+	case "quic":
+		if kernelType != "singbox" || n.TLS != 1 {
+			return fmt.Errorf("V2Ray QUIC 传输需要 sing-box 和 TLS")
+		}
+	case "kcp", "mkcp":
+		if kernelType != "xray" || n.TLS == 2 {
+			return fmt.Errorf("mKCP 传输需要 Xray，安全类型支持无或 TLS")
+		}
+	case "hysteria":
+		auth, _ := n.NetworkSettings["auth"].(string)
+		if kernelType != "xray" || n.TLS != 1 || strings.TrimSpace(auth) == "" {
+			return fmt.Errorf("Hysteria 传输需要 Xray、TLS 和传输密码")
+		}
 	}
 	return nil
 }

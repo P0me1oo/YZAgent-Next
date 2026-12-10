@@ -337,7 +337,7 @@ func healthErrorScrubber(clients map[string]map[string]any, forward, tls map[str
 		case map[string]any:
 			for key, item := range v {
 				switch strings.ToLower(key) {
-				case "uuid", "id", "password", "private_key", "privatekey", "secretkey", "key", "pass":
+				case "uuid", "id", "password", "private_key", "privatekey", "secretkey", "key", "pass", "auth", "transport_auth":
 					if text, ok := item.(string); ok && len(text) >= 4 {
 						secrets = append(secrets, text)
 					}

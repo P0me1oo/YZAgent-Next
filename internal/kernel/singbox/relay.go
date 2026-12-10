@@ -393,7 +393,7 @@ func relayClientTLS(p *model.RelayProxyConfig) M {
 			tls["ech"] = M{"enabled": true, "config": []string{spec.ECHConfig}}
 		}
 	}
-	if spec.Fingerprint != "" {
+	if spec.Fingerprint != "" && p.Network != "quic" {
 		tls["utls"] = M{"enabled": true, "fingerprint": spec.Fingerprint}
 	}
 	if spec.Mode == 2 {

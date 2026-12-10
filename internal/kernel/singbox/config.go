@@ -592,6 +592,8 @@ func buildVMess(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel.TL
 		if tls := buildTLSConfig(nc, tc); tls != nil {
 			base["tls"] = tls
 		}
+	} else if nc.TLS == 2 {
+		base["tls"] = buildRealityConfig(nc)
 	}
 
 	return base

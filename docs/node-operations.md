@@ -2,6 +2,10 @@
 
 维护者：P0me1oo。配套版本：YZboard 2.6.1、管理端 0.91.1、YZ-Agent 2.33.1。
 
+## 普通节点传输
+
+配套面板 0.87.0。Xray 普通流式节点可使用 mKCP、Hysteria 传输或 XHTTP，VMess 和 Trojan 使用 XHTTP 时需要 TLS。sing-box 的 V2Ray QUIC 使用原生 TLS。两个核心都支持 VMess TCP Reality 和传统多用户 Shadowsocks AES-128-GCM、AES-256-GCM。mKCP、Hysteria 传输和 V2Ray QUIC 的防火墙、转发与健康检查均使用 UDP 监听端口。
+
 ## 配置应用
 
 Xray 对仅改变路由规则、且入站、出站、TLS、用户和静态路由字段均不变的配置执行热更新；相同配置不重复重建。自定义配置文件、监听、出站或 TLS 变化保留原重建流程。更新失败仍按现有策略停止本节点，不恢复已撤销的旧权限。sing-box 原有纯路由和双核心用户热更新继续使用。

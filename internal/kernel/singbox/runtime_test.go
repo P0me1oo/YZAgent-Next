@@ -38,6 +38,30 @@ func TestSingBoxRuntimeUserLifecycle(t *testing.T) {
 	}
 }
 
+func TestClassicShadowsocksMultiUserBothCores(t *testing.T) {
+	for _, core := range []string{"xray", "singbox"} {
+		for _, method := range []string{"aes-128-gcm", "aes-256-gcm"} {
+			t.Run(core+"/"+method, func(t *testing.T) {
+				node := runtimeNode(t, "shadowsocks")
+				node.Cipher = method
+				first, second := runtimeUser(t, 101), runtimeUser(t, 102)
+				echo := runtimeEcho(t)
+				server := relayStartCore(t, core, node, []model.UserSpec{first, second}, kernel.TLSCert{}, echo.String())
+				// The fixture redirects this destination to the loopback echo listener.
+				target := singM.ParseSocksaddr("198.51.100.10:80")
+				for _, user := range []model.UserSpec{first, second} {
+					runtimeExchange(t, runtimeDial(t, runtimeClient(t, node, user), target))
+				}
+				if _, removed, err := server.UpdateUsers([]model.UserSpec{second}); err != nil || removed != 1 {
+					t.Fatalf("撤销账号失败，removed=%d err=%v", removed, err)
+				}
+				runtimeReject(t, runtimeClient(t, node, first), target)
+				runtimeExchange(t, runtimeDial(t, runtimeClient(t, node, second), target))
+			})
+		}
+	}
+}
+
 func testRuntimeUserLifecycle(t *testing.T, protocol string) {
 	node := runtimeNode(t, protocol)
 	cert := runtimeCertificate(t)
@@ -348,7 +372,10 @@ func runtimeClientOptions(t *testing.T, node *model.NodeSpec, user model.UserSpe
 		opts["uuid"], opts["password"], opts["congestion_control"] = user.UUID, user.UUID, "cubic"
 	case "hysteria":
 		opts["auth_str"], opts["up_mbps"], opts["down_mbps"] = user.UUID, 100, 100
-	case "trojan", "hysteria2", "anytls":
+	case "hysteria2":
+		opts["password"] = user.UUID
+		opts["up_mbps"], opts["down_mbps"] = node.UpMbps, node.DownMbps
+	case "trojan", "anytls":
 		opts["password"] = user.UUID
 	case "socks", "http", "mieru":
 		opts["username"], opts["password"] = user.UUID, user.UUID

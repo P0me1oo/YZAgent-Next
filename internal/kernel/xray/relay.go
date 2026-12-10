@@ -325,7 +325,9 @@ func buildTransportStreamSettings(network string, settings map[string]any, trans
 		ss["kcpSettings"] = copySettings
 	case "hysteria":
 		copySettings["version"] = 2
-		copySettings["auth"] = transportAuth
+		if transportAuth != "" {
+			copySettings["auth"] = transportAuth
+		}
 		if _, exists := copySettings["udpIdleTimeout"]; !exists {
 			copySettings["udpIdleTimeout"] = 60
 		}
