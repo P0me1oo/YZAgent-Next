@@ -107,6 +107,10 @@ func (s *Service) applyConfigUpdate(ctx context.Context, config *model.NodeSpec,
 	s.runtime.lastConfig = config
 	s.runtime.lastConfigHash = hash
 	if policyOnly {
+		if err := s.applyRateVersion(ctx, config.RateVersion); err != nil {
+			s.failRuntime("计费倍率切换未保存", config, s.runtime.lastUsers, err)
+			return false
+		}
 		if config.ManagesFirewall() && !s.applyFirewall(ctx, config, s.runtime.lastUsers) {
 			return false
 		}
@@ -260,6 +264,12 @@ func (s *Service) applyChanges(ctx context.Context, configChanged, _ bool) bool 
 	}
 	if !s.prepareRuntime(ctx, s.runtime.lastConfig, s.runtime.lastUsers) {
 		return false
+	}
+	if !roleChanged {
+		if err := s.applyRateVersion(ctx, s.runtime.lastConfig.RateVersion); err != nil {
+			s.failRuntime("计费倍率切换未保存", s.runtime.lastConfig, s.runtime.lastUsers, err)
+			return false
+		}
 	}
 	if len(s.runtime.lastUsers) == 0 && !isLanding && !independentProbe(s.runtime.lastConfig) {
 		s.stopKernel()

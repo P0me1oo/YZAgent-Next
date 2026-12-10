@@ -108,7 +108,7 @@ func TestInvalidConfigSnapshotsReachRuntimeAndRecover(t *testing.T) {
 					w.Header().Set("Content-Type", "application/json")
 					switch r.URL.Path {
 					case "/api/v2/server/handshake":
-						_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"websocket":{"enabled":false},"settings":{"push_interval":5,"pull_interval":1}}`))
+						_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v3","realtime":{"version":1,"traffic_ack":true},"websocket":{"enabled":false},"settings":{"push_interval":5,"pull_interval":1}}`))
 					case "/api/v2/server/config", "/api/v2/server/realtime/sync":
 						body := `{"protocol":"vless","server_port":12345,"custom_outbounds":[{"tag":"invalid","protocol":"direct","proxy_tag":"missing"}]}`
 						if corrected.Load() {

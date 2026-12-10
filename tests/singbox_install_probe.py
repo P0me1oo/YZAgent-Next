@@ -132,15 +132,15 @@ class Panel:
         else:
             payload = json.loads(handler.rfile.read(int(handler.headers.get("Content-Length", "0"))) or b"{}")
         with self.lock:
-            node_id = int(payload.get("node_id", 0))
-            if (payload.get("token") != self.token or int(payload.get("machine_id", 0)) != self.machine_id
+            node_id = int(handler.headers.get("X-YZ-Node-ID", 0))
+            if (handler.headers.get("Authorization") != "Bearer " + self.token or handler.headers.get("X-YZ-Machine-ID") != str(self.machine_id)
                     or node_id not in (0, self.node_id)):
                 handler.send_error(403)
                 return
             self.requests[path.path] = self.requests.get(path.path, 0) + 1
             etag = None
             nodes = [{"id": self.node_id, "type": "socks", "kernel_type": "singbox"}]
-            body = control_response(path.path, payload, nodes)
+            body = control_response(path.path, payload, nodes, self.machine_id)
             if body is None and path.path in ("/api/v2/server/config", "/api/v2/server/realtime/sync"):
                 etag = f'"config-{self.config_revision}"'
                 route = {"ip_cidr": [f"{ECHO_ADDRESS}/32"], "outbound": "direct"}
@@ -157,7 +157,7 @@ class Panel:
                     body = snapshot(self.node_id, self.config_revision + self.user_revision, body,
                                     [{"id": user, "uuid": self.identities[user - 1]} for user in self.users])
                     etag = None
-            elif path.path.endswith("/report"):
+            elif path.path == "/api/v2/server/report":
                 self.report_count += 1
                 for user, counts in payload.get("direct_traffic", {}).items():
                     total = self.traffic.setdefault(user, [0, 0])
@@ -210,6 +210,9 @@ def main():
     for file in ("install.sh", "yz-agent-linux-amd64", "singbox_isolated_install.sh"):
         if not (artifacts / file).is_file():
             raise RuntimeError(f"缺少测试产物：{file}")
+    expected_version = command(str(artifacts / "yz-agent-linux-amd64"), "-v").stdout
+    if expected_version.split()[:2] != ["yz-agent", args.version]:
+        raise RuntimeError("测试产物与指定版本不一致")
     setup_loopback()
     baseline_pid = command("systemctl", "show", args.preserve_service, "-p", "MainPID", "--value").stdout.strip()
     if baseline_pid in ("", "0"):
@@ -280,7 +283,7 @@ def main():
                 if file_identity(root / "bin/yz-agent") != file_identity(artifacts / "yz-agent-linux-amd64"):
                     raise RuntimeError("安装产物校验值不一致")
                 version = command(str(root / "bin/yz-agent"), version_arg).stdout
-                if args.version not in version or "requested v1.14.0" not in version:
+                if version != expected_version:
                     raise RuntimeError("安装后的版本标识不一致")
             print(f"安装及重复安装 {attempt + 1}/2：通过", flush=True)
 

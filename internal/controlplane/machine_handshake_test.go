@@ -21,7 +21,7 @@ func TestMachineInitialWaitsForSharedCoordinationHandshake(t *testing.T) {
 				http.Error(w, "temporary handshake failure", http.StatusServiceUnavailable)
 				return
 			}
-			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true,"device_handover":1,"device_lease_cache":1},"settings":{"pull_interval":45,"push_interval":15}}`))
+			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v3","realtime":{"version":1,"traffic_ack":true,"device_handover":1,"device_lease_cache":1},"settings":{"pull_interval":45,"push_interval":15}}`))
 			return
 		}
 		snapshotCalls.Add(1)

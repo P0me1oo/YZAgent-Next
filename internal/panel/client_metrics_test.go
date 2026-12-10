@@ -27,14 +27,14 @@ func TestClientCountsEachRequestOnce(t *testing.T) {
 	c := NewClient(config.PanelConfig{URL: server.URL, Token: "test", MachineID: 1, NodeID: 1})
 	c.policy().scopedAccounting.Store(true)
 
-	if err := c.ReportScopedTraffic(t.Context(), "report-1", map[int][2]int64{1: {10, 20}}, nil, nil, nil, nil); err != nil {
+	if err := c.ReportScopedTraffic(t.Context(), "report-1", "test-version", map[int][2]int64{1: {10, 20}}, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if m := c.SnapshotMetrics(); m.Success != 1 || m.Failure != 0 {
 		t.Fatalf("成功请求计数 = %+v，应为 1 次成功", m)
 	}
 	status = http.StatusInternalServerError
-	if err := c.ReportScopedTraffic(t.Context(), "report-2", map[int][2]int64{1: {10, 20}}, nil, nil, nil, nil); err == nil {
+	if err := c.ReportScopedTraffic(t.Context(), "report-2", "test-version", map[int][2]int64{1: {10, 20}}, nil, nil, nil, nil); err == nil {
 		t.Fatal("面板返回 500 时应报错")
 	}
 	if m := c.SnapshotMetrics(); m.Success != 1 || m.Failure != 1 {

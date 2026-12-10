@@ -74,15 +74,15 @@ func TestPendingReportStoreRoundTripAndCleanup(t *testing.T) {
 		RelayUser: map[int]map[int][2]int64{1: {2: {5, 6}}},
 	}}
 	pending := pendingTraffic{Direct: map[int][2]int64{1: {7, 8}}}
-	if err := store.save(batch, pending); err != nil {
+	if err := store.save(batch, pending, pendingRates{}); err != nil {
 		t.Fatal(err)
 	}
-	gotBatch, gotPending, err := store.load()
+	gotBatch, gotPending, _, err := store.load()
 	if err != nil || gotBatch == nil || gotBatch.ID != "boot-1" || gotBatch.Direct[1] != [2]int64{10, 20} ||
 		gotBatch.Relay[2] != [2]int64{3, 4} || gotBatch.RelayUser[1][2] != [2]int64{5, 6} || gotPending.Direct[1] != [2]int64{7, 8} {
 		t.Fatalf("round trip mismatch: batch=%+v pending=%+v err=%v", gotBatch, gotPending, err)
 	}
-	if err := store.save(nil, pendingTraffic{}); err != nil {
+	if err := store.save(nil, pendingTraffic{}, pendingRates{}); err != nil {
 		t.Fatal(err)
 	}
 	if files := pendingFiles(t, dir); len(files) != 0 {
@@ -97,24 +97,24 @@ func TestPendingReportStoreIgnoresOtherNodesAndCorruptFiles(t *testing.T) {
 	if first.path == other.path {
 		t.Fatal("不同节点必须使用不同的保存文件")
 	}
-	if err := first.save(nil, pendingTraffic{Direct: map[int][2]int64{1: {1, 1}}}); err != nil {
+	if err := first.save(nil, pendingTraffic{Direct: map[int][2]int64{1: {1, 1}}}, pendingRates{}); err != nil {
 		t.Fatal(err)
 	}
-	if batch, pending, err := other.load(); err != nil || batch != nil || !pending.empty() {
+	if batch, pending, _, err := other.load(); err != nil || batch != nil || !pending.empty() {
 		t.Fatal("改绑到其他节点后不应读到原节点的数据")
 	}
 
 	if err := os.WriteFile(first.path, []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := first.load(); err == nil {
+	if _, _, _, err := first.load(); err == nil {
 		t.Fatal("损坏的文件应报告错误")
 	}
 	files := pendingFiles(t, dir)
 	if len(files) != 1 || !strings.Contains(files[0], ".invalid-") {
 		t.Fatalf("损坏的文件应改名保留，实际 %v", files)
 	}
-	if batch, pending, err := first.load(); err != nil || batch != nil || !pending.empty() {
+	if batch, pending, _, err := first.load(); err != nil || batch != nil || !pending.empty() {
 		t.Fatal("改名后应按空数据继续运行")
 	}
 }

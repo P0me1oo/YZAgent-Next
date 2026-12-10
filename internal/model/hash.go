@@ -18,6 +18,7 @@ func (n *NodeSpec) ConfigHash() string {
 		return ""
 	}
 	c := *n
+	c.RateVersion = ""
 	c.SchedulingTargets = nil
 	return marshalSHA256(&c)
 }

@@ -22,7 +22,7 @@ func TestPrivateCollectorEncryptsQueueAndRetriesOriginalBatch(t *testing.T) {
 	received := []string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v2/server/handshake" {
-			w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":1,"revision":1,"enabled":true},"agent_log":{"version":1}}`))
+			w.Write([]byte(`{"traffic_accounting":"scoped-v3","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":1,"revision":1,"enabled":true},"agent_log":{"version":1}}`))
 			return
 		}
 		var batch panel.AgentLogBatch

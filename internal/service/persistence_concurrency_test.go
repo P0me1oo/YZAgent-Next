@@ -60,7 +60,7 @@ func TestSamplingContinuesDuringPendingWrite(t *testing.T) {
 	if err := s.persistPending(); err != nil {
 		t.Fatal(err)
 	}
-	restored, pending, err := newPendingReportStore(s.cfg).load()
+	restored, pending, _, err := newPendingReportStore(s.cfg).load()
 	if err != nil || restored == nil || restored.ID != batch.id || restored.Direct[1] != [2]int64{100, 100} || pending.Direct[1] != [2]int64{40, 40} {
 		t.Fatalf("concurrent sampling was lost or merged into an old batch: batch=%+v pending=%+v err=%v", restored, pending, err)
 	}
@@ -88,7 +88,7 @@ func TestCompletedBatchCannotBeResurrectedByOlderSave(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("acknowledgement did not finish")
 	}
-	old, pending, err := newPendingReportStore(s.cfg).load()
+	old, pending, _, err := newPendingReportStore(s.cfg).load()
 	if err != nil || old != nil || pending.Direct[1] != [2]int64{30, 30} {
 		t.Fatalf("stale durable state: batch=%+v pending=%+v err=%v", old, pending, err)
 	}

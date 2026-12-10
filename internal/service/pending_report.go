@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,7 +32,7 @@ type pendingReportStore struct {
 	journalDirReady bool
 }
 
-const pendingReportVersion = 2
+const pendingReportVersion = 3
 
 type pendingTraffic struct {
 	Direct    map[int][2]int64         `json:"direct_traffic,omitempty"`
@@ -45,6 +46,7 @@ func (p pendingTraffic) empty() bool {
 }
 
 type pendingBatch struct {
+	RateVersion string             `json:"rate_version"`
 	ID          string             `json:"id"`
 	LimitEvents []panel.LimitEvent `json:"limit_events,omitempty"`
 	pendingTraffic
@@ -52,7 +54,18 @@ type pendingBatch struct {
 
 func (p pendingBatch) empty() bool { return p.pendingTraffic.empty() && len(p.LimitEvents) == 0 }
 
+// A price change seals unsent counters even while an older batch awaits its receipt.
+type pendingRates struct {
+	Version string          `json:"version,omitempty"`
+	Sealed  []*pendingBatch `json:"sealed,omitempty"`
+}
+
+func (r pendingRates) equal(other pendingRates) bool {
+	return r.Version == other.Version && slices.Equal(r.Sealed, other.Sealed)
+}
+
 type pendingReportFile struct {
+	Rates           pendingRates   `json:"rates"`
 	Version         int            `json:"version"`
 	JournalSequence uint64         `json:"journal_sequence,omitempty"`
 	Identity        string         `json:"identity"`
@@ -62,6 +75,11 @@ type pendingReportFile struct {
 }
 
 func (p pendingReportFile) validateQueue() error {
+	for _, batch := range p.Rates.Sealed {
+		if batch == nil || batch.ID == "" || batch.RateVersion == "" || batch.empty() {
+			return errors.New("invalid sealed traffic batch")
+		}
+	}
 	if p.Batch != nil && p.Batch.ID == "" && !p.Batch.empty() {
 		return errors.New("unconfirmed traffic batch missing its report ID")
 	}
@@ -79,7 +97,7 @@ func newPendingReportStore(cfg *config.Config) *pendingReportStore {
 	return &pendingReportStore{path: privacy.StatePath(cfg.Kernel.ConfigDir, privacy.PendingState, name), identity: identity}
 }
 
-func (s *pendingReportStore) save(batch *pendingBatch, pending pendingTraffic) error {
+func (s *pendingReportStore) save(batch *pendingBatch, pending pendingTraffic, rates pendingRates) error {
 	if s == nil {
 		return nil
 	}
@@ -96,12 +114,12 @@ func (s *pendingReportStore) save(batch *pendingBatch, pending pendingTraffic) e
 	if err := s.batchCache.freeze(batch); err != nil {
 		return err
 	}
-	state := pendingReportFile{Version: pendingReportVersion, Identity: s.identity, Batch: s.batchCache.value, Pending: pending}
+	state := pendingReportFile{Version: pendingReportVersion, Identity: s.identity, Batch: s.batchCache.value, Pending: pending, Rates: rates}
 	hash := pendingStateHash(state, s.batchCache.hash)
-	if s.saved && hash == s.lastHash {
+	if s.saved && hash == s.lastHash && rates.equal(s.lastState.Rates) {
 		return nil
 	}
-	empty := batch == nil && pending.empty()
+	empty := batch == nil && pending.empty() && len(rates.Sealed) == 0
 	if empty && !s.saved {
 		return nil
 	}
@@ -135,7 +153,10 @@ func (s *pendingReportStore) save(batch *pendingBatch, pending pendingTraffic) e
 			return nil
 		}
 	} else {
-		record := pendingJournalRecord{Sequence: s.journalSeq + 1, Pending: diffPending(s.lastState.Pending, pending)}
+		record := pendingJournalRecord{Version: pendingReportVersion, Sequence: s.journalSeq + 1, Pending: diffPending(s.lastState.Pending, pending)}
+		if !rates.equal(s.lastState.Rates) {
+			record.Rates = &rates
+		}
 		if s.batchCache.hash != s.lastBatchHash {
 			record.BatchChanged = true
 			record.Batch = state.Batch
@@ -186,7 +207,7 @@ func (s *pendingReportStore) compact() error {
 	if s.loadErr != nil {
 		return s.loadErr
 	}
-	if !s.saved || (s.lastState.Batch == nil && s.lastState.Pending.empty()) {
+	if !s.saved || (s.lastState.Batch == nil && s.lastState.Pending.empty() && len(s.lastState.Rates.Sealed) == 0) {
 		return nil
 	}
 	state := s.lastState
@@ -206,9 +227,9 @@ func (s *pendingReportStore) compact() error {
 	return nil
 }
 
-func (s *pendingReportStore) load() (*pendingBatch, pendingTraffic, error) {
+func (s *pendingReportStore) load() (*pendingBatch, pendingTraffic, pendingRates, error) {
 	if s == nil {
-		return nil, pendingTraffic{}, nil
+		return nil, pendingTraffic{}, pendingRates{}, nil
 	}
 	release := privacy.LockFileWrite(s.path)
 	defer release()
@@ -219,19 +240,19 @@ func (s *pendingReportStore) load() (*pendingBatch, pendingTraffic, error) {
 		file := pendingReportFile{Version: pendingReportVersion, Identity: s.identity}
 		if err := s.replayJournal(&file, true); err != nil {
 			s.loadErr = err
-			return nil, pendingTraffic{}, err
+			return nil, pendingTraffic{}, pendingRates{}, err
 		}
 		if err := file.validateQueue(); err != nil {
 			s.loadErr = err
-			return nil, pendingTraffic{}, err
+			return nil, pendingTraffic{}, pendingRates{}, err
 		}
 		if file.JournalSequence == 0 {
-			return nil, pendingTraffic{}, nil
+			return nil, pendingTraffic{}, pendingRates{}, nil
 		}
 		if file.Batch != nil && (file.Batch.ID == "" || file.Batch.empty()) {
 			file.Batch = nil
 		}
-		empty := file.Batch == nil && file.Pending.empty()
+		empty := file.Batch == nil && file.Pending.empty() && len(file.Rates.Sealed) == 0
 		if !empty {
 			checkpoint, err := json.Marshal(file)
 			if err == nil {
@@ -239,46 +260,51 @@ func (s *pendingReportStore) load() (*pendingBatch, pendingTraffic, error) {
 			}
 			if err != nil {
 				s.loadErr = err
-				return nil, pendingTraffic{}, err
+				return nil, pendingTraffic{}, pendingRates{}, err
 			}
 		}
 		if err := privacy.RemoveTree(s.path + ".journal"); err != nil {
 			s.loadErr = err
-			return nil, pendingTraffic{}, err
+			return nil, pendingTraffic{}, pendingRates{}, err
 		}
 		s.journalDirReady = false
 		syncDir(filepath.Dir(s.path))
 		if empty {
 			s.journalSeq = file.JournalSequence
-			return nil, pendingTraffic{}, nil
+			return nil, pendingTraffic{}, pendingRates{}, nil
 		}
 		return s.initLoadedState(file)
 	}
 	if err != nil {
 		s.loadErr = err
-		return nil, pendingTraffic{}, err
+		return nil, pendingTraffic{}, pendingRates{}, err
 	}
 	var file pendingReportFile
-	if err := json.Unmarshal(data, &file); err != nil || file.Version != pendingReportVersion || file.Identity != s.identity {
+	decodeErr := json.Unmarshal(data, &file)
+	if decodeErr == nil && file.Identity == s.identity && file.Version != pendingReportVersion {
+		s.loadErr = fmt.Errorf("待报文件版本 %d 与当前计量版本 %d 不符，请用生成它的版本结清待报流量", file.Version, pendingReportVersion)
+		return nil, pendingTraffic{}, pendingRates{}, s.loadErr
+	}
+	if err := decodeErr; err != nil || file.Identity != s.identity {
 		aside := fmt.Sprintf("%s.invalid-%d", s.path, time.Now().Unix())
 		if renameErr := os.Rename(s.path, aside); renameErr != nil {
-			return nil, pendingTraffic{}, fmt.Errorf("pending report file unreadable and could not be moved aside: %w", renameErr)
+			return nil, pendingTraffic{}, pendingRates{}, fmt.Errorf("pending report file unreadable and could not be moved aside: %w", renameErr)
 		}
 		if renameErr := os.Rename(s.path+".journal", aside+".journal"); renameErr != nil && !os.IsNotExist(renameErr) {
-			return nil, pendingTraffic{}, renameErr
+			return nil, pendingTraffic{}, pendingRates{}, renameErr
 		}
 		if err == nil {
 			err = fmt.Errorf("version or node identity mismatch")
 		}
-		return nil, pendingTraffic{}, fmt.Errorf("pending report file moved to %s: %w", aside, err)
+		return nil, pendingTraffic{}, pendingRates{}, fmt.Errorf("pending report file moved to %s: %w", aside, err)
 	}
 	if err := s.replayJournal(&file, false); err != nil {
 		s.loadErr = err
-		return nil, pendingTraffic{}, err
+		return nil, pendingTraffic{}, pendingRates{}, err
 	}
 	if err := file.validateQueue(); err != nil {
 		s.loadErr = err
-		return nil, pendingTraffic{}, err
+		return nil, pendingTraffic{}, pendingRates{}, err
 	}
 	if file.Batch != nil && (file.Batch.ID == "" || file.Batch.empty()) {
 		file.Batch = nil
@@ -286,19 +312,19 @@ func (s *pendingReportStore) load() (*pendingBatch, pendingTraffic, error) {
 	return s.initLoadedState(file)
 }
 
-func (s *pendingReportStore) initLoadedState(file pendingReportFile) (*pendingBatch, pendingTraffic, error) {
+func (s *pendingReportStore) initLoadedState(file pendingReportFile) (*pendingBatch, pendingTraffic, pendingRates, error) {
 	s.journalSeq = file.JournalSequence
 	file.JournalSequence = 0
 	if err := s.batchCache.freeze(file.Batch); err != nil {
 		s.loadErr = err
-		return nil, pendingTraffic{}, err
+		return nil, pendingTraffic{}, pendingRates{}, err
 	}
 	s.lastState = file
 	s.lastState.Pending = clonePendingTraffic(file.Pending)
 	s.lastState.Batch = s.batchCache.value
 	s.lastBatchHash = s.batchCache.hash
 	s.lastHash, s.saved = pendingStateHash(file, s.lastBatchHash), true
-	return file.Batch, file.Pending, nil
+	return file.Batch, file.Pending, file.Rates, nil
 }
 
 func syncDir(dir string) {

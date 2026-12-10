@@ -60,6 +60,7 @@ type BlockLogSink interface {
 
 type ReportPayload struct {
 	// ReportID 标识一次刷出的报告批次，失败重试时复用同一 ID。
+	RateVersion   string
 	ReportID      string
 	DirectTraffic map[int][2]int64
 	EntryTraffic  map[int][2]int64

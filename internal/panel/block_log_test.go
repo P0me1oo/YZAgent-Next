@@ -29,7 +29,7 @@ func TestBlockLogProtocolAuthCapabilityAndReceipt(t *testing.T) {
 			if mode == "entry-only" {
 				version = 2
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"traffic_accounting": "scoped-v2", "realtime": map[string]any{"version": 1, "traffic_ack": true}, "block_log": map[string]int{"version": version}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"traffic_accounting": "scoped-v3", "realtime": map[string]any{"version": 1, "traffic_ack": true}, "block_log": map[string]int{"version": version}})
 			return
 		}
 		if r.URL.Path != "/api/v2/server/block-log" {

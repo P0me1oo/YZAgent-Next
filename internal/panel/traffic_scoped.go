@@ -6,20 +6,20 @@ import (
 	"math"
 )
 
-const scopedTrafficVersion = "scoped-v2"
+const scopedTrafficVersion = "scoped-v3"
 
 func (c *Client) UsesScopedTraffic() bool { return c.policy().scopedAccounting.Load() }
 
 // ReportScopedTraffic sends only frozen accounting fields. Machine status
 // and connection samples have their own sequence and are not replayed.
 func (c *Client) ReportScopedTraffic(
-	ctx context.Context, id string, direct, entry map[int][2]int64,
+	ctx context.Context, id, rateVersion string, direct, entry map[int][2]int64,
 	routes map[int]map[int][2]int64, transport map[int][2]int64, events []LimitEvent,
 ) error {
 	if !c.UsesScopedTraffic() {
 		return errors.New("面板尚未确认分项计量协议")
 	}
-	payload := map[string]any{"report_id": id, "traffic_accounting": scopedTrafficVersion}
+	payload := map[string]any{"report_id": id, "rate_version": rateVersion, "traffic_accounting": scopedTrafficVersion}
 	if len(direct) > 0 {
 		payload["direct_traffic"] = direct
 	}

@@ -20,6 +20,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
+RATE_VERSION = hashlib.sha256(b'{"0":"1"}').hexdigest()
 PAYLOAD = b"yzboard-firewall-hopping-test\n" * 256
 SCRIPT = str(Path(__file__).resolve())
 
@@ -89,6 +90,7 @@ class NodeTest:
             "kernel_type": args.kernel, "server_name": "node.example.invalid",
             "up_mbps": 100, "down_mbps": 100,
             "cert_config": {"cert_mode": "self", "domain": "node.example.invalid"},
+            "rate_version": RATE_VERSION,
             "base_config": {"pull_interval": 1, "push_interval": 1},
         }
         self.node = self.client = self.echo = None
@@ -120,23 +122,21 @@ class NodeTest:
 
             def dispatch(self):
                 path = urllib.parse.urlsplit(self.path).path
-                if self.command == "GET":
-                    values = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-                    auth = values.get("token", [None])[0]
-                    data = {key: items[0] for key, items in values.items()}
-                else:
-                    data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-                    auth = data.get("token")
-                if auth != test.token or int(data.get("machine_id", 0)) != 1:
+                data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                if (self.headers.get("Authorization") != "Bearer " + test.token
+                        or self.headers.get("X-YZ-Machine-ID") != "1"):
                     self.send_error(403)
                     return
                 with test.lock:
                     if path.endswith("/machine/nodes"):
                         nodes = [{"id": 1, "type": "hysteria", "name": "firewall-test", "kernel_type": test.args.kernel}] if test.enabled else []
                         # 机器发现低于 30 秒会回退到 60 秒，使用实际支持的最短周期。
-                        response = {"nodes": nodes, "base_config": {"pull_interval": 30, "push_interval": 10}}
+                        response = {"machine_id": 1, "nodes": nodes, "base_config": {"pull_interval": 30, "push_interval": 10}}
                     elif path.endswith("/handshake"):
-                        response = {"traffic_accounting": "scoped-v2", "websocket": {"enabled": False},
+                        if data.get("traffic_accounting") != "scoped-v3":
+                            self.send_error(400)
+                            return
+                        response = {"traffic_accounting": "scoped-v3", "websocket": {"enabled": False},
                                     "realtime": {"version": 1, "traffic_ack": True},
                                     "log_policy": {"version": 1, "disabled": False}}
                     elif path.endswith("/config"):
@@ -152,10 +152,13 @@ class NodeTest:
                     elif path.endswith("/realtime/state"):
                         response = {"data": {"epoch": data["epoch"], "sequence": data["sequence"]}}
                     elif path.endswith("/privacy"):
-                        response = {"data": {"version": 1, "enabled": False}}
+                        response = {"data": {"version": 1, "revision": 1, "enabled": False, "keys": []}}
                     else:
                         response = {"data": True}
-                        if path.endswith("/report"):
+                        if path == "/api/v2/server/report":
+                            if data.get("rate_version") != RATE_VERSION:
+                                self.send_error(400)
+                                return
                             response = {"receipt": {"accepted": True, "report_id": data["report_id"]}}
                             test.reports += 1
                             test.traffic_seen |= any(sum(value) > 0 for value in data.get("direct_traffic", {}).values())

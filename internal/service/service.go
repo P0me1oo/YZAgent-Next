@@ -186,7 +186,9 @@ func (s *Service) Run(ctx context.Context) (runErr error) {
 	}()
 
 	// 先恢复上次未确认的流量，再开始新的采集和上报。
-	s.restorePendingReports()
+	if err := s.restorePendingReports(); err != nil {
+		return fmt.Errorf("恢复待报流量: %w", err)
+	}
 
 	if err := s.initialSetup(ctx); err != nil {
 		return fmt.Errorf("initial setup: %w", err)

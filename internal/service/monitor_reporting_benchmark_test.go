@@ -22,7 +22,7 @@ func BenchmarkMonitorHTTPFallbackTick(b *testing.B) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/handshake"):
-			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true}}`))
+			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v3","realtime":{"version":1,"traffic_ack":true}}`))
 		case strings.HasSuffix(r.URL.Path, "/begin"):
 			_, _ = w.Write([]byte(`{"data":{"epoch":"bench"}}`))
 		default:

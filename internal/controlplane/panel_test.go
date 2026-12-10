@@ -94,7 +94,7 @@ func newPanelTestServer(configBody string) *httptest.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v2/server/handshake", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"websocket":{"enabled":false},"settings":{"push_interval":60,"pull_interval":60}}`))
+		_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v3","realtime":{"version":1,"traffic_ack":true},"websocket":{"enabled":false},"settings":{"push_interval":60,"pull_interval":60}}`))
 	})
 	mux.HandleFunc("/api/v2/server/realtime/sync", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"data":{"control":{"epoch":"test","sequence":1,"node_id":1,"config":%s,"users":[]}}}`, configBody)

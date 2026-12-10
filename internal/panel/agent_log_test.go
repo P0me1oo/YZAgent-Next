@@ -24,7 +24,7 @@ func TestAgentLogCrashCapabilityAndLegacyFallback(t *testing.T) {
 					if capable {
 						events = append(events, "xray.crash")
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"traffic_accounting": "scoped-v2", "realtime": map[string]any{"version": 1, "traffic_ack": true}, "agent_log": map[string]any{"version": 1, "events": events}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"traffic_accounting": "scoped-v3", "realtime": map[string]any{"version": 1, "traffic_ack": true}, "agent_log": map[string]any{"version": 1, "events": events}})
 					return
 				}
 				var body struct {
@@ -66,7 +66,7 @@ func TestAgentLogMinimumLevelAndLegacyFallback(t *testing.T) {
 	minimum.Store("warn")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"traffic_accounting": "scoped-v2", "realtime": map[string]any{"version": 1, "traffic_ack": true},
+			"traffic_accounting": "scoped-v3", "realtime": map[string]any{"version": 1, "traffic_ack": true},
 			"agent_log": map[string]any{"version": 1, "min_level": minimum.Load()},
 		})
 	}))

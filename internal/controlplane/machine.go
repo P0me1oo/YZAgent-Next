@@ -70,7 +70,7 @@ func (p *MachinePanelControlPlane) Poll(ctx context.Context) (Snapshot, error) {
 }
 
 func (p *MachinePanelControlPlane) Report(ctx context.Context, payload ReportPayload) error {
-	return p.Client.ReportScopedTraffic(ctx, payload.ReportID, payload.DirectTraffic, payload.EntryTraffic,
+	return p.Client.ReportScopedTraffic(ctx, payload.ReportID, payload.RateVersion, payload.DirectTraffic, payload.EntryTraffic,
 		payload.RelayUserTraffic, payload.RelayTraffic, payload.LimitEvents)
 }
 

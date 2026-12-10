@@ -19,7 +19,7 @@ import (
 
 func TestTLSHandshakeFallsBackToHTTPAPIsForCleartextWebSocket(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"websocket":{"enabled":true,"ws_url":"ws://panel.example/ws"}}`))
+		_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v3","realtime":{"version":1,"traffic_ack":true},"websocket":{"enabled":true,"ws_url":"ws://panel.example/ws"}}`))
 	}))
 	defer server.Close()
 	client := NewClient(config.PanelConfig{URL: server.URL, NodeID: 12})
@@ -35,7 +35,7 @@ func TestTLSHandshakeFallsBackToHTTPAPIsForCleartextWebSocket(t *testing.T) {
 
 func TestHTTPConfirmationDoesNotDisableHTTPSCertificateValidation(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":1,"revision":1,"enabled":false}}`))
+		_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v3","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":1,"revision":1,"enabled":false}}`))
 	})
 	tlsServer := httptest.NewTLSServer(handler)
 	defer tlsServer.Close()
@@ -92,7 +92,7 @@ func TestReportContextCancelsPanelRequest(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		client.policy().scopedAccounting.Store(true)
-		done <- client.ReportScopedTraffic(ctx, "test-report", map[int][2]int64{1: {1, 2}}, nil, nil, nil, nil)
+		done <- client.ReportScopedTraffic(ctx, "test-report", "test-version", map[int][2]int64{1: {1, 2}}, nil, nil, nil, nil)
 	}()
 	select {
 	case <-started:
@@ -245,7 +245,7 @@ func TestClientPooledGzipResponseAndRequestCompression(t *testing.T) {
 			w.Header().Set("Content-Encoding", "gzip")
 			gw := gzip.NewWriter(w)
 			_ = json.NewEncoder(gw).Encode(map[string]any{
-				"traffic_accounting": "scoped-v2",
+				"traffic_accounting": "scoped-v3",
 				"realtime":           map[string]any{"version": 1, "traffic_ack": true},
 			})
 			_ = gw.Close()
@@ -280,7 +280,7 @@ func TestClientPooledGzipResponseAndRequestCompression(t *testing.T) {
 	for i := 1; i <= 200; i++ {
 		largeTraffic[i] = [2]int64{int64(i * 100), int64(i * 200)}
 	}
-	if err := client.ReportScopedTraffic(t.Context(), "gzip-batch", largeTraffic, nil, nil, nil, nil); err != nil {
+	if err := client.ReportScopedTraffic(t.Context(), "gzip-batch", "test-version", largeTraffic, nil, nil, nil, nil); err != nil {
 		t.Fatalf("compressed ReportScopedTraffic failed: %v", err)
 	}
 	if !sawGzipRequest {
@@ -291,7 +291,7 @@ func TestClientPooledGzipResponseAndRequestCompression(t *testing.T) {
 func TestForNodeSharesHandshakePolicyAndSnapshotSlots(t *testing.T) {
 	ts, machineClient := newTestServer(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"traffic_accounting": "scoped-v2",
+			"traffic_accounting": "scoped-v3",
 			"realtime":           map[string]any{"version": 1, "traffic_ack": true, "device_handover": 1, "device_handover_ws": 1},
 			"block_log":          map[string]any{"version": 1},
 			"agent_log":          map[string]any{"version": 1, "min_level": "warn", "events": []string{"xray.crash"}},

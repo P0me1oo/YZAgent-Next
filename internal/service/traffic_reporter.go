@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,12 +37,15 @@ type trafficReporter struct {
 	pushWG      sync.WaitGroup
 
 	// reportMu 保护失败的报告批次；persistMu 串行化快照截取与磁盘发布，不阻塞采样。
-	reportMu          sync.Mutex
-	persistMu         sync.Mutex
-	retryReport       *reportBatch
-	persistedBatch    *reportBatch
-	persistedRevision uint64
-	pendingPersisted  bool
+	reportMu              sync.Mutex
+	persistMu             sync.Mutex
+	retryReport           *reportBatch
+	persistedBatch        *reportBatch
+	persistedRevision     uint64
+	pendingPersisted      bool
+	rates                 pendingRates
+	rateRevision          uint64
+	persistedRateRevision uint64
 
 	meterRole          string
 	meterSwitchPending bool
@@ -74,6 +78,13 @@ func (r *trafficReporter) pendingUserBytes() int64 {
 	r.reportMu.Lock()
 	defer r.reportMu.Unlock()
 	total := r.tracker.PendingUserBytes()
+	for _, b := range r.rates.Sealed {
+		for _, counters := range []map[int][2]int64{b.Direct, b.Entry} {
+			for _, v := range counters {
+				total += v[0] + v[1]
+			}
+		}
+	}
 	if r.retryReport != nil {
 		for _, v := range r.retryReport.payload.DirectTraffic {
 			total += v[0] + v[1]
@@ -121,10 +132,45 @@ func (s *Service) setMeterRole(ctx context.Context, next *model.NodeSpec) error 
 			return err
 		}
 	}
+	if err := s.applyRateVersion(ctx, next.RateVersion); err != nil {
+		return err
+	}
 	s.report.tracker.SetEntryRuntime(role == "entry")
 	s.report.meterRole = role
 	s.report.meterSwitchPending = false
 	return nil
+}
+
+// Samples already accumulated under the previous version retain their own report ID on disk.
+func (s *Service) applyRateVersion(ctx context.Context, version string) error {
+	r := &s.report
+	r.reportMu.Lock()
+	old := r.rates.Version
+	r.reportMu.Unlock()
+	if old == version {
+		if r.meterWriteFailed.Load() {
+			return s.persistPending()
+		}
+		return nil
+	}
+	if old != "" && s.runtime.kernel != nil && s.runtime.kernel.IsRunning() {
+		if _, _, err := s.collectTrafficSample(ctx); err != nil {
+			return err
+		}
+		if r.meterRole == "entry" && r.relayReadFailed.Load() {
+			return errors.New("切换倍率前读取中转流量失败")
+		}
+	}
+	r.reportMu.Lock()
+	if r.tracker.HasPendingTraffic() {
+		direct, entry := r.tracker.FlushScopedTraffic()
+		batch := &pendingBatch{ID: s.nextReportIDLocked(), RateVersion: r.rates.Version, pendingTraffic: pendingTraffic{Direct: direct, Entry: entry, Relay: r.tracker.FlushRelayTraffic(), RelayUser: r.tracker.FlushRelayUserTraffic()}}
+		r.rates.Sealed = append(r.rates.Sealed, batch)
+	}
+	r.rates.Version = version
+	r.rateRevision++
+	r.reportMu.Unlock()
+	return s.persistPending()
 }
 
 // collectTraffic 采样并同步落盘；用于角色切换、退出排空及直接测试调用。
@@ -315,9 +361,10 @@ func (s *Service) pushReportSync() {
 	}
 
 	s.report.reportMu.Lock()
+	sealed := len(s.report.rates.Sealed)
 	hasRetry := s.report.retryReport != nil
 	s.report.reportMu.Unlock()
-	batchCount := 1
+	batchCount := 1 + sealed
 	if hasRetry {
 		batchCount++
 	}
@@ -376,6 +423,16 @@ func (s *Service) takeReportBatchWithPersist(persistNow bool) *reportBatch {
 	if s.report.retryReport != nil {
 		return s.report.retryReport
 	}
+	if len(s.report.rates.Sealed) > 0 {
+		s.report.retryReport = restoredReport(s.report.rates.Sealed[0])
+		s.report.rates.Sealed[0] = nil
+		s.report.rates.Sealed = s.report.rates.Sealed[1:]
+		if len(s.report.rates.Sealed) == 0 {
+			s.report.rates.Sealed = nil
+		}
+		s.report.rateRevision++
+		return s.report.retryReport
+	}
 	events := s.collectLimitEvents()
 	if !s.report.tracker.HasPendingTraffic() && len(events) == 0 {
 		return nil
@@ -384,7 +441,7 @@ func (s *Service) takeReportBatchWithPersist(persistNow bool) *reportBatch {
 	reportID := s.nextReportIDLocked()
 	direct, entry := s.report.tracker.FlushScopedTraffic()
 	batch := &reportBatch{id: reportID, payload: controlplane.ReportPayload{
-		ReportID: reportID, DirectTraffic: direct, EntryTraffic: entry,
+		ReportID: reportID, RateVersion: s.report.rates.Version, DirectTraffic: direct, EntryTraffic: entry,
 		RelayTraffic: s.report.tracker.FlushRelayTraffic(), RelayUserTraffic: s.report.tracker.FlushRelayUserTraffic(),
 		LimitEvents: events,
 	}}
@@ -394,20 +451,22 @@ func (s *Service) takeReportBatchWithPersist(persistNow bool) *reportBatch {
 
 func restoredReport(batch *pendingBatch) *reportBatch {
 	return &reportBatch{id: batch.ID, payload: controlplane.ReportPayload{
-		ReportID: batch.ID, DirectTraffic: batch.Direct, EntryTraffic: batch.Entry,
+		ReportID: batch.ID, RateVersion: batch.RateVersion, DirectTraffic: batch.Direct, EntryTraffic: batch.Entry,
 		RelayTraffic: batch.Relay, RelayUserTraffic: batch.RelayUser, LimitEvents: batch.LimitEvents,
 	}}
 }
 
-func (s *Service) restorePendingReports() {
+func (s *Service) restorePendingReports() error {
 	if s.report.pendingStore == nil {
-		return
+		return nil
 	}
-	batch, pending, err := s.report.pendingStore.load()
+	batch, pending, rates, err := s.report.pendingStore.load()
 	if err != nil {
-		s.logger().Error("failed to restore pending traffic", "error", err)
-		return
+		s.report.meterWriteFailed.Store(true)
+		return err
 	}
+	rates.Sealed = slices.Clone(rates.Sealed)
+	s.report.rates = rates
 	if batch != nil {
 		s.report.retryReport = restoredReport(batch)
 	}
@@ -427,6 +486,7 @@ func (s *Service) restorePendingReports() {
 		}
 		s.logger().Info("restored pending traffic from previous run", "has_batch", batch != nil, "user_entries", users)
 	}
+	return nil
 }
 
 func (s *Service) persistPending() error {
@@ -453,7 +513,8 @@ func (s *Service) savePending(completed *reportBatch) error {
 		return nil
 	}
 	revision := s.report.tracker.PendingRevision()
-	if s.report.pendingPersisted && revision == s.report.persistedRevision && batch == s.report.persistedBatch {
+	rateRevision := s.report.rateRevision
+	if s.report.pendingPersisted && revision == s.report.persistedRevision && rateRevision == s.report.persistedRateRevision && batch == s.report.persistedBatch {
 		if completed != nil {
 			s.report.retryReport = nil
 		}
@@ -463,7 +524,7 @@ func (s *Service) savePending(completed *reportBatch) error {
 	var saved *pendingBatch
 	if batch != nil {
 		if batch.stored == nil {
-			batch.stored = &pendingBatch{ID: batch.id, LimitEvents: batch.payload.LimitEvents, pendingTraffic: pendingTraffic{
+			batch.stored = &pendingBatch{ID: batch.id, RateVersion: batch.payload.RateVersion, LimitEvents: batch.payload.LimitEvents, pendingTraffic: pendingTraffic{
 				Direct:    batch.payload.DirectTraffic,
 				Entry:     batch.payload.EntryTraffic,
 				Relay:     batch.payload.RelayTraffic,
@@ -474,15 +535,17 @@ func (s *Service) savePending(completed *reportBatch) error {
 	}
 	direct, entry, relay, relayUser := s.report.tracker.ScopedPendingSnapshot()
 	pending := pendingTraffic{Direct: direct, Entry: entry, Relay: relay, RelayUser: relayUser}
+	rates := pendingRates{Version: s.report.rates.Version, Sealed: slices.Clone(s.report.rates.Sealed)}
 	s.report.reportMu.Unlock()
 
-	err := s.report.pendingStore.save(saved, pending)
+	err := s.report.pendingStore.save(saved, pending, rates)
 	s.report.meterWriteFailed.Store(err != nil)
 	s.telemetry.failures.Report(s.logger(), "保存待报流量失败", err)
 	if err != nil {
 		return err
 	}
 	s.report.reportMu.Lock()
+	s.report.persistedRateRevision = rateRevision
 	s.report.persistedBatch, s.report.persistedRevision, s.report.pendingPersisted = batch, revision, true
 	if completed != nil && s.report.retryReport == completed {
 		s.report.retryReport = nil

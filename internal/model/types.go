@@ -137,6 +137,7 @@ type RelayWireGuardPeer struct {
 }
 
 type NodeSpec struct {
+	RateVersion      string             `json:"rate_version,omitempty" yaml:"-"`
 	HealthCheck      *HealthCheckConfig `json:"health_check,omitempty" yaml:"health_check,omitempty"`
 	CertificateRenew string             `json:"certificate_renew,omitempty" yaml:"certificate_renew,omitempty"`
 	// 探测清单独立于核心配置，更新测量目标不重建监听。

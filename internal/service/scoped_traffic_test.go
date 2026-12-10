@@ -177,3 +177,43 @@ func TestScopedTrafficRestartKeepsInFlightAndPendingSeparate(t *testing.T) {
 		t.Fatalf("scoped retry changed after restart: %+v", retry)
 	}
 }
+
+func TestSamplePricesSurviveRestartWithAnUnacknowledgedBatch(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := newPersistentReportService(t, dir)
+	ctx := t.Context()
+	if err := s.applyRateVersion(ctx, "price-a"); err != nil {
+		t.Fatal(err)
+	}
+	recordShutdownTraffic(s, 10)
+	first := s.takeReportBatch()
+	recordShutdownTraffic(s, 15)
+	if err := s.applyRateVersion(ctx, "price-b"); err != nil {
+		t.Fatal(err)
+	}
+	recordShutdownTraffic(s, 19)
+	if err := s.persistPending(); err != nil {
+		t.Fatal(err)
+	}
+	restored, _ := newPersistentReportService(t, dir)
+	restored.restorePendingReports()
+	if got := restored.report.pendingUserBytes(); got != 38 {
+		t.Fatalf("pending bytes %d", got)
+	}
+	for i, tc := range []struct {
+		version string
+		bytes   int64
+	}{{"price-a", 10}, {"price-a", 5}, {"price-b", 4}} {
+		b := restored.takeReportBatch()
+		if b == nil || b.payload.RateVersion != tc.version || b.payload.DirectTraffic[1] != [2]int64{tc.bytes, tc.bytes} {
+			t.Fatalf("batch %d: %+v", i, b)
+		}
+		if i == 0 && b.id != first.id {
+			t.Fatalf("retry id changed %s != %s", b.id, first.id)
+		}
+		restored.forgetCompletedReport(b)
+	}
+	if got := restored.report.pendingUserBytes(); got != 0 {
+		t.Fatalf("remaining %d bytes", got)
+	}
+}

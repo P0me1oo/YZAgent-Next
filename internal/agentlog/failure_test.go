@@ -101,7 +101,7 @@ func (w diagnosticWriter) Write(data []byte) (int, error) {
 
 func TestCorruptCacheReportsAfterPolicyAndIsNeverOverwritten(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":1,"revision":1,"enabled":false},"agent_log":{"version":1}}`))
+		w.Write([]byte(`{"traffic_accounting":"scoped-v3","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":1,"revision":1,"enabled":false},"agent_log":{"version":1}}`))
 	}))
 	defer server.Close()
 	cfg := &config.Config{Panel: config.PanelConfig{URL: server.URL, NodeID: 7}, Kernel: config.KernelConfig{ConfigDir: t.TempDir()}}

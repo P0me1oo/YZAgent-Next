@@ -161,7 +161,7 @@ func TestDeviceHandoverHTTPPreservesMachineNodeAuthAndEmptySnapshot(t *testing.T
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v2/server/handshake":
-			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true,"device_handover":1}}`))
+			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v3","realtime":{"version":1,"traffic_ack":true,"device_handover":1}}`))
 		case "/api/v2/server/device-handover/begin":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": devicegate.BeginReply{Run: run}})
 		case "/api/v2/server/device-handover/admit":

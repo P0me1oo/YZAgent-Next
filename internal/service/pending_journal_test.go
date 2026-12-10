@@ -19,23 +19,23 @@ func TestPendingTrafficRecoversAfterConfirmedClear(t *testing.T) {
 			cfg := pendingTestConfig(dir, 7)
 			store := newPendingReportStore(cfg)
 			pending := pendingTraffic{Direct: map[int][2]int64{1: {20, 40}}}
-			if err := store.save(nil, pending); err != nil {
+			if err := store.save(nil, pending, pendingRates{}); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.save(nil, pendingTraffic{}); err != nil {
+			if err := store.save(nil, pendingTraffic{}, pendingRates{}); err != nil {
 				t.Fatal(err)
 			}
 			if legacy {
 				store.saved = true // 旧版清空检查点后仍写入增量。
 				store.lastState = pendingReportFile{Version: pendingReportVersion, Identity: store.identity}
 			}
-			if err := store.save(nil, pending); err != nil {
+			if err := store.save(nil, pending, pendingRates{}); err != nil {
 				t.Fatal(err)
 			}
 			var recovered *pendingReportStore
 			for range 2 {
 				recovered = newPendingReportStore(cfg)
-				_, restored, err := recovered.load()
+				_, restored, _, err := recovered.load()
 				if err != nil || restored.Direct[1] != pending.Direct[1] {
 					t.Fatalf("重启后丢失未确认流量: %v, %v", restored, err)
 				}
@@ -52,7 +52,7 @@ func TestPendingTrafficRecoversAfterConfirmedClear(t *testing.T) {
 			if _, statErr := os.Stat(recovered.path); statErr != nil {
 				t.Fatalf("停机压缩后检查点缺失: %v", statErr)
 			}
-			if err := recovered.save(nil, pendingTraffic{}); err != nil {
+			if err := recovered.save(nil, pendingTraffic{}, pendingRates{}); err != nil {
 				t.Fatalf("确认清空失败: %v", err)
 			}
 			if _, statErr := os.Stat(recovered.path); !os.IsNotExist(statErr) {
@@ -75,7 +75,7 @@ func TestJournalOnlyBatchRecoveryInitializesCacheAndCleansUpOnAck(t *testing.T) 
 		pendingTraffic: pendingTraffic{Direct: map[int][2]int64{1: {100, 200}}},
 	}
 	pending := pendingTraffic{Direct: map[int][2]int64{2: {30, 40}}}
-	if err := writer.save(batch, pending); err != nil {
+	if err := writer.save(batch, pending, pendingRates{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(writer.path); !os.IsNotExist(err) {
@@ -83,7 +83,7 @@ func TestJournalOnlyBatchRecoveryInitializesCacheAndCleansUpOnAck(t *testing.T) 
 	}
 
 	recovered := newPendingReportStore(cfg)
-	gotBatch, gotPending, err := recovered.load()
+	gotBatch, gotPending, _, err := recovered.load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,14 +97,14 @@ func TestJournalOnlyBatchRecoveryInitializesCacheAndCleansUpOnAck(t *testing.T) 
 		t.Fatal("仅凭日志恢复后未同步已保存状态或批次缓存")
 	}
 	// Saving identical state must hit lastHash fast path without creating a new journal.
-	if err := recovered.save(gotBatch, gotPending); err != nil {
+	if err := recovered.save(gotBatch, gotPending, pendingRates{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(recovered.path + ".journal"); !os.IsNotExist(err) {
 		t.Fatal("状态未变化却创建了新的增量日志")
 	}
 	// Acknowledging everything must remove the checkpoint from disk.
-	if err := recovered.save(nil, pendingTraffic{}); err != nil {
+	if err := recovered.save(nil, pendingTraffic{}, pendingRates{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(recovered.path); !os.IsNotExist(err) {
@@ -120,7 +120,7 @@ func TestIncrementalTrafficJournalRecoversAcrossCompactionAndBatchMoves(t *testi
 	for id := 1; id <= 10000; id++ {
 		pending.Direct[id] = [2]int64{int64(id), int64(id)}
 	}
-	if err := store.save(nil, pending); err != nil {
+	if err := store.save(nil, pending, pendingRates{}); err != nil {
 		t.Fatal(err)
 	}
 	baseline, err := os.Stat(store.path)
@@ -131,11 +131,11 @@ func TestIncrementalTrafficJournalRecoversAcrossCompactionAndBatchMoves(t *testi
 		pending.Direct[1] = [2]int64{int64(sequence + 1), 1}
 		pending.Relay[10] = [2]int64{int64(sequence + 1), 2}
 		pending.RelayUser[1][10] = [2]int64{int64(sequence + 1), 2}
-		if err := store.save(nil, pending); err != nil {
+		if err := store.save(nil, pending, pendingRates{}); err != nil {
 			t.Fatal(err)
 		}
 		restarted := newPendingReportStore(pendingTestConfig(dir, 7))
-		_, restored, err := restarted.load()
+		_, restored, _, err := restarted.load()
 		if err != nil || restored.Direct[1] != pending.Direct[1] || restored.RelayUser[1][10] != pending.RelayUser[1][10] {
 			t.Fatalf("增量恢复失败: %v", err)
 		}
@@ -152,15 +152,15 @@ func TestIncrementalTrafficJournalRecoversAcrossCompactionAndBatchMoves(t *testi
 		}
 	}
 	batch := &pendingBatch{ID: "confirmed-batch", pendingTraffic: pending}
-	if err := store.save(batch, pendingTraffic{}); err != nil {
+	if err := store.save(batch, pendingTraffic{}, pendingRates{}); err != nil {
 		t.Fatal(err)
 	}
 	restarted := newPendingReportStore(pendingTestConfig(dir, 7))
-	got, rest, err := restarted.load()
+	got, rest, _, err := restarted.load()
 	if err != nil || got == nil || got.ID != batch.ID || !rest.empty() || len(got.Direct) != 10000 {
 		t.Fatalf("批次移动恢复错误: %v", err)
 	}
-	if err := restarted.save(nil, pendingTraffic{}); err != nil {
+	if err := restarted.save(nil, pendingTraffic{}, pendingRates{}); err != nil {
 		t.Fatal(err)
 	}
 	if files := pendingFiles(t, dir); len(files) != 0 {
@@ -172,12 +172,12 @@ func TestUnchangedTrafficSkipsDiskAndCorruptJournalIsRetained(t *testing.T) {
 	dir := t.TempDir()
 	store := newPendingReportStore(pendingTestConfig(dir, 7))
 	pending := pendingTraffic{Direct: map[int][2]int64{1: {1, 2}}}
-	if err := store.save(nil, pending); err != nil {
+	if err := store.save(nil, pending, pendingRates{}); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.Stat(store.path)
 	for range 10 {
-		if err := store.save(nil, pending); err != nil {
+		if err := store.save(nil, pending, pendingRates{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -186,14 +186,14 @@ func TestUnchangedTrafficSkipsDiskAndCorruptJournalIsRetained(t *testing.T) {
 		t.Fatal("未变化内容仍被替换")
 	}
 	pending.Direct[1] = [2]int64{2, 3}
-	if err := store.save(nil, pending); err != nil {
+	if err := store.save(nil, pending, pendingRates{}); err != nil {
 		t.Fatal(err)
 	}
 	journal := filepath.Join(store.path+".journal", fmt.Sprintf("%020d.json", store.journalSeq))
 	if err := os.WriteFile(journal, []byte("corrupted"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := newPendingReportStore(pendingTestConfig(dir, 7)).load(); err == nil {
+	if _, _, _, err := newPendingReportStore(pendingTestConfig(dir, 7)).load(); err == nil {
 		t.Fatal("损坏日志被静默忽略")
 	}
 	if _, err := os.Stat(journal); err != nil {
@@ -207,13 +207,13 @@ func BenchmarkPendingJournalSingleUserChange(b *testing.B) {
 	for id := 1; id <= 10000; id++ {
 		pending.Direct[id] = [2]int64{1, 1}
 	}
-	if err := store.save(nil, pending); err != nil {
+	if err := store.save(nil, pending, pendingRates{}); err != nil {
 		b.Fatal(err)
 	}
 	b.ResetTimer()
 	for sequence := range b.N {
 		pending.Direct[1] = [2]int64{int64(sequence + 2), 1}
-		if err := store.save(nil, pending); err != nil {
+		if err := store.save(nil, pending, pendingRates{}); err != nil {
 			b.Fatal(err)
 		}
 	}

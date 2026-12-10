@@ -260,6 +260,6 @@ sing-box 的内部认证项数量为每个用户乘以落地数加一，入站�
 
 ## YZboard Next 线路计费（2.43.0）
 
-Next 要求 `scoped-v2`。Agent 在采样时区分直出与入口流量，分开上报用户线路明细和实际落地承载。HTTP 与 WebSocket 使用同一批次编号，收到确认后才清理待报账单。
+Next 要求 `scoped-v3`。Agent 在采样时区分直出与入口流量，分开上报用户线路明细和实际落地承载。HTTP 与 WebSocket 使用同一批次编号，收到确认后才清理待报账单。
 
 内部 VLESS TLS 的 `tls_settings.certificate` 为落地公有证书内容，两个核心都显式用于验证；不含私钥，不跳过验证。Xray 公网 VLESS 出站需要 TLS／Reality 等传输保护。

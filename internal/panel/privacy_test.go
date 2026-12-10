@@ -16,7 +16,7 @@ func TestLogPolicyIsAppliedBeforeReturningPanelResponses(t *testing.T) {
 		t.Run(endpoint, func(t *testing.T) {
 			var disabled atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				fmt.Fprintf(w, `{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":1,"revision":1,"enabled":%t},"nodes":[],"settings":{},"command":null}`, disabled.Load())
+				fmt.Fprintf(w, `{"traffic_accounting":"scoped-v3","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":1,"revision":1,"enabled":%t},"nodes":[],"settings":{},"command":null}`, disabled.Load())
 			}))
 			defer server.Close()
 			key := nlog.LogPolicyKey(server.URL, 2, 0)
@@ -56,7 +56,7 @@ func TestLogPolicyIsAppliedBeforeReturningPanelResponses(t *testing.T) {
 }
 
 func TestMissingOrUnknownLogPolicyKeepsStartupSilent(t *testing.T) {
-	for _, response := range []string{`{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true}}`, `{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":2,"revision":1,"enabled":false}}`} {
+	for _, response := range []string{`{"traffic_accounting":"scoped-v3","realtime":{"version":1,"traffic_ack":true}}`, `{"traffic_accounting":"scoped-v3","realtime":{"version":1,"traffic_ack":true},"privacy":{"version":2,"revision":1,"enabled":false}}`} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, response) }))
 		key := nlog.LogPolicyKey(server.URL, 0, 1)
 		nlog.ConfigureLogPolicies([]string{key})

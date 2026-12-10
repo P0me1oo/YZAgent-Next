@@ -36,8 +36,8 @@ class MultiPanel(Panel):
             payload = {key: value[0] for key, value in urllib.parse.parse_qs(path.query).items()}
         else:
             payload = json.loads(handler.rfile.read(int(handler.headers.get("Content-Length", "0"))) or b"{}")
-        node_id = int(payload.get("node_id", 0))
-        if payload.get("token") != self.token or int(payload.get("machine_id", 0)) != self.machine_id:
+        node_id = int(handler.headers.get("X-YZ-Node-ID", 0))
+        if handler.headers.get("Authorization") != "Bearer " + self.token or handler.headers.get("X-YZ-Machine-ID") != str(self.machine_id):
             handler.send_error(403)
             return
         if node_id == self.second_id and path.path.endswith(("/config", "/realtime/sync")):
@@ -47,7 +47,7 @@ class MultiPanel(Panel):
                 return
         nodes = [{"id": node, "type": cfg["protocol"], "kernel_type": cfg["kernel_type"]}
                  for node, cfg in self.configs.items()]
-        body = control_response(path.path, payload, nodes)
+        body = control_response(path.path, payload, nodes, self.machine_id)
         if path.path.endswith("/config") and node_id in self.configs:
             body = self.configs[node_id]
         elif path.path.endswith("/realtime/sync") and node_id in self.configs:

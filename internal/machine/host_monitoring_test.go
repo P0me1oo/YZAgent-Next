@@ -18,7 +18,7 @@ func TestEmptyMachinePublishesCoalescedMachineReport(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v2/server/handshake":
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"traffic_accounting": "scoped-v2",
+				"traffic_accounting": "scoped-v3",
 				"realtime":           map[string]interface{}{"version": 1, "traffic_ack": true},
 			})
 		case "/api/v2/server/machine/report":

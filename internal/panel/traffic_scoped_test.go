@@ -41,7 +41,7 @@ func TestScopedReportRejectsUnboundLandingLocally(t *testing.T) {
 	server, client := newTestServer(func(http.ResponseWriter, *http.Request) { t.Error("unbound load sent") })
 	defer server.Close()
 	client.policy().scopedAccounting.Store(true)
-	if err := client.ReportScopedTraffic(t.Context(), "fixed", nil, nil, nil, map[int][2]int64{9: {1, 2}}, nil); err == nil {
+	if err := client.ReportScopedTraffic(t.Context(), "fixed", "test-version", nil, nil, nil, map[int][2]int64{9: {1, 2}}, nil); err == nil {
 		t.Fatal("logical node ID accepted as a physical landing binding")
 	}
 }

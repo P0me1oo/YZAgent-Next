@@ -28,14 +28,14 @@ func BenchmarkPendingInflightBatch(b *testing.B) {
 				}
 			}
 			pending := pendingTraffic{Direct: map[int][2]int64{1: {1, 1}}}
-			if err := store.save(batch, pending); err != nil {
+			if err := store.save(batch, pending, pendingRates{}); err != nil {
 				b.Fatal(err)
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for sequence := range b.N {
 				pending.Direct[1] = [2]int64{int64(sequence + 2), 1}
-				if err := store.save(batch, pending); err != nil {
+				if err := store.save(batch, pending, pendingRates{}); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -67,7 +67,7 @@ func BenchmarkPersistentTenThousandUsers(b *testing.B) {
 			for id := 1; id <= 10000; id++ {
 				pending.Direct[id] = [2]int64{1, 1}
 			}
-			if err := store.save(nil, pending); err != nil {
+			if err := store.save(nil, pending, pendingRates{}); err != nil {
 				b.Fatal(err)
 			}
 			var written int64
@@ -79,7 +79,7 @@ func BenchmarkPersistentTenThousandUsers(b *testing.B) {
 				if active {
 					pending.Direct[1] = [2]int64{int64(sequence + 2), 1}
 				}
-				if err := store.save(nil, pending); err != nil {
+				if err := store.save(nil, pending, pendingRates{}); err != nil {
 					b.Fatal(err)
 				}
 				b.StopTimer()

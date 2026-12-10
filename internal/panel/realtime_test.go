@@ -113,7 +113,7 @@ func TestRealtimeTrafficFallsBackWithUnchangedBatchAfterSocketCloses(t *testing.
 				t.Errorf("%s = %s, want %s", field, got, want)
 			}
 		}
-		if body["traffic_accounting"] != scopedTrafficVersion || body["traffic"] != nil || body["relay_traffic"] != nil {
+		if body["rate_version"] != "test-version" || body["traffic_accounting"] != scopedTrafficVersion || body["traffic"] != nil || body["relay_traffic"] != nil {
 			t.Error("unexpected traffic contract")
 		}
 	}
@@ -188,7 +188,7 @@ func TestRealtimeTrafficFallsBackWithUnchangedBatchAfterSocketCloses(t *testing.
 	client.policy().realtimeEnabled.Store(true)
 	client.policy().scopedAccounting.Store(true)
 	client.SetWebSocketProvider(func() *WSClient { return ws })
-	err := client.ReportScopedTraffic(ctx, "test-persisted-batch",
+	err := client.ReportScopedTraffic(ctx, "test-persisted-batch", "test-version",
 		map[int][2]int64{1: {10, 20}}, map[int][2]int64{1: {30, 40}},
 		map[int]map[int][2]int64{1: {0: {5, 6}}}, map[int][2]int64{-9: {7, 8}}, nil)
 	if err != nil {
@@ -433,14 +433,14 @@ func TestRealtimeRemoteErrorsKeepSocketHealthyAndResetSessionOnConflict(t *testi
 	}
 
 	// Traffic business rejection over WS also preserves socket health and skips HTTP resend.
-	err = client.ReportScopedTraffic(ctx, "batch-conflict", map[int][2]int64{1: {10, 20}}, nil, nil, nil, nil)
+	err = client.ReportScopedTraffic(ctx, "batch-conflict", "test-version", map[int][2]int64{1: {10, 20}}, nil, nil, nil, nil)
 	if !errors.As(err, &remote) || remote.Code != http.StatusConflict {
 		t.Fatalf("expected traffic 409 RemoteError, got %v", err)
 	}
 	if httpReportCalls.Load() != 0 || client.realtimeSocket() == nil {
 		t.Fatal("traffic RemoteError over WS quarantined socket or resent via HTTP")
 	}
-	if err := client.ReportScopedTraffic(ctx, "batch-ok", map[int][2]int64{1: {30, 40}}, nil, nil, nil, nil); err != nil {
+	if err := client.ReportScopedTraffic(ctx, "batch-ok", "test-version", map[int][2]int64{1: {30, 40}}, nil, nil, nil, nil); err != nil {
 		t.Fatalf("subsequent traffic report over same WS failed: %v", err)
 	}
 	if httpReportCalls.Load() != 0 {

@@ -16,7 +16,7 @@ func TestDeviceLeaseCacheHTTPNegotiatesAndPreservesExpiryAndRetirement(t *testin
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/v2/server/handshake" {
-			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v2","realtime":{"traffic_ack":true,"version":1,"device_handover":1,"device_lease_cache":1}}`))
+			_, _ = w.Write([]byte(`{"traffic_accounting":"scoped-v3","realtime":{"traffic_ack":true,"version":1,"device_handover":1,"device_lease_cache":1}}`))
 			return
 		}
 		var payload map[string]json.RawMessage

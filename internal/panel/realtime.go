@@ -133,14 +133,7 @@ func (c *Client) PublishState(_ context.Context, state StatePayload) error {
 	return c.aggregator.stageNodeState(c, state)
 }
 
-func (c *Client) reportRealtime(ctx context.Context, original map[string]interface{}) error {
-	// 流量重试不再携带原批次中的旧设备和负载状态。
-	payload := make(map[string]interface{})
-	for _, name := range []string{"report_id", "direct_traffic", "entry_traffic", "relay_loads", "relay_user_traffic", "traffic_accounting", "limit_events"} {
-		if value, ok := original[name]; ok {
-			payload[name] = value
-		}
-	}
+func (c *Client) reportRealtime(ctx context.Context, payload map[string]any) error {
 	reportID, _ := payload["report_id"].(string)
 	if reportID == "" {
 		return fmt.Errorf("realtime traffic requires a batch identifier")

@@ -11,6 +11,8 @@ import (
 )
 
 type pendingJournalRecord struct {
+	Version      int            `json:"version"`
+	Rates        *pendingRates  `json:"rates,omitempty"`
 	Sequence     uint64         `json:"sequence"`
 	BatchChanged bool           `json:"batch_changed,omitempty"`
 	Batch        *pendingBatch  `json:"batch,omitempty"`
@@ -113,10 +115,16 @@ func (s *pendingReportStore) replayJournal(file *pendingReportFile, withoutCheck
 		if record.Sequence <= file.JournalSequence {
 			continue
 		}
+		if record.Version != pendingReportVersion {
+			return fmt.Errorf("待报日志版本 %d 不受支持，请用原版本结清待报流量", record.Version)
+		}
 		if record.Sequence != file.JournalSequence+1 && !withoutCheckpoint {
 			return fmt.Errorf("traffic journal sequence gap")
 		}
 		withoutCheckpoint = false
+		if record.Rates != nil {
+			file.Rates = *record.Rates
+		}
 		if record.BatchChanged {
 			file.Batch = record.Batch
 		}

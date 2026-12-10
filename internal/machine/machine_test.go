@@ -103,7 +103,7 @@ func TestSlowNodeSyncDoesNotDelayOtherNodes(t *testing.T) {
 			mu.Lock()
 			handshakeCalls++
 			mu.Unlock()
-			fmt.Fprint(w, `{"traffic_accounting":"scoped-v2","realtime":{"version":1,"traffic_ack":true},"settings":{"push_interval":60,"pull_interval":60},"websocket":{"enabled":false}}`)
+			fmt.Fprint(w, `{"traffic_accounting":"scoped-v3","realtime":{"version":1,"traffic_ack":true},"settings":{"push_interval":60,"pull_interval":60},"websocket":{"enabled":false}}`)
 		case "/api/v2/server/realtime/sync":
 			id, _ := strconv.Atoi(r.Header.Get("X-YZ-Node-ID"))
 			mu.Lock()
@@ -214,7 +214,7 @@ func TestColdStartWithSharedWSAvoidsDuplicateHandshakeNodesAndSync(t *testing.T)
 		case "/api/v2/server/handshake":
 			handshakes.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"traffic_accounting": "scoped-v2",
+				"traffic_accounting": "scoped-v3",
 				"realtime":           map[string]any{"version": 1, "traffic_ack": true},
 				"settings":           map[string]any{"pull_interval": 60, "push_interval": 60},
 				"websocket":          map[string]any{"enabled": true, "ws_url": strings.Replace(serverURL, "http", "ws", 1) + "/ws"},
