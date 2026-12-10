@@ -5,6 +5,29 @@ import (
 	"testing"
 )
 
+func TestHysteriaSalamanderValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, core, obfs, password string
+		valid                      bool
+	}{
+		{"disabled", "xray", "", "", true},
+		{"enabled without password", "xray", "salamander", "", false},
+		{"one byte", "xray", "salamander", "a", false},
+		{"two bytes", "xray", "salamander", "ab", false},
+		{"three bytes", "xray", "salamander", "界", false},
+		{"four bytes", "xray", "salamander", "界a", true},
+		{"ordinary sing-box", "singbox", "salamander", "a", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := &NodeSpec{Protocol: "hysteria", Version: 2, Obfs: tc.obfs, ObfsPassword: tc.password}
+			err := ValidateNodeSpec(n, KernelConfig{Type: tc.core})
+			if (err == nil) != tc.valid {
+				t.Fatalf("ValidateNodeSpec() = %v, want valid=%v", err, tc.valid)
+			}
+		})
+	}
+}
+
 func TestValidateNodeSpec_CustomOutboundsAndRoutes(t *testing.T) {
 	t.Run("valid custom outbounds and route targets", func(t *testing.T) {
 		node := &NodeSpec{

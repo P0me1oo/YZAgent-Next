@@ -290,10 +290,12 @@ func TestBuildInbound(t *testing.T) {
 		},
 		{
 			name: "hysteria2_with_obfs",
-			nc:   &model.NodeSpec{Protocol: "hysteria", ServerPort: 444, Version: 2, Obfs: "salamander", ObfsPassword: "secret"},
+			nc:   &model.NodeSpec{Protocol: "hysteria", ServerPort: 444, Version: 2, UpMbps: 20, DownMbps: 100, Obfs: "salamander", ObfsPassword: "secret"},
 			cert: stubCert,
 			check: func(t *testing.T, inbound M) {
 				assertMapValue(t, inbound, "type", "hysteria2")
+				assertMapValue(t, inbound, "up_mbps", 100)
+				assertMapValue(t, inbound, "down_mbps", 20)
 				assertMapValue(t, inbound["users"].([]M)[0], "password", testUsers[0].UUID)
 				assertMapValue(t, inbound["tls"].(M), "enabled", true)
 				obfs := inbound["obfs"].(M)

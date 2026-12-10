@@ -271,10 +271,14 @@ func TestBuildInbound(t *testing.T) {
 		},
 		{
 			name: "hysteria2_users",
-			nc:   model.NodeSpec{Protocol: "hysteria", ServerPort: 24443, Version: 2},
+			nc:   model.NodeSpec{Protocol: "hysteria", ServerPort: 24443, Version: 2, UpMbps: 20, DownMbps: 100},
 			cert: stubCert,
 			check: func(t *testing.T, cfg M) {
 				inbounds := cfg["inbounds"].([]M)
+				rates := inbounds[0]["streamSettings"].(M)["finalMask"].(M)["quicParams"].(M)
+				if rates["brutalUp"] != "100 mbps" || rates["brutalDown"] != "20 mbps" {
+					t.Errorf("server send and receive rates = %v", rates)
+				}
 				settings := inbounds[0]["settings"].(M)
 				if settings["version"] != 2 {
 					t.Fatalf("settings.version = %#v, want 2", settings["version"])

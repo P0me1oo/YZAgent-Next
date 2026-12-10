@@ -672,6 +672,13 @@ func buildHysteria(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel
 		return nil
 	}
 	base["type"] = "hysteria2"
+	// The panel's client download is the server's send rate.
+	if nc.DownMbps > 0 {
+		base["up_mbps"] = nc.DownMbps
+	}
+	if nc.UpMbps > 0 {
+		base["down_mbps"] = nc.UpMbps
+	}
 
 	userList := make([]M, 0, len(users))
 	for _, u := range users {

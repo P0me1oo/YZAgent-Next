@@ -71,6 +71,10 @@ func ValidateNodeSpec(n *NodeSpec, kcfg KernelConfig) error {
 	if n.IsRelayLanding() {
 		protocol = n.Relay.Protocol
 	}
+	if strings.EqualFold(strings.TrimSpace(protocol), "hysteria") && n.Version == 2 && n.Obfs == "salamander" && len(n.ObfsPassword) < 4 &&
+		(kernelType == "xray" || n.IsRelayEntry() || n.IsRelayLanding()) {
+		return fmt.Errorf("salamander password must contain at least 4 bytes")
+	}
 	if err := n.Multiplex.validate(kernelType, protocol, n.Network); err != nil {
 		return err
 	}

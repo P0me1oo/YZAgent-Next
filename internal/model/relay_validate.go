@@ -80,9 +80,6 @@ func validateRelayEntry(n *NodeSpec, kernelType string, availableTags map[string
 		if n.Obfs != "" && n.Obfs != "salamander" {
 			return fmt.Errorf("relay entry: unsupported hysteria2 obfuscation %q", n.Obfs)
 		}
-		if n.Obfs == "salamander" && len(n.ObfsPassword) < 4 {
-			return fmt.Errorf("relay entry: salamander password must contain at least 4 bytes")
-		}
 		if ech, ok := n.TLSSettings["ech"].(map[string]any); ok && ech["enabled"] == true {
 			if strings.TrimSpace(anyString(ech["key"])) == "" && strings.TrimSpace(anyString(ech["key_path"])) == "" {
 				return fmt.Errorf("relay entry: hysteria2 ECH requires key or key_path")

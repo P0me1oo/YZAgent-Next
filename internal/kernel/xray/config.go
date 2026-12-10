@@ -545,11 +545,12 @@ func buildHysteria(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel
 	finalMask := M{}
 	if nc.UpMbps > 0 || nc.DownMbps > 0 {
 		quicParams := M{}
-		if nc.UpMbps > 0 {
-			quicParams["brutalUp"] = fmt.Sprintf("%d mbps", nc.UpMbps)
-		}
+		// The panel's client download is the server's send rate.
 		if nc.DownMbps > 0 {
-			quicParams["brutalDown"] = fmt.Sprintf("%d mbps", nc.DownMbps)
+			quicParams["brutalUp"] = fmt.Sprintf("%d mbps", nc.DownMbps)
+		}
+		if nc.UpMbps > 0 {
+			quicParams["brutalDown"] = fmt.Sprintf("%d mbps", nc.UpMbps)
 		}
 		finalMask["quicParams"] = quicParams
 	}
