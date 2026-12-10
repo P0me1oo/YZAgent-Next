@@ -177,25 +177,52 @@ func TestSingBoxRelayRuntime(t *testing.T) {
 func TestRelayInternalTLSCertificate(t *testing.T) {
 	for _, entryKind := range []string{"singbox", "xray"} {
 		for _, landingKind := range []string{"singbox", "xray"} {
-			t.Run(entryKind+"/"+landingKind, func(t *testing.T) {
-				cert := runtimeCertificate(t)
-				landing := runtimeNode(t, "vless")
-				landing.TLS = 1
-				landing.TLSSettings = map[string]any{"server_name": "localhost"}
-				landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: "vless", Proxy: &model.RelayProxyConfig{ID: runtimeUser(t, 2701).UUID}}
-				relayStartCore(t, landingKind, landing, nil, cert, relayMarkerEcho(t, "tls"))
-				node := runtimeNode(t, "vless")
-				node.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{{NodeID: 7, RouteID: 12, Tag: "relay-7", Protocol: "vless", Address: "127.0.0.1", Port: landing.ServerPort,
-					Proxy: &model.RelayProxyConfig{ID: landing.Relay.Proxy.ID, Network: "tcp", Encryption: "none", TLS: 1, TLSSettings: map[string]any{"server_name": "localhost", "certificate": string(cert.CertPEM)}}}}}
-				user := runtimeUser(t, 2702)
-				user.RelayRoutes = []int{12}
-				relayStartCore(t, entryKind, node, []model.UserSpec{user}, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
-				user.UUID = model.RelayCredential(user, 12)
-				for _, network := range []string{"tcp", "udp"} {
-					relayMarkerExchange(t, runtimeClient(t, node, user), "tls", network)
-				}
+			t.Run(entryKind+"/"+landingKind+"/tls", func(t *testing.T) {
+				testRelayInternalTLS(t, entryKind, landingKind, "vless", false)
 			})
+			for _, protocol := range []string{"vless", "hysteria2"} {
+				t.Run(entryKind+"/"+landingKind+"/ech-"+protocol, func(t *testing.T) {
+					testRelayInternalTLS(t, entryKind, landingKind, protocol, true)
+				})
+			}
 		}
+	}
+}
+
+func testRelayInternalTLS(t *testing.T, entryKind, landingKind, protocol string, ech bool) {
+	t.Helper()
+	cert := runtimeCertificate(t)
+	landing := runtimeNode(t, protocol)
+	landing.TLS = 1
+	landing.TLSSettings = map[string]any{"server_name": "localhost"}
+	clientTLS := map[string]any{"server_name": "localhost", "certificate": string(cert.CertPEM)}
+	if ech {
+		public, private := relayECHKeys(t)
+		landing.TLSSettings["ech"] = map[string]any{"enabled": true, "key": private}
+		clientTLS["ech_config"] = public
+	}
+	landing.Relay = &model.RelayConfig{Mode: "landing", Protocol: landing.Protocol, Proxy: &model.RelayProxyConfig{ID: runtimeUser(t, 2701).UUID}}
+	relayStartCore(t, landingKind, landing, nil, cert, relayMarkerEcho(t, "tls"))
+	node := runtimeNode(t, "vless")
+	node.Relay = &model.RelayConfig{Mode: "entry", RouteID: 11, Children: []model.RelayChild{{NodeID: 7, RouteID: 12, Tag: "relay-7", Protocol: landing.Protocol, Address: "127.0.0.1", Port: landing.ServerPort,
+		Proxy: &model.RelayProxyConfig{ID: landing.Relay.Proxy.ID, Network: "tcp", Encryption: "none", TLS: 1, TLSSettings: clientTLS}}}}
+	user := runtimeUser(t, 2702)
+	user.RelayRoutes = []int{12}
+	users := []model.UserSpec{user}
+	core := relayStartCore(t, entryKind, node, users, kernel.TLSCert{}, relayMarkerEcho(t, "direct"))
+	user.UUID = model.RelayCredential(user, 12)
+	for _, network := range []string{"tcp", "udp"} {
+		relayMarkerExchange(t, runtimeClient(t, node, user), "tls", network)
+	}
+	if ech {
+		// A landing with ECH also accepts ordinary TLS. A mismatched key must break the relay.
+		next := node.Clone()
+		public, _ := relayECHKeys(t)
+		next.Relay.Children[0].Proxy.TLSSettings["ech_config"] = public
+		if err := core.Reload(t.Context(), next, users, kernel.TLSCert{}); err != nil {
+			t.Fatal(err)
+		}
+		relayMarkerReject(t, runtimeClient(t, next, user), "tcp")
 	}
 }
 

@@ -2,11 +2,16 @@ package xray
 
 import (
 	"bytes"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/pem"
 	"testing"
 
 	"github.com/P0me1oo/YZ-Agent/internal/kernel"
 	"github.com/P0me1oo/YZ-Agent/internal/model"
+	boxTLS "github.com/sagernet/sing-box/common/tls"
 	"github.com/xtls/xray-core/infra/conf/serial"
+	xrayTLS "github.com/xtls/xray-core/transport/internet/tls"
 )
 
 func relayEntryNode() *model.NodeSpec {
@@ -291,6 +296,49 @@ func TestBuildConfig_RelayLandingInbound(t *testing.T) {
 	}
 	if _, err := serial.LoadJSONConfig(bytes.NewReader(raw)); err != nil {
 		t.Fatalf("xray rejected relay landing config: %v", err)
+	}
+}
+
+func TestRelayClientTLSParameters(t *testing.T) {
+	public, private, err := boxTLS.ECHKeygenDefault("public.relay.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode([]byte(public))
+	if block == nil {
+		t.Fatal("missing generated ECH config")
+	}
+	for _, tc := range []struct {
+		name, input string
+		valid       bool
+	}{
+		{"public PEM", public, true},
+		{"native Base64", base64.StdEncoding.EncodeToString(block.Bytes), true},
+		{"private PEM", private, false},
+		{"extra block", public + private, false},
+		{"empty block", "-----BEGIN ECH CONFIGS-----\n-----END ECH CONFIGS-----", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			child := relayVLESSChild("tcp", 1)
+			child.Proxy.TLSSettings["ech_config"] = tc.input
+			child.Proxy.TLSSettings["fingerprint"] = "firefox"
+			settings := buildRelayClientStream(child.Proxy)["tlsSettings"].(M)
+			if got := settings["fingerprint"]; got != "firefox" {
+				t.Fatalf("relay TLS fingerprint = %v, want firefox", got)
+			}
+			configList, _ := settings["echConfigList"].(string)
+			var config tls.Config
+			err := xrayTLS.ApplyECH(&xrayTLS.Config{EchConfigList: configList}, &config)
+			if !tc.valid {
+				if err == nil {
+					t.Fatal("invalid ECH config must fail")
+				}
+				return
+			}
+			if err != nil || !bytes.Equal(config.EncryptedClientHelloConfigList, block.Bytes) {
+				t.Fatalf("Xray could not load the original ECH config: %v", err)
+			}
+		})
 	}
 }
 

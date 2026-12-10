@@ -1,7 +1,10 @@
 package xray
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/pem"
 	"fmt"
 	"net"
 	"strconv"
@@ -235,8 +238,13 @@ func buildRelayClientStream(v *model.RelayProxyConfig) M {
 		if len(spec.ALPN) > 0 {
 			tlsSettings["alpn"] = spec.ALPN
 		}
-		if spec.ECHConfig != "" {
-			tlsSettings["echConfigList"] = spec.ECHConfig
+		if configList := spec.ECHConfig; configList != "" {
+			// Xray expects the contents of the public PEM block. Let the core reject malformed input.
+			block, rest := pem.Decode([]byte(configList))
+			if block != nil && block.Type == "ECH CONFIGS" && len(block.Bytes) > 0 && len(bytes.TrimSpace(rest)) == 0 {
+				configList = base64.StdEncoding.EncodeToString(block.Bytes)
+			}
+			tlsSettings["echConfigList"] = configList
 		}
 		if spec.ServerName != "" {
 			tlsSettings["serverName"] = spec.ServerName
