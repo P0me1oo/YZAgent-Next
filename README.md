@@ -4,7 +4,7 @@
 
 本地配置与日志加密、恢复和查看命令见[隐私保护](docs/log-privacy.md)。
 
-当前源码版本 v7.2.0，配套 Next 0.77.0。版本更新日志见 [CHANGELOG.md](CHANGELOG.md)。
+当前源码版本 v8.1.0，配套面板 0.87.0。普通节点支持 VMess TCP Reality 和传统 Shadowsocks 多用户 AES-GCM。Xray 支持 VMess 与 Trojan 的 XHTTP TLS、mKCP 和 Hysteria 传输，sing-box 支持 V2Ray QUIC TLS。Hysteria 2 带宽按客户端方向配置，服务端发送对应客户端下行，接收对应客户端上行。版本更新日志见 [CHANGELOG.md](CHANGELOG.md)。
 
 [YZboard-Next](../YZboard-Next) 的节点程序，支持 `sing-box` / `xray-core` 双核心。
 
