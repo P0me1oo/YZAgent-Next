@@ -4,15 +4,7 @@
 
 ## 安装
 
-在面板的服务器列表中打开管理绑定，生成安装凭据。复制在线安装命令，在目标服务器上执行，按提示输入凭据。已有 Agent 可选择追加绑定。
+**仅限全新安装。** 请配套使用 [YZboard Next v0.0.4](https://github.com/P0me1oo/YZboard-Next/releases/tag/v0.0.4) 和独立空数据库。旧版请保留原环境，不要在线升级或复用旧绑定。
 
-## 升级到 v0.0.3
-
-- 请配套使用 YZboard Next v0.0.3。升级前先结清待报流量并停止旧节点，再升级面板和 Agent。独立节点须先改为面板管理。
-- 手动 REALITY 检测回传实际连接 IP、CDN 依据、页面状态、协商协议和证书详情。两个内嵌核心按客户端 SNI 选择目标，自动恢复仍只使用握手可用性和延迟。
-- 旧版用户请下载下方脚本执行升级，保留现有配置及启动密钥。
-
-```sh
-curl -fL --proto '=https' --proto-redir '=https' https://github.com/P0me1oo/YZAgent-Next-Releases/releases/download/v0.0.3/install.sh -o install.sh &&
-sudo bash install.sh upgrade --version v0.0.3
-```
+- 内置 Xray、sing-box 和 Mihomo，新增 ShadowQUIC、Sudoku v2 和 TrustTunnel，支持用户热更新、流量计量、中转和链路检查。
+- 在新面板的服务器列表中生成安装凭据，复制在线安装命令，在新节点上执行。
