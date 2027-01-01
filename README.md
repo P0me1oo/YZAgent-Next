@@ -4,14 +4,13 @@
 
 ## 安装
 
-配套 [YZboard Next v0.1.0](https://github.com/P0me1oo/YZboard-Next/releases/tag/v0.1.0)。v0.0.4 及更早版本请保留原环境，使用独立空库全新安装面板并重新绑定节点。
+配套 [YZboard Next v0.1.1](https://github.com/P0me1oo/YZboard-Next/releases/tag/v0.1.1)。v0.0.4 及更早版本请保留原环境，使用独立空库全新安装面板并重新绑定节点。
 
-- 安装和升级通过 SHA256SUMS 核对文件摘要，不再校验发行签名。
+- 本地显式中转入口按用户和探测身份的线路名单授权。缺省和空名单均无线路权限。升级前请为手工配置补齐获准线路，含入口直出。Rust 受管节点继续使用每条线路的独立身份。
 
-- 新增 Tsubasa 受管节点，支持名单热更新、链路检查和隧道流量计费。
-- 支持分页同步名单、批量下载缺失块和独立撤权。采集流量失败时优先收紧准入。
-- 上报四种内嵌核心的实际能力和运行状态，支持维护结果补交及 REALITY 握手目标限制。
-- 在新面板的服务器列表中生成安装凭据，复制在线安装命令，在新节点上执行。
+- 防火墙归属记录只读写第 4 版。移除第 1 至 3 版读取、旧规则名称迁移和 UFW 旧注释识别。遇到不支持的记录时，启动和清理命令均报错，原文件和系统规则保持不变。
+
+- XHTTP 只接受当前会话和复用参数，遇到旧参数名直接提示配置错误。
 
 内嵌的 [YZ-tsubasa](https://github.com/P0me1oo/YZ-tsubasa) 适用 [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0/)，商业用途需另获授权。
 
