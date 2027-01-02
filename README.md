@@ -4,4 +4,4 @@
 
 ## 安装
 
-配套 [YZboard Next v0.1.1](https://github.com/P0me1oo/YZboard-Next/releases/tag/v0.1.1)。
+配套 [YZboard Next v0.2.0](https://github.com/P0me1oo/YZboard-Next/releases/tag/v0.2.0)。
